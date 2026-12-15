@@ -5,6 +5,8 @@ on:
 jobs:
   web:
     runs-on: ubuntu-24.04
+    env:
+      PW_BROWSER_CHANNEL: chrome
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,6 +17,6 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chrome
       - run: npm run test:browser
 
