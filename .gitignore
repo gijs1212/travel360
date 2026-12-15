@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.netlify/
+.env
+.env.*
+!.env.example
+work/
+outputs/
+.gradle/
+local.properties
+playwright-report/
+test-results/
+*.jks
+*.keystore
+

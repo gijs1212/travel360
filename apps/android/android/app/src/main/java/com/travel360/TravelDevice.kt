@@ -1,0 +1,212 @@
+package com.travel360
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.BaseActivityEventListener
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import java.util.concurrent.Executors
+
+class TravelDevice(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+    private val vault = SessionVault(context)
+    private val executor = Executors.newSingleThreadExecutor()
+    private val library = LocalLibrary(context)
+    private var picker: Promise? = null
+    private val permittedId = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,35}")
+
+    init {
+        context.addActivityEventListener(object : BaseActivityEventListener() {
+            override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+                if (requestCode != OPEN_ARCHIVE && requestCode != OPEN_MEDIA) return
+                val result = picker ?: return
+                picker = null
+                val uri = data?.data
+                if (resultCode != Activity.RESULT_OK || uri == null) {
+                    result.resolve(null)
+                    return
+                }
+                execute(result) {
+                    if (requestCode == OPEN_MEDIA) mediaInfo(uri)
+                    else {
+                        val input = context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Bestand onleesbaar.")
+                        input.use(library::open)
+                    }
+                }
+            }
+        })
+    }
+
+    override fun getName() = "TravelDevice"
+
+    private fun execute(promise: Promise, run: () -> Any?) {
+        executor.execute {
+            try { promise.resolve(run()) }
+            catch (error: Exception) { promise.reject("TRAVEL360", error.message ?: "Bewerking mislukt.") }
+        }
+    }
+
+    @ReactMethod fun apiBase(promise: Promise) = promise.resolve(BuildConfig.TRAVEL_API)
+    @ReactMethod fun uuid(promise: Promise) = promise.resolve(UUID.randomUUID().toString())
+    @ReactMethod fun session(promise: Promise) = execute(promise) { vault.read() }
+    @ReactMethod fun storeSession(token: String?, promise: Promise) = execute(promise) { vault.write(token); null }
+    @ReactMethod fun localTrips(promise: Promise) = execute(promise) { library.list() }
+    @ReactMethod fun deleteLocal(key: String, promise: Promise) = execute(promise) { library.delete(key); null }
+
+    @ReactMethod fun openLocal(promise: Promise) = select(OPEN_ARCHIVE, promise)
+    @ReactMethod fun selectMedia(promise: Promise) = select(OPEN_MEDIA, promise)
+
+    private fun select(requestCode: Int, promise: Promise) {
+        val activity = context.currentActivity
+        if (activity == null || picker != null) {
+            promise.reject("UNAVAILABLE", "De bestandskiezer is niet beschikbaar.")
+            return
+        }
+        picker = promise
+        try {
+            activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                if (requestCode == OPEN_MEDIA) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp", "video/mp4"))
+                }
+            }, requestCode)
+        } catch (error: Exception) {
+            picker = null
+            promise.reject("UNAVAILABLE", "De bestandskiezer kon niet worden geopend.")
+        }
+    }
+
+    private fun mediaInfo(uri: Uri): com.facebook.react.bridge.WritableMap {
+        val mime = context.contentResolver.getType(uri) ?: ""
+        require(mime in setOf("image/jpeg", "image/png", "image/webp", "video/mp4")) { "Gebruik JPEG, PNG, WebP of MP4." }
+        val metadata = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE, OpenableColumns.DISPLAY_NAME),
+            null, null, null)?.use { cursor -> if (cursor.moveToFirst()) Pair(cursor.getLong(0), cursor.getString(1)) else null }
+        require(metadata != null && metadata.first in 1..(256L * 1024 * 1024)) { "De bestandsgrootte is onbekend of groter dan 256 MB." }
+        return com.facebook.react.bridge.Arguments.createMap().apply {
+            putString("uri", uri.toString())
+            putString("mime", mime)
+            putString("name", metadata.second)
+            putDouble("bytes", metadata.first.toDouble())
+        }
+    }
+
+    @ReactMethod
+    fun uploadMedia(trip: String, id: String, selection: String, promise: Promise) = execute(promise) {
+        require(permittedId.matches(trip) && permittedId.matches(id)) { "Onbekende reis of media." }
+        val uri = Uri.parse(selection)
+        require(uri.scheme == "content") { "Kies eerst een mediabestand." }
+        val info = mediaInfo(uri)
+        val total = info.getDouble("bytes").toLong()
+        val mime = info.getString("mime")
+        val token = vault.read() ?: throw IllegalStateException("Log eerst in.")
+        val endpoint = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/trips/$trip/uploads/$id")
+        val buffer = ByteArray(5 * 1024 * 1024)
+        val stream = context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Mediabestand onleesbaar.")
+        stream.use { input ->
+            var start = 0L
+            while (start < total) {
+                val chunkSize = minOf(buffer.size.toLong(), total - start).toInt()
+                var buffered = 0
+                while (buffered < chunkSize) {
+                    val count = input.read(buffer, buffered, chunkSize - buffered)
+                    require(count > 0) { "Onvolledig mediabestand." }
+                    buffered += count
+                }
+                val response = endpoint.openConnection() as HttpURLConnection
+                try {
+                    response.instanceFollowRedirects = false
+                    response.requestMethod = "PUT"
+                    response.connectTimeout = 15000
+                    response.readTimeout = 35000
+                    response.doOutput = true
+                    response.setFixedLengthStreamingMode(chunkSize)
+                    response.setRequestProperty("Authorization", "Bearer $token")
+                    response.setRequestProperty("X-Travel360-Native", "1")
+                    response.setRequestProperty("Content-Type", mime)
+                    response.setRequestProperty("Content-Range", "bytes $start-${start + chunkSize - 1}/$total")
+                    response.outputStream.use { it.write(buffer, 0, chunkSize) }
+                    require(response.responseCode == 200) { "Upload mislukt. Sla de reis opnieuw op om verder te gaan." }
+                } finally { response.disconnect() }
+                start += chunkSize
+            }
+        }
+        null
+    }
+
+    @ReactMethod
+    fun downloadTrip(id: String, promise: Promise) = execute(promise) {
+        require(permittedId.matches(id)) { "Onbekende reis." }
+        val token = vault.read() ?: throw IllegalStateException("Log eerst in.")
+        val endpoint = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/trips/$id/export")
+        val response = endpoint.openConnection() as HttpURLConnection
+        try {
+            response.instanceFollowRedirects = false
+            response.connectTimeout = 15000
+            response.readTimeout = 60000
+            response.setRequestProperty("Authorization", "Bearer $token")
+            response.setRequestProperty("X-Travel360-Native", "1")
+            require(response.responseCode == 200) { "De reis is niet beschikbaar om te downloaden." }
+            response.inputStream.use(library::open)
+        } finally { response.disconnect() }
+    }
+
+    @ReactMethod
+    fun startTracking(uid: String, trip: String, share: Boolean, promise: Promise) {
+        try {
+            require(permittedId.matches(uid) && permittedId.matches(trip)) { "Onbekende reis." }
+            ContextCompat.startForegroundService(context, Intent(context, TrackingService::class.java).setAction(TrackingService.START)
+                .putExtra("uid", uid).putExtra("trip", trip).putExtra("share", share))
+            promise.resolve(null)
+        } catch (error: Exception) { promise.reject("GPS", "GPS kon niet starten. Controleer je locatiemachtiging en GPS-instellingen.") }
+    }
+
+    @ReactMethod
+    fun controlTracking(control: String, promise: Promise) {
+        val intent = Intent(context, TrackingService::class.java)
+        try {
+            when (control) {
+                "stop" -> context.stopService(intent)
+                "pause" -> context.startService(intent.setAction(TrackingService.PAUSE))
+                "resume" -> context.startService(intent.setAction(TrackingService.RESUME))
+                else -> throw IllegalArgumentException("Onbekende handeling.")
+            }
+            promise.resolve(null)
+        } catch (error: Exception) { promise.reject("GPS", "GPS-opname kon niet worden aangepast.") }
+    }
+
+    @ReactMethod fun trackingState(promise: Promise) {
+        val shared = context.getSharedPreferences(TrackingService.PREFS, Context.MODE_PRIVATE)
+        val trip = shared.getString("trip", null)
+        val state = com.facebook.react.bridge.Arguments.createMap().apply {
+            putString("trip", trip)
+            putBoolean("paused", shared.getBoolean("paused", false))
+        }
+        promise.resolve(state)
+    }
+    @ReactMethod fun pendingPoints(uid: String, promise: Promise) = execute(promise) {
+        TrackStore(context).use { it.pending(uid) }
+    }
+    @ReactMethod fun confirmPoints(uid: String, ids: ReadableArray, promise: Promise) = execute(promise) {
+        val values = (0 until ids.size()).mapNotNull { ids.getString(it) }.filter { permittedId.matches(it) }.take(100)
+        TrackStore(context).use { it.confirm(uid, values) }; null
+    }
+    @ReactMethod fun clearPoints(uid: String, promise: Promise) = execute(promise) {
+        TrackStore(context).use { it.clear(uid) }; null
+    }
+
+    companion object {
+        private const val OPEN_ARCHIVE = 3601
+        private const val OPEN_MEDIA = 3602
+    }
+}
+

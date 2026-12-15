@@ -1,0 +1,231 @@
+import {deepEqual,equal,ok} from 'node:assert/strict';
+import {test} from 'node:test';
+import {canManage,canRead,companionEdits,forViewer,trip,type Trip} from '../packages/domain.ts';
+import {mergeTrip} from '../packages/merge.ts';
+import {defaults,duration,paginate,prefetchWindow,story,unseenStory,type Progress,type Slide} from '../packages/story.ts';
+import {manifest} from '../packages/archive.ts';
+import {distance,interpolate,prepareRoute,routePlayback,routePosition} from '../packages/route.ts';
+import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
+import {roadNetwork} from '../backend/road-matching.ts';
+
+function journey(id='trip-one'):Trip{
+  return trip.parse({
+    id,ownerId:'owner',title:'Kustweg',description:'Reis langs de kust',location:'IJsland',
+    status:'active',privacy:'private',timeZone:'Atlantic/Reykjavik',published:true,revision:1,updatedAt:'2026-04-04T16:00:00Z',
+    members:[{uid:'owner',name:'Alex',role:'owner'},{uid:'host',name:'Alex',role:'host'},{uid:'companion',name:'Kim',role:'companion'}],
+    days:[{id:'one',date:'2026-03-20',title:'De haven',description:'Bij eb vertrokken.',published:true,revision:1,routes:[{id:'route-one',source:'recorded',mode:'walk',points:[[-21.9,64],[-21.8,64]]}],activities:[
+      {id:'activity-one',authorId:'companion',title:'Lopen',description:'Langs de kade.',media:[
+        {id:'one-photo',type:'photo',mime:'image/jpeg',caption:'De haven'},
+        {id:'one-video',type:'video',mime:'video/mp4',caption:''},
+        {id:'one-sphere',type:'photo360',mime:'image/webp',caption:''},
+        {id:'one-motion',type:'video360',mime:'video/mp4',caption:''},
+      ]}]},
+      {id:'two',date:'2026-03-21',title:'De heuvels',description:'',published:false,revision:1,routes:[],activities:[]}],
+  });
+}
+
+test('reismatrix beschermt privé, vrienden en concepten',()=>{
+  const base=journey();
+  for(const uid of ['owner','host','companion'])equal(canRead(base,uid),true);
+  for(const uid of [undefined,'friend','stranger'])equal(canRead(base,uid,true),false);
+  const friends={...base,privacy:'friends' as const};
+  equal(canRead(friends,'friend',true),true);
+  equal(canRead(friends,'friend',true,true),false);
+  equal(canRead(friends,'follower',false),false);
+  equal(canRead({...base,privacy:'public'},undefined),true);
+  equal(canRead({...base,privacy:'public',published:false},undefined),false);
+  equal(canManage(base,'companion'),false);
+  equal(canManage(base,'host'),true);
+  deepEqual(forViewer(base).days.map(day=>day.id),['one']);
+  deepEqual(forViewer(base).members.map(member=>member.uid),['owner','host']);
+  equal(forViewer(base,'companion').days.length,2);
+});
+test('verhaalvolgorde behoudt ieder media-item en slaat lege dia’s over',()=>{
+  const queue=story(journey());
+  deepEqual(queue.map(slide=>slide.kind),['cover','cover','route','text','text','asset','asset','asset','asset','cover']);
+  deepEqual(queue.filter(slide=>slide.kind==='asset').map(slide=>slide.asset.type),['photo','video','photo360','video360']);
+  equal(new Set(queue.map(slide=>slide.id)).size,queue.length);
+});
+test('timer volgt fotoduur, paginering, taal en werkelijk video-einde',()=>{
+  const text:Slide={id:'a',tripId:'b',kind:'text',title:'Kust',text:Array(29).fill('water').join(' ')};
+  equal(duration(text,{...defaults,reading:'slow'}),14000);
+  equal(duration(text,defaults),11000);
+  equal(duration(text,{...defaults,reading:'fast'}),8000);
+  equal(duration(text,{...defaults,reading:'manual'}),undefined);
+  const video=story(journey()).find(slide=>slide.kind==='asset'&&slide.asset.type==='video360');
+  ok(video);equal(duration(video,defaults),undefined);
+  const sphere=story(journey()).find(slide=>slide.kind==='asset'&&slide.asset.type==='photo360');
+  ok(sphere);equal(duration(sphere,{...defaults,photoSeconds:11}),11000);
+  equal(duration(sphere,{...defaults,autoplay:false}),undefined);
+  deepEqual(paginate('De kust is mooi',8),['De kust','is mooi']);
+});
+test('speler laadt beperkt vooruit en stopt voor video',()=>{
+  const slides=story(journey());
+  const ahead=prefetchWindow(slides,0,defaults);
+  ok(ahead.length>0&&ahead.length<=4);
+  ok(ahead.every(slide=>slide.kind!=='asset'||!slide.asset.type.startsWith('video')));
+  ok(!ahead.some(slide=>slide.kind==='asset'&&slide.asset.id==='one-sphere'));
+});
+test('nieuwe media verschijnen zonder alle afgeronde dia’s opnieuw te tonen',()=>{
+  const first=journey();
+  const second=journey('trip-two');
+  second.updatedAt='2026-04-05T16:00:00Z';
+  const progress:Progress={'trip-one/one':{revision:1,completed:story(first).filter(slide=>slide.dayId==='one').map(slide=>slide.id)}};
+  let queue=unseenStory([first,second],progress);
+  equal(queue[0].tripId,'trip-two');
+  ok(queue.every(slide=>slide.tripId==='trip-two'));
+  first.days[0].activities[0].media.push({id:'extra',type:'photo',mime:'image/webp',caption:'',status:'ready'});
+  queue=unseenStory([first,second],progress);
+  deepEqual(queue.filter(slide=>slide.tripId==='trip-one').map(slide=>slide.id),['trip-one:cover','extra:media']);
+  ok(queue.every(slide=>slide.dayId!=='two'));
+});
+test('archiefschema weigert paden buiten de bibliotheek en onbekende versies',()=>{
+  const file={id:'one-photo',path:'media/one-photo.jpg',sha256:'a'.repeat(64),bytes:10};
+  equal(manifest.safeParse({schemaVersion:1,trip:journey(),files:[file]}).success,true);
+  equal(manifest.safeParse({schemaVersion:2,trip:journey(),files:[file]}).success,false);
+  equal(manifest.safeParse({schemaVersion:1,trip:journey(),files:[{...file,path:'../one-photo.jpg'}]}).success,false);
+});
+test('geodesische route volgt de korte kant bij de datumgrens',()=>{
+  const start:[number,number]=[179,45],end:[number,number]=[-179,45];
+  const middle=interpolate(start,end,.5);
+  ok(Math.abs(middle[0]-180)<.01);
+  ok(middle[1]>45);
+  ok(distance(start,end)<160000);
+  const route=prepareRoute({id:'route',mode:'plane',source:'recorded',points:[start,end]});
+  equal(route.points[1][0],181);
+  ok(Math.abs(routePosition(route,.5).center[0]-180)<.01);
+});
+test('gedeelde GPS-sporen houden omwegen apart en verbinden geen lijn door een privacyzone',()=>{
+  const coordinates=(points:[number,number][])=>points.map((coordinates,index)=>({
+    coordinates,time:new Date(Date.UTC(2026,6,4,10,0,index*30)).toISOString(),
+  }));
+  const main:GPSTrack={id:'main',uid:'owner',mode:'walk',points:coordinates([[-.003,0],[-.002,0],[.002,0],[.003,0]])};
+  const second:GPSTrack={id:'second',uid:'companion',mode:'walk',points:coordinates([[-.003,.0001],[-.002,.0001],[.002,.003],[.003,.003]])};
+  const result=sharedSegments([main,second],main.id,[{center:[0,0],radius:50}]);
+  deepEqual(result.map(segment=>segment.points),[
+    [[-.003,0],[-.002,0]],[[.002,0],[.003,0]],[[.002,.003],[.003,.003]],
+  ]);
+  deepEqual(result.map(segment=>segment.excursion),[false,false,true]);
+});
+test('de kaart glijdt over een onderbreking zonder een nieuwe routelijn te tekenen',()=>{
+  const first=prepareRoute({id:'first',mode:'walk',source:'recorded',points:[[179.8,0],[179.9,0]]});
+  const second=prepareRoute({id:'second',mode:'bike',source:'recorded',points:[[180.1,0],[180.2,0]]});
+  const boundary=routePlayback([first,second],.5);
+  const midway=routePlayback([first,second],.56);
+  ok(distance(boundary.center,[179.9,0])<1);
+  ok(distance(midway.center,[180,0])<1);
+  equal(midway.inGap,true);
+  deepEqual(midway.points,[second.points[0],second.points[0]]);
+  equal(routePlayback([first,second],.8).inGap,false);
+});
+test('GPS volgt verbonden wegbochten en spoor, met terugval bij privacyzones en afwezige wegen',()=>{
+  const corner:[number,number]=[4.0002,53.0003];
+  const makeWay=(tags:Record<string,string>,nodes:number[],points:[number,number][])=>({
+    type:'way',tags,nodes,geometry:points.map(([lon,lat])=>({lon,lat})),
+  });
+  const match=roadNetwork([
+    makeWay({highway:'residential'},[1,2],[[4,53],corner]),
+    makeWay({highway:'residential'},[2,3],[corner,[4.0006,53.0003]]),
+    makeWay({railway:'rail'},[4,5],[[4,53.01],[4.001,53.01]]),
+  ]);
+  const gps:[number,number][]=[[4,53.00002],[4.00059,53.00029]];
+  const safe=()=>true;
+  for(const mode of ['walk','bike','car','other'] as const){
+    const result=match(gps,mode,safe);
+    equal(result.networkMatch,'full');
+    ok(result.points.some(point=>distance(point,corner)<.01));
+  }
+  for(const mode of ['boat','plane','train'] as const)deepEqual(match(gps,mode,safe),{points:gps});
+  const rail:[number,number][]=[[4,53.01003],[4.0008,53.01003]];
+  equal(match(rail,'train',safe).networkMatch,'full');
+  const away:[number,number][]=[[4,52.98],[4.0001,52.981]];
+  deepEqual(match(away,'bike',safe),{points:away});
+  deepEqual(match(gps,'walk',(a,b)=>!privateLeg(a,b,[{center:corner,radius:25}])),{points:gps});
+});
+test('een reisgenoot wijzigt eigen bijdragen zonder reisrechten of hosts te overschrijven',()=>{
+  const before=journey();
+  const proposal=structuredClone(before);
+  proposal.privacy='public';
+  proposal.ownerId='companion';
+  proposal.days[0].title='Andere titel';
+  proposal.days[0].activities[0].title='Eigen aanpassing';
+  const after=companionEdits(before,proposal,'companion');
+  equal(after.ownerId,'owner');
+  equal(after.privacy,'private');
+  equal(after.days[0].title,'De haven');
+  equal(after.days[0].activities[0].title,'Eigen aanpassing');
+});
+
+test('bezoekerspreview bevat alleen gepubliceerde dagen en afspeelbare media',()=>{
+  const source=journey();
+  source.days[0].activities[0].media[1].status='processing';
+  source.days[1].activities.push({id:'secret-activity',authorId:'owner',title:'Nog geheim',description:'',media:[]});
+  const preview=forViewer(source);
+  equal(forViewer({...source,published:false}).days.length,0);
+  deepEqual(preview.days.map(day=>day.id),['one']);
+  deepEqual(preview.days[0].activities[0].media.map(asset=>asset.id),['one-photo','one-sphere','one-motion']);
+  deepEqual(preview.members.map(member=>member.uid),['owner','host']);
+});
+
+test('aparte samenwerkingsrechten laten routes en publicatie toe zonder activiteitenrecht',()=>{
+  const before=journey();
+  before.members[2].permissions={contribute:false,route:true,publish:true};
+  const proposal=structuredClone(before);
+  proposal.days[0].routes.push({id:'detour',mode:'walk',source:'estimated',points:[[-21.8,64],[-21.7,64]]});
+  proposal.days[0].activities[0].title='Onbevoegde wijziging';
+  proposal.days[0].activities.push({id:'new-activity',authorId:'companion',title:'Nieuw',description:'',media:[]});
+  proposal.days[0].published=false;
+  const after=companionEdits(before,proposal,'companion');
+  equal(after.days[0].activities.length,1);
+  equal(after.days[0].activities[0].title,'Lopen');
+  equal(after.days[0].routes.length,2);
+  equal(after.days[0].published,false);
+});
+
+test('gelijktijdige edits voegen verschillende bijdragen samen en tonen echte conflicten',()=>{
+  const base=journey();
+  const mine=structuredClone(base),theirs=structuredClone(base);
+  mine.days[0].activities[0].description='Mijn tekst';
+  theirs.days[0].routes.push({id:'new-route',mode:'walk',source:'estimated',points:[[-21.8,64],[-21.7,64]]});
+  theirs.revision=2;
+  const merged=mergeTrip(base,mine,theirs);
+  equal(merged.conflicts.length,0);
+  equal(merged.trip.days[0].activities[0].description,'Mijn tekst');
+  equal(merged.trip.days[0].routes.length,2);
+  equal(merged.trip.revision,2);
+  theirs.days[0].activities[0].description='Andere tekst';
+  const conflicting=mergeTrip(base,mine,theirs);
+  deepEqual(conflicting.conflicts.map(conflict=>conflict.path),['reis.days[one].activities[activity-one].description']);
+});
+
+test('een verplaatste of verwijderde foto krijgt na conflictoplossing hoogstens één plek',()=>{
+  const base=journey();
+  base.days[1].activities.push({id:'destination',authorId:'owner',title:'Heuvelwandeling',description:'',media:[]});
+  const mine=structuredClone(base),theirs=structuredClone(base);
+  const photo=mine.days[0].activities[0].media[0];
+  photo.caption='Offline bijschrift';
+  const [moved]=theirs.days[0].activities[0].media.splice(0,1);
+  theirs.days[1].activities[0].media.push(moved);
+  theirs.days[1].description='Online dagtekst';
+  const path='media[one-photo].locatie';
+  deepEqual(mergeTrip(base,mine,theirs).conflicts.map(conflict=>conflict.path),[path]);
+  for(const choice of ['mine','theirs'] as const){
+    const result=mergeTrip(base,mine,theirs,{[path]:choice});
+    equal(result.conflicts.length,0);
+    const merged=trip.parse(result.trip);
+    equal(merged.days[1].description,'Online dagtekst');
+    const day=choice==='mine'?0:1;
+    equal(merged.days[day].activities[0].media.find(item=>item.id===moved.id)?.caption,choice==='mine'?'Offline bijschrift':'De haven');
+    equal(merged.days[1-day].activities[0].media.some(item=>item.id===moved.id),false);
+  }
+  const removed=structuredClone(base);
+  removed.days[0].activities[0].media.shift();
+  deepEqual(mergeTrip(base,theirs,removed).conflicts.map(conflict=>conflict.path),[path]);
+  equal(mergeTrip(base,theirs,removed,{[path]:'theirs'}).trip.days[1].activities[0].media.length,0);
+  const deletedDay=structuredClone(base);
+  deletedDay.days.shift();
+  const dayConflict=mergeTrip(base,mine,deletedDay).conflicts;
+  deepEqual(dayConflict.map(conflict=>conflict.path),['reis.days[one]']);
+  deepEqual(mergeTrip(base,mine,deletedDay,{'reis.days[one]':'mine'}).trip.days.map(day=>day.id),['one','two']);
+});
+

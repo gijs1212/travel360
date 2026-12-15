@@ -1,0 +1,63 @@
+import {useEffect,useRef,useState} from 'react';
+import * as THREE from 'three';
+
+export function Sphere({url,video,phase,element,interaction}:{url:string;video:boolean;phase:number;element?:HTMLVideoElement;interaction:(active:boolean)=>void}){
+  const host=useRef<HTMLDivElement>(null);
+  const target=useRef({yaw:0,pitch:0,fov:72,phase,drag:null as {x:number;y:number}|null});
+  const [failed,setFailed]=useState(false);
+  target.current.phase=phase;
+  useEffect(()=>{
+    if(!host.current) return;
+    const container=host.current;
+    let renderer:THREE.WebGLRenderer;
+    try{renderer=new THREE.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
+    const scene=new THREE.Scene();
+    const camera=new THREE.PerspectiveCamera(72,1,.1,110);
+    const geometry=new THREE.SphereGeometry(50,56,30).scale(-1,1,1);
+    const texture=video&&element?new THREE.VideoTexture(element):new THREE.TextureLoader().load(url,undefined,undefined,()=>setFailed(true));
+    texture.colorSpace=THREE.SRGBColorSpace;
+    const material=new THREE.MeshBasicMaterial({map:texture});
+    scene.add(new THREE.Mesh(geometry,material));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+    container.append(renderer.domElement);
+    const observer=new ResizeObserver(()=>{
+      const width=Math.max(1,container.clientWidth),height=Math.max(1,container.clientHeight);
+      renderer.setSize(width,height);
+      camera.aspect=width/height;
+      camera.updateProjectionMatrix();
+    });
+    observer.observe(container);
+    renderer.setAnimationLoop(()=>{
+      const {yaw,pitch,fov,phase}=target.current;
+      const angle=yaw+phase*2*Math.PI;
+      camera.fov=fov;
+      camera.rotation.order='YXZ';
+      camera.rotation.set(pitch,-angle,0);
+      camera.updateProjectionMatrix();
+      renderer.render(scene,camera);
+    });
+    return ()=>{observer.disconnect();renderer.setAnimationLoop(null);texture.dispose();geometry.dispose();material.dispose();renderer.dispose();renderer.domElement.remove();};
+  },[url,video,element]);
+  return <div className="sphere" ref={host} tabIndex={0} role="group" aria-label="360 graden. Gebruik WASD om rond te kijken."
+    onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);target.current.drag={x:event.clientX,y:event.clientY};interaction(true);}}
+    onPointerMove={event=>{
+      const state=target.current;
+      if(!state.drag) return;
+      state.yaw-=(event.clientX-state.drag.x)*.006;
+      state.pitch=Math.max(-1.48,Math.min(1.48,state.pitch+(event.clientY-state.drag.y)*.006));
+      state.drag={x:event.clientX,y:event.clientY};
+    }}
+    onLostPointerCapture={()=>{target.current.drag=null;interaction(false);}}
+    onPointerUp={()=>{target.current.drag=null;interaction(false);}}
+    onWheel={event=>{target.current.fov=Math.max(35,Math.min(100,target.current.fov+Math.sign(event.deltaY)*4));}}
+    onKeyDown={event=>{
+      const commands:Record<string,[number,number]>={a:[-.15,0],d:[.15,0],w:[0,.12],s:[0,-.12]};
+      const move=commands[event.key.toLowerCase()];
+      if(!move) return;
+      event.stopPropagation(); target.current.yaw+=move[0];
+      target.current.pitch=Math.max(-1.48,Math.min(1.48,target.current.pitch+move[1]));
+    }}>
+    {failed&&<p role="alert">Deze 360°-weergave vereist WebGL.</p>}
+  </div>;
+}
+

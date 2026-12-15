@@ -1,0 +1,859 @@
+import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
+import {randomBytes} from 'node:crypto';
+import {Readable} from 'node:stream';
+import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
+import {pipeline} from 'node:stream/promises';
+import {configure} from '@zip.js/zip.js';
+import {z} from 'zod';
+import {canManage,companionEdits,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
+import {gpsSettings,isGPSRoute,privateLeg} from '../packages/gps.ts';
+import {progressKey,type Progress} from '../packages/story.ts';
+import {playbackSettings} from '../packages/preferences.ts';
+import {atomic,available,call,create,HttpError,isolatedDevelopment,keyFor,list,listAll,need,put,remove,row,update} from './appwrite.ts';
+import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile,type Relationship,type Upload} from './access.ts';
+import {bytes,originalBucket,playbackBucket,receive,serve} from './media.ts';
+import {pruneExports,streamExport} from './exports.ts';
+import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,privacyRequest,purgeAccount,relations,saveProfile} from './profiles.ts';
+import {makeAvatar} from './avatar.ts';
+import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
+import {tripSlug} from '../packages/links.ts';
+import {batchDates,batchInput,dayGPSSettings,dayTracks,gpsSettingsKey,planGPS,publishDelayedGPS,saveGPS,sharedDayRoutes,tripBatches,type Batch} from './gps.ts';
+import {getRoadNetwork} from './road-matching.ts';
+
+configure({useWebWorkers:false});
+const origin=new URL(process.env.WEB_ORIGIN||'http://localhost:5173').origin;
+const mobileHeader='x-travel360-native';
+const cookie='travel360_session';
+const safeId=(value:string|undefined)=>id.parse(value);
+const email=z.email().max(254);
+const password=z.string().min(8).max(256);
+const body=async <T>(req:IncomingMessage,schema:z.ZodType<T>)=>{
+  try{return schema.parse(JSON.parse(new TextDecoder().decode(await bytes(req,2*1024*1024))));}
+  catch(error){if(error instanceof HttpError)throw error;throw new HttpError(400,'Controleer de ingevulde gegevens.');}
+};
+type AppwriteUser={$id:string;name:string;email:string;emailVerification:boolean;labels?:string[]};
+function user(data:AppwriteUser):Account{return {id:data.$id,name:data.name,email:data.email,verified:data.emailVerification,admin:data.labels?.includes('travel360admin')??false};}
+const actor=(account?:Account)=>{need(account,401,'Log in om verder te gaan.');return account;};
+function json(res:ServerResponse,data:unknown,status=200){
+  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
+  res.end(JSON.stringify(data));
+}
+function secret(req:IncomingMessage){
+  if(!req.headers.origin&&req.headers[mobileHeader]==='1'&&req.headers.authorization?.startsWith('Bearer '))
+    return req.headers.authorization.slice(7,520);
+  return req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(cookie+'='))?.slice(cookie.length+1,520);
+}
+function setCookie(res:ServerResponse,value:string){
+  const attributes='; Path=/api; HttpOnly; SameSite=Lax'+(origin.startsWith('https:')?'; Secure':'');
+  res.setHeader('Set-Cookie',cookie+'='+value+attributes+(value?'; Max-Age=604800':'; Max-Age=0'));
+}
+const localRequests=new Map<string,{count:number;until:number}>();
+function rate(req:IncomingMessage){
+  const now=Date.now();
+  const address=req.socket.remoteAddress??'none';
+  const recent=localRequests.get(address);
+  if(recent&&recent.until>now){recent.count++;need(recent.count<=360,429,'Te veel verzoeken. Probeer het over een minuut.');}
+  else{
+    if(localRequests.size>2000)for(const [key,value] of localRequests)if(value.until<=now)localRequests.delete(key);
+    localRequests.set(address,{count:1,until:now+60000});
+  }
+}
+function browserWrite(req:IncomingMessage,session?:string){
+  if(['GET','HEAD'].includes(req.method??''))return;
+  if(req.headers.origin) need(req.headers.origin===origin,403,'Deze herkomst is niet toegestaan.');
+  else if(session&&req.headers[mobileHeader]!=='1')throw new HttpError(403,'Deze aanvraag mist de webherkomst.');
+  if(req.headers['sec-fetch-site']==='cross-site')throw new HttpError(403,'Deze herkomst is niet toegestaan.');
+}
+type Comment={id:string;authorId:string;author:string;body:string;parentId?:string;createdAt:string};
+type Report={type?:'export'|'delete';uid?:string;message?:string;reason?:string;commentId?:string;createdAt?:string;resolution?:string;resolvedAt?:string;resolvedBy?:string};
+type Invitation={tripId:string;by:string;expires:string;acceptedBy?:string;targetUid?:string};
+type Event={tripId:string;dayId:string;slideId:string;revision:number;complete:boolean};
+type Notice={kind:'day'|'reply'|'joined'|'follow';tripId?:string;sender:string;time:string};
+async function notify(uid:string,dedupe:string,notice:Omit<Notice,'time'>){
+  if(uid===notice.sender)return;
+  await create<Notice>('notifications',keyFor(uid,dedupe),{...notice,time:new Date().toISOString()},
+    {scope:notice.tripId??notice.sender,actor:uid,state:'new'}).catch(error=>{
+    if(!(error instanceof HttpError)||error.status!==409)throw error;
+  });
+}
+configureAccountCleanup(async(before,next)=>{
+  const current=await row<Trip>('trips',before.id);
+  return mutate(before,tripSchema.parse(next),undefined,'deleted-user',current?.state==='deleted'?'deleted':undefined);
+});
+async function progress(uid:string,trips:Trip[]){
+  const allowed=new Map(trips.map(trip=>[trip.id,trip]));
+  const values:Progress={};
+  let cursor:string|undefined;
+  for(let page=0;page<20;page++){
+    const current=await list<Event>('progress',{actor:uid},100,cursor,'newest');
+    for(const entry of current){
+      const {tripId,dayId,slideId,revision,complete}=entry.value;
+      if(!allowed.get(tripId)?.days.some(day=>day.id===dayId))continue;
+      const key=progressKey(tripId,dayId);
+      const item=values[key]??{revision,completed:[]};
+      item.revision=Math.max(item.revision,revision);
+      if(complete&&!item.completed.includes(slideId))item.completed.push(slideId);
+      if(!complete&&!item.last)item.last=slideId;
+      values[key]=item;
+    }
+    if(current.length<100)break;
+    cursor=current.at(-1)?.$id;
+  }
+  return values;
+}
+async function discover(account?:Account,search?:string){
+  if(!account&&!search)return [];
+  const found:Trip[]=[];
+  let cursor:string|undefined;
+  for(let page=0;page<10&&found.length<100;page++){
+    const records=await list<Trip>('trips',{},50,cursor,'newest');
+    for(const record of records){
+      const trip=record.value;
+      if(record.state==='deleted')continue;
+      if(search&&!([trip.title,trip.location,trip.description,trip.days.map(day=>day.date).join(' ')].join(' ').toLowerCase().includes(search)))continue;
+      if(!search&&account&&!tripRole(trip,account.id)&&(!await link(account.id,trip.ownerId,'follow')||await blocked(account.id,trip.ownerId)))continue;
+      if(await canSee(trip,account?.id))found.push(await readable(trip.id,account?.id));
+      if(found.length>=100)break;
+    }
+    if(records.length<50)break;
+    cursor=records.at(-1)?.$id;
+  }
+  return found;
+}
+async function commentList(tripId:string,uid?:string){
+  const rows=await list<Comment>('comments',{scope:tripId},100,undefined,'oldest');
+  return Promise.all(rows.map(async ({value:comment})=>{
+    if(uid&&await blocked(uid,comment.authorId))return {...comment,author:'Verborgen',body:'Reactie verborgen',likes:0,liked:false};
+    const likes=await list('likes',{scope:comment.id},100);
+    return {...comment,likes:likes.length,liked:!!uid&&likes.some(like=>like.actor===uid)};
+  }));
+}
+async function handle(req:IncomingMessage,res:ServerResponse){
+  const url=new URL(req.url??'/','http://localhost');
+  const [,api,version,group,second,action,resource,tail]=url.pathname.split('/');
+  need(api==='api'&&version==='v1',404,'Deze pagina bestaat niet.');
+  const method=req.method;
+  if(group==='health'&&method==='GET')return json(res,{ok:true,appwriteConfigured:available,isolatedDevelopment});
+  if(group==='feed'&&!available&&method==='GET')return json(res,{trips:[],progress:{},configured:false});
+  need(available,503,'Er is nog geen geïsoleerd Appwrite-project aangesloten.');
+  rate(req);
+  const session=secret(req);
+  browserWrite(req,session);
+  const account=session?await call<AppwriteUser>('/account','GET',undefined,{session}).then(user).catch(error=>{
+    if(error instanceof HttpError&&[401,403].includes(error.status)){setCookie(res,'');return undefined;}
+    throw error;
+  }):undefined;
+  if(group==='admin'){
+    const admin=actor(account);
+    need(admin.admin,403,'Alleen een beheerder kan dit onderdeel openen.');
+    if(second==='summary'&&method==='GET'){
+      const reports=await listAll('reports',{});
+      return json(res,{pendingReports:reports.filter(report=>report.state==='open').length,
+        privacyRequests:reports.filter(report=>report.state==='privacy').length});
+    }
+    if(second==='reports'&&!action&&method==='GET'){
+      const reports=await listAll<Report>('reports',{});
+      return json(res,reports.filter(report=>['open','privacy','resolved'].includes(report.state)).map(report=>({
+        id:report.$id,kind:report.state==='privacy'||report.value.type?'privacy':'comment',status:report.state,
+        reporterId:report.actor,tripId:report.state==='privacy'||report.value.type?undefined:report.scope,
+        ...report.value,
+      })).sort((a,b)=>(b.createdAt??'').localeCompare(a.createdAt??'')));
+    }
+    if(second==='reports'&&action&&resource==='resolve'&&method==='POST'){
+      const reportId=safeId(action);
+      const {resolution,hideComment}=await body(req,z.object({resolution:z.string().trim().min(1).max(1000),hideComment:z.boolean().default(false)}));
+      await atomic(async tx=>{
+        const report=await row<Report>('reports',reportId,tx);
+        need(report&&['open','privacy'].includes(report.state),409,'Dit verzoek is al afgehandeld.');
+        need(!hideComment||report.state==='open'&&!!report.value.commentId,400,'Alleen een gerapporteerde reactie kan worden verborgen.');
+        if(hideComment){
+          const comment=await row<Comment>('comments',report.value.commentId!,tx);
+          need(comment?.scope===report.scope,404,'Deze reactie bestaat niet meer.');
+          await update('comments',comment.$id,{...comment.value,body:'Reactie verwijderd.'},{scope:comment.scope,actor:comment.actor,state:'removed'},tx);
+        }
+        await update('reports',reportId,{...report.value,resolution,resolvedAt:new Date().toISOString(),resolvedBy:admin.id},
+          {scope:report.scope,actor:report.actor,state:'resolved'},tx);
+        await create('audit',crypto.randomUUID(),{reportId,action:hideComment?'hide-comment':'resolve',by:admin.id,at:new Date().toISOString()},
+          {scope:reportId,actor:admin.id,state:'admin-action'},tx);
+      });
+      return json(res,{ok:true});
+    }
+  }
+  if(group==='profiles'&&second&&method==='GET'){
+    const uid=safeId(second);
+    if(action==='avatar'){
+      const photo=await avatar(uid,account?.id);
+      need(photo.body,404,'Er is geen profielfoto.');
+      res.writeHead(200,{'Content-Type':'image/webp'});
+      await pipeline(Readable.fromWeb(photo.body as NodeReadableStream<Uint8Array>),res);return;
+    }
+    if(action&&['followers','following','friends'].includes(action))return json(res,await relations(uid,action as 'followers'|'following'|'friends',actor(account).id));
+    const person=await getProfile(uid,account?.id);
+    const trips=(await listAll<Trip>('trips',{actor:uid})).filter(entry=>entry.state!=='deleted');
+    const visible=[];
+    for(const entry of trips)if(await canSee(entry.value,account?.id))visible.push(await readable(entry.$id,account?.id));
+    return json(res,{profile:person,trips:visible});
+  }
+  if(group==='events'&&method==='GET'){
+    const uid=actor(account).id,tripId=safeId(url.searchParams.get('trip')??undefined);
+    await readable(tripId,uid);
+    res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'keep-alive','X-Accel-Buffering':'no'});
+    res.write(': connected\n\n');
+    let checking=false,last=0;
+    const check=async()=>{
+      if(checking||res.destroyed)return;
+      checking=true;
+      try{
+        await call('/account','GET',undefined,{session});
+        const trip=await readable(tripId,uid);
+        if(trip.revision!==last){last=trip.revision;res.write('event: change\ndata: '+JSON.stringify({revision:last})+'\n\n');}
+      }catch(error){
+        if(error instanceof HttpError&&[401,403,404].includes(error.status)){
+          res.write('event: revoked\ndata: {}\n\n');res.end();
+        }
+      }finally{checking=false;}
+    };
+    const changed=(id:string)=>{if(id===tripId)void check();};
+    tripEvents.on('change',changed);
+    const interval=setInterval(()=>{res.write(': heartbeat\n\n');void check();},5000);
+    res.on('close',()=>{clearInterval(interval);tripEvents.off('change',changed);});
+    void check();return;
+  }
+  if(group==='trash'){
+    const signedIn=actor(account);
+    if(!second&&method==='GET')return json(res,(await listAll<Trip>('trips',{actor:signedIn.id,state:'deleted'})).map(entry=>entry.value));
+    if(second&&method==='POST'){
+      const entry=await row<Trip>('trips',safeId(second));
+      need(entry?.state==='deleted'&&entry.value.ownerId===signedIn.id,404,'Deze reis staat niet in je prullenbak.');
+      const next={...entry.value,published:false,scheduledAt:undefined,revision:entry.value.revision+1,updatedAt:new Date().toISOString()};
+      await mutate(entry.value,next,undefined,signedIn.id);return json(res,next);
+    }
+    if(second&&method==='DELETE'){
+      const entry=await row<Trip>('trips',safeId(second));
+      need(entry?.state==='deleted'&&entry.value.ownerId===signedIn.id,404,'Deze reis staat niet in je prullenbak.');
+      const {confirmation}=await body(req,z.object({confirmation:z.string()}));
+      need(confirmation===entry.value.title,400,'Typ de reisnaam om definitief te verwijderen.');
+      const {eraseMedia}=await import('./profiles.ts');
+      for(const file of await listAll<Upload>('uploads',{scope:entry.$id})){await eraseMedia(file.value);await remove('uploads',file.$id);}
+      for(const table of ['audit','guards','comments','gps','progress','invitations','notifications','reports','exports'] as const)
+        for(const row of await listAll(table,{scope:entry.$id}))await remove(table,row.$id);
+      await remove('trips',entry.$id);return json(res,{ok:true});
+    }
+  }
+
+  if(group==='account'){
+    if(second==='profile'){
+      const signedIn=actor(account);
+      if(method==='GET')return json(res,await getProfile(signedIn.id,signedIn.id));
+      if(method==='PUT')return json(res,await saveProfile(signedIn,await body(req,z.object({
+        name:title.max(128),bio:z.string().max(1200),language:z.enum(['nl','en']),visibility:z.enum(['public','friends','private']),showStats:z.boolean(),
+      })),session!));
+    }
+    if(second==='avatar'&&method==='PUT'){
+      const signedIn=actor(account);
+      const avatarId=await makeAvatar(signedIn.id,await bytes(req,5*1024*1024),String(req.headers['content-type']));
+      const saved=await saveProfile(signedIn,{avatarId},session!);
+      return json(res,saved);
+    }
+    if(second==='export'&&method==='GET'){
+      res.setHeader('Content-Disposition','attachment; filename="Travel360-account.json"');
+      return json(res,await accountExport(actor(account)));
+    }
+    if(second==='privacy-request'&&method==='POST'){
+      const input=await body(req,z.object({type:z.enum(['export','delete']),message:z.string().max(2000)}));
+      return json(res,await privacyRequest(actor(account).id,input.type,input.message),201);
+    }
+    if(second==='privacy-requests'&&method==='GET'){
+      const uid=actor(account).id;
+      const requests=await listAll<Report>('reports',{actor:uid});
+      return json(res,requests.filter(request=>!!request.value.type).map(request=>({id:request.$id,type:request.value.type,
+        message:request.value.message,status:request.state,createdAt:request.value.createdAt,
+        resolution:request.value.resolution,resolvedAt:request.value.resolvedAt})).sort((a,b)=>(b.createdAt??'').localeCompare(a.createdAt??'')));
+    }
+    if(second==='delete'&&method==='POST'){
+      const input=await body(req,z.object({password,confirmation:z.literal('VERWIJDER MIJN ACCOUNT')}));
+      await deleteAccount(actor(account),input.password,session!);
+      setCookie(res,'');return json(res,{ok:true,status:'processing'},202);
+    }
+    if(second==='media'&&action&&method==='GET'){
+      const entry=await row<Upload>('uploads',safeId(action));
+      need(entry?.actor===actor(account).id,404,'Dit bestand bestaat niet.');
+      const media=await serve(originalBucket,entry.value.originalId,req.headers.range);
+      need(media.body,502,'Dit bestand kon niet worden geladen.');
+      res.writeHead(media.status,{'Content-Type':entry.value.mime,'Content-Disposition':'attachment'});
+      await pipeline(Readable.fromWeb(media.body as NodeReadableStream<Uint8Array>),res);return;
+    }
+    if(second==='preferences'){
+      const uid=actor(account).id;
+      if(method==='GET'){
+        const stored=await row('settings',uid);
+        const parsed=playbackSettings.safeParse(stored?.value);
+        return json(res,parsed.success?parsed.data:null);
+      }
+      if(method==='PUT'){
+        const preferences=await body(req,playbackSettings);
+        await put('settings',uid,preferences,{scope:uid,actor:uid,state:'active'});
+        return json(res,preferences);
+      }
+    }
+    if(second==='sessions'){
+      actor(account);
+      if(!action&&method==='GET'){
+        type Session={$id:string;current:boolean;clientName:string;deviceName:string;osName:string;$createdAt:string;expire:string};
+        const result=await call<{sessions:Session[]}>('/account/sessions','GET',undefined,{session});
+        return json(res,result.sessions.map(item=>({
+          id:item.$id,current:item.current,client:item.clientName,device:item.deviceName,
+          os:item.osName,createdAt:item.$createdAt,expiresAt:item.expire,
+        })));
+      }
+      if(method==='DELETE'){
+        if(action){
+          const target=safeId(action);
+          const current=await call<{$id:string}>('/account/sessions/current','GET',undefined,{session});
+          await call('/account/sessions/'+target,'DELETE',undefined,{session});
+          if(target===current.$id)setCookie(res,'');
+          return json(res,{ok:true,current:target===current.$id});
+        }
+        await call('/account/sessions','DELETE',undefined,{session});
+        setCookie(res,'');
+        return json(res,{ok:true,current:true});
+      }
+    }
+    if(!second&&method==='GET')return json(res,actor(account));
+    if(!second&&method==='PATCH'){
+      const signedIn=actor(account);
+      const input=await body(req,z.object({name:title}));
+      const saved=user(await call<AppwriteUser>('/account/name','PATCH',input,{session}));
+      await saveProfile(signedIn,{name:saved.name},session!);
+      return json(res,saved);
+    }
+    if(!second&&method==='DELETE'){
+      if(session&&account)await call('/account/sessions/current','DELETE',undefined,{session});
+      setCookie(res,'');return json(res,{ok:true});
+    }
+    if((second==='login'||second==='register')&&method==='POST'){
+      const input=await body(req,z.object({email,password,name:title.optional()}));
+      if(second==='register'){
+        const name=title.parse(input.name);
+        await call('/account','POST',{userId:'unique()',email:input.email,password:input.password,name},{});
+      }
+      const result=await call<{secret:string}>('/account/sessions/email','POST',{email:input.email,password:input.password});
+      need(result.secret,502,'Appwrite retourneerde geen server-side sessie.');
+      const signedIn=user(await call<AppwriteUser>('/account','GET',undefined,{session:result.secret}));
+      try{
+        const previous=(await row<Profile>('profiles',signedIn.id))?.value;
+        await put<Profile>('profiles',signedIn.id,{...previous,uid:signedIn.id,name:signedIn.name},{scope:'profiles',actor:signedIn.id,state:'active'});
+      }
+      catch(error){await call('/account/sessions/current','DELETE',undefined,{session:result.secret}).catch(()=>{});throw error;}
+      const native=!req.headers.origin&&req.headers[mobileHeader]==='1';
+      if(!native)setCookie(res,result.secret);
+      return json(res,native?{...signedIn,session:result.secret}:signedIn);
+    }
+    if(second==='recovery'&&!action&&method==='POST'){
+      const input=await body(req,z.object({email}));
+      await call('/account/recovery','POST',{email:input.email,url:origin+'/?action=reset'},{}).catch(error=>{
+        if(!(error instanceof HttpError)||error.status!==404)throw error;
+      });
+      return json(res,{ok:true});
+    }
+    if(second==='recovery'&&action==='confirm'&&method==='POST'){
+      const input=await body(req,z.object({userId:id,secret:z.string().max(500),password}));
+      await call('/account/recovery','PUT',input,{});return json(res,{ok:true});
+    }
+    if(second==='verify'&&!action&&method==='POST'){
+      actor(account);await call('/account/verification','POST',{url:origin+'/?action=verify'},{session});return json(res,{ok:true});
+    }
+    if(second==='verify'&&action==='confirm'&&method==='POST'){
+      const input=await body(req,z.object({userId:id,secret:z.string().max(500)}));
+      await call('/account/verification','PUT',input,{session});return json(res,{ok:true});
+    }
+  }
+
+  if(group==='feed'&&method==='GET'){
+    const trips=await discover(account);
+    const mapStyle=process.env.MAP_STYLE_URL;
+    return json(res,{trips,progress:account?await progress(account.id,trips):{},mapStyle:mapStyle?.startsWith('https://')?mapStyle:undefined,configured:true});
+  }
+  if(group==='search'&&method==='GET'){
+    const query=(url.searchParams.get('q')??'').trim().toLowerCase().slice(0,160);
+    if(query.length<2)return json(res,{trips:[],people:[]});
+    const [trips,profiles]=await Promise.all([discover(account,query),list<Profile>('profiles',{state:'active'},100)]);
+    const people=await Promise.all(profiles.map(item=>item.value).filter(person=>person.name.toLowerCase().includes(query)).map(async person=>{
+      const visible=await getProfile(person.uid,account?.id).catch(()=>undefined);
+      return visible?{uid:person.uid,name:person.name,avatarId:person.avatarId,following:account?await link(account.id,person.uid,'follow'):false,blocked:account?await link(account.id,person.uid,'block'):false}:undefined;
+    }));
+    return json(res,{trips,people:people.filter(Boolean)});
+  }
+  if(group==='notifications'){
+    const uid=actor(account).id;
+    if(!second&&method==='GET'){
+      const entries=await list<Notice>('notifications',{actor:uid},50,undefined,'newest');
+      const visible=await Promise.all(entries.map(async entry=>{
+        const notice=entry.value;
+        if(await blocked(uid,notice.sender))return;
+        const trip=notice.tripId?await readable(notice.tripId,uid).catch(()=>undefined):undefined;
+        if(notice.tripId&&!trip)return;
+        const profile=(await row<Profile>('profiles',notice.sender))?.value;
+        const name=profile?.name??'Een reiziger';
+        const message={
+          day:'Een nieuwe dag in '+(trip?.title??'je reis'),
+          reply:name+' heeft gereageerd op je bericht in '+(trip?.title??'een reis'),
+          joined:name+' reist mee met '+(trip?.title??'je reis'),
+          follow:name+' volgt je',
+        }[notice.kind];
+        return {id:entry.$id,message,tripId:notice.tripId,time:notice.time,unread:entry.state==='new'};
+      }));
+      return json(res,visible.filter(Boolean));
+    }
+    if(second&&method==='PATCH'){
+      const entry=await row<Notice>('notifications',safeId(second));
+      need(entry?.actor===uid,404,'Deze melding is niet beschikbaar.');
+      await update('notifications',entry.$id,entry.value,{scope:entry.scope,actor:uid,state:'read'});
+      return json(res,{ok:true});
+    }
+  }
+  if(group==='relationships'&&['PUT','DELETE'].includes(method??'')&&(action==='follow'||action==='block')){
+    const accountId=actor(account).id,other=safeId(second);
+    need(other!==accountId&&await row('profiles',other),404,'Deze reiziger is niet beschikbaar.');
+    const type:Relationship=action;
+    const key=keyFor(accountId,other,type);
+    if(method==='DELETE')await remove('relationships',key);
+    else{
+      if(type==='follow')need(!await blocked(accountId,other),403,'Volgen is voor dit account niet beschikbaar.');
+      await put('relationships',key,{other,type},{scope:other,actor:accountId,state:type});
+      if(type==='follow')await notify(other,'follow-'+accountId,{kind:'follow',sender:accountId}).catch(()=>{});
+      if(type==='block')await Promise.all([remove('relationships',keyFor(accountId,other,'follow')),remove('relationships',keyFor(other,accountId,'follow'))]);
+    }
+    return json(res,{ok:true});
+  }
+  if(group==='progress'&&method==='POST'){
+    const accountId=actor(account).id;
+    const input=await body(req,z.object({tripId:id,dayId:id,slideId:z.string().max(100).regex(/^[\w:-]+$/u),complete:z.boolean()}));
+    const trip=await readable(input.tripId,accountId);
+    const day=trip.days.find(day=>day.id===input.dayId);
+    need(day,404,'Deze dag is niet beschikbaar.');
+    const prefix=input.slideId.split(':')[0];
+    need(prefix===day.id||day.activities.some(activity=>activity.id===prefix||activity.media.some(asset=>asset.id===prefix)),400,'Deze dia hoort niet bij de dag.');
+    const status=input.complete?'done':'position';
+    const key=input.complete?keyFor(accountId,input.tripId,day.id,input.slideId,status):keyFor(accountId,input.tripId,day.id,status);
+    await put<Event>('progress',key,{...input,revision:day.revision},{scope:trip.id,actor:accountId,state:status});
+    return json(res,{ok:true});
+  }
+  if(group==='invitations'&&!second&&method==='GET'){
+    const uid=actor(account).id;
+    const invites=await listAll<Invitation>('invitations',{state:'pending'});
+    const pending=invites.filter(entry=>entry.value.targetUid===uid&&Date.parse(entry.value.expires)>Date.now());
+    const available=await Promise.all(pending.map(async entry=>{
+      const trip=await loadTrip(entry.value.tripId).catch(error=>{
+        if(error instanceof HttpError&&error.status===404)return undefined;
+        throw error;
+      });
+      if(!trip||tripRole(trip,uid)||!permitted(trip,entry.value.by,'invite')||await blocked(trip.ownerId,uid))return;
+      return {id:entry.$id,tripId:entry.scope,expires:entry.value.expires};
+    }));
+    return json(res,available.filter(entry=>entry!==undefined));
+  }
+  if(group==='invitations'&&(action==='accept'||action==='respond')&&method==='POST'){
+    const signedIn=actor(account);
+    const code=action==='respond'?safeId(second):z.string().regex(/^[A-Za-z0-9_-]{32}$/).parse(second);
+    const invitation=await row<Invitation>('invitations',action==='respond'?code:keyFor(code));
+    need(invitation?.state==='pending'&&Date.parse(invitation.value.expires)>Date.now()&&!invitation.value.acceptedBy,404,'Deze uitnodiging is verlopen of al gebruikt.');
+    need(!invitation.value.targetUid||invitation.value.targetUid===signedIn.id,404,'Deze uitnodiging is niet beschikbaar.');
+    if(action==='respond'){
+      const input=await body(req,z.object({decision:z.enum(['accept','decline'])}));
+      need(invitation.value.targetUid===signedIn.id,404,'Deze uitnodiging is niet beschikbaar.');
+      if(input.decision==='decline'){
+        await atomic(async tx=>{
+          const current=await row<Invitation>('invitations',invitation.$id,tx);
+          need(current?.state==='pending',409,'Deze uitnodiging is gewijzigd.');
+          await update('invitations',invitation.$id,current.value,{scope:invitation.scope,actor:current.actor,state:'declined'},tx);
+        });return json(res,{ok:true});
+      }
+    }
+    const before=await loadTrip(invitation.value.tripId);
+    need(permitted(before,invitation.value.by,'invite')&&!await blocked(before.ownerId,signedIn.id),403,'Deze uitnodiging is niet beschikbaar.');
+    if(tripRole(before,signedIn.id))return json(res,{ok:true});
+    const next=tripSchema.parse({...before,members:[...before.members,{uid:signedIn.id,name:signedIn.name,role:'companion'}],revision:before.revision+1,updatedAt:new Date().toISOString()});
+    await mutate(before,next,async tx=>{
+      const current=await row<Invitation>('invitations',invitation.$id,tx);
+      need(current?.state==='pending'&&Date.parse(current.value.expires)>Date.now(),409,'Deze uitnodiging is intussen gewijzigd.');
+      await update('invitations',invitation.$id,{...current.value,acceptedBy:signedIn.id},{scope:before.id,actor:current.actor,state:'accepted'},tx);
+    });
+    await notify(invitation.value.by,'joined-'+before.id+'-'+signedIn.id,{kind:'joined',tripId:before.id,sender:signedIn.id}).catch(()=>{});
+    return json(res,{ok:true});
+  }
+  if(group==='trips'&&!second&&method==='POST'){
+    const signedIn=actor(account);
+    const input=await body(req,tripSchema);
+    need(input.days.length===0,400,'Sla eerst de reis op en voeg daarna reisdagen toe.');
+    const trip:Trip={...input,ownerId:signedIn.id,members:[{uid:signedIn.id,name:signedIn.name,role:'owner'}],published:false,revision:1,updatedAt:new Date().toISOString()};
+    return json(res,await createLinkedTrip(trip,signedIn.name),201);
+  }
+  if(group==='trip-links'&&second&&!action&&method==='GET'){
+    const slug=tripSlug.parse(second);
+    const entry=await row<{tripId:string}>('guards',tripLinkKey(slug));
+    const tripId=entry?.value.tripId??id.safeParse(slug).data;
+    need(tripId,404,'Deze reis is niet beschikbaar.');
+    return json(res,await readable(tripId,account?.id));
+  }
+  if(group==='trips'&&second){
+    const tripId=safeId(second);
+    if(!action&&method==='GET'){
+      const current=await readable(tripId,account?.id);
+      if(url.searchParams.get('preview')==='visitor'){
+        need(canManage(current,account?.id),403,'Je mag deze preview niet openen.');
+        const {forViewer}=await import('../packages/domain.ts');
+        return json(res,forViewer(current));
+      }
+      return json(res,current);
+    }
+    if(action==='assets'&&resource&&method==='GET'){
+      const trip=await readable(tripId,account?.id);
+      const asset=getAsset(trip,safeId(resource));
+      need(asset&&asset.status==='ready',404,'Dit bestand is niet beschikbaar.');
+      const file=(await row<Upload>('uploads',keyFor(tripId,asset.id)))?.value;
+      need(file?.variantId,404,'Dit bestand is niet beschikbaar.');
+      const upstream=await serve(playbackBucket,file.variantId,req.headers.range);
+      need(upstream.body,502,'Dit bestand kon niet worden geladen.');
+      for(const field of ['content-length','content-range','accept-ranges']){
+        const value=upstream.headers.get(field);if(value)res.setHeader(field,value);
+      }
+      res.setHeader('Content-Type',file.variantMime??asset.mime);
+      res.writeHead(upstream.status);
+      await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream<Uint8Array>),res);
+      return;
+    }
+    if(action==='hls'&&resource&&tail&&method==='GET'){
+      const trip=await readable(tripId,account?.id);
+      const asset=getAsset(trip,safeId(resource));
+      need(asset?.status==='ready'&&asset.type.startsWith('video'),404,'Deze video is niet beschikbaar.');
+      const uploadId=keyFor(tripId,asset.id);
+      const stored=(await row<Upload>('uploads',uploadId))?.value;
+      const renditions=stored?.renditions;
+      need(renditions?.length,404,'Er is nog geen adaptieve variant.');
+      if(tail==='index.m3u8'){
+        res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});
+        res.end('#EXTM3U\n#EXT-X-VERSION:3\n'+renditions.map(variant=>'#EXT-X-STREAM-INF:BANDWIDTH='+variant.bandwidth+'\n'+variant.name+'.m3u8').join('\n')+'\n');
+        return;
+      }
+      const rendition=renditions.find(variant=>tail===variant.name+'.m3u8');
+      if(rendition){
+        res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});
+        res.end(rendition.playlist);return;
+      }
+      need(renditions.some(variant=>variant.segments.includes(tail)),404,'Dit videodeel bestaat niet.');
+      const segment=await serve(playbackBucket,keyFor(uploadId,tail),req.headers.range);
+      need(segment.body,502,'Dit videodeel kon niet worden geladen.');
+      res.setHeader('Content-Type','video/mp2t');
+      for(const field of ['content-length','content-range']){
+        const value=segment.headers.get(field);if(value)res.setHeader(field,value);
+      }
+      res.writeHead(segment.status);
+      await pipeline(Readable.fromWeb(segment.body as NodeReadableStream<Uint8Array>),res);
+      return;
+    }
+    if(action==='comments'){
+      await readable(tripId,account?.id);
+      if(!resource&&method==='GET')return json(res,await commentList(tripId,account?.id));
+      const signedIn=actor(account);
+      const before=await loadTrip(tripId);
+      need(!await blocked(before.ownerId,signedIn.id),403,'Reageren op deze reis is niet beschikbaar.');
+      if(!resource&&method==='POST'){
+        const input=await body(req,z.object({body:z.string().trim().min(1).max(2000),parentId:id.optional()}));
+        let recipient:string|undefined;
+        if(input.parentId){
+          const parent=await row<Comment>('comments',input.parentId);
+          need(parent?.scope===tripId&&!await blocked(parent.actor,signedIn.id),404,'Deze reactie is niet beschikbaar.');
+          recipient=parent.actor;
+        }
+        const comment:Comment={...input,id:crypto.randomUUID(),authorId:signedIn.id,author:signedIn.name,createdAt:new Date().toISOString()};
+        await create('comments',comment.id,comment,{scope:tripId,actor:signedIn.id,state:'visible'});
+        if(recipient)await notify(recipient,'reply-'+comment.id,{kind:'reply',tripId,sender:signedIn.id}).catch(()=>{});
+        return json(res,comment,201);
+      }
+      if(resource){
+        const comment=await row<Comment>('comments',safeId(resource));
+        need(comment?.scope===tripId&&!await blocked(comment.actor,signedIn.id),404,'Deze reactie is niet beschikbaar.');
+        if(tail==='like'&&['PUT','DELETE'].includes(method??'')){
+          const key=keyFor(comment.$id,signedIn.id);
+          if(method==='DELETE')await remove('likes',key);
+          else await put('likes',key,{tripId,commentId:comment.$id},{scope:comment.$id,actor:signedIn.id,state:'liked'});
+          return json(res,{ok:true});
+        }
+        if(!tail&&method==='DELETE'){
+          need(comment.actor===signedIn.id||canManage(before,signedIn.id),403,'Je mag deze reactie niet verwijderen.');
+          await update('comments',comment.$id,{...comment.value,body:'Reactie verwijderd.'},{scope:tripId,actor:comment.actor,state:'removed'});
+          return json(res,{ok:true});
+        }
+        if(tail==='report'&&method==='POST'){
+          const {reason}=await body(req,z.object({reason:z.string().trim().min(1).max(600)}));
+          await put('reports',keyFor(comment.$id,signedIn.id),{reason,commentId:comment.$id,createdAt:new Date().toISOString()},{scope:tripId,actor:signedIn.id,state:'open'});
+          return json(res,{ok:true});
+        }
+      }
+    }
+    const signedIn=actor(account);
+    const before=await loadTrip(tripId);
+    need(await canSee(before,signedIn.id),404,'Deze reis is niet beschikbaar.');
+    if(action==='gps'&&!resource&&method==='POST'){
+      need(tripRole(before,signedIn.id),403,'Je bent geen lid van deze reis.');
+      const {batchId,...input}=await body(req,batchInput);
+      const key=keyFor(tripId,signedIn.id,batchId);
+      if(!await row('gps',key))await create<Batch>('gps',key,input,{scope:tripId,actor:signedIn.id,state:'raw'}).catch(error=>{if(!(error instanceof HttpError)||error.status!==409)throw error;});
+      const batch=(await row<Batch>('gps',key))?.value;
+      if(batch?.share){
+        // The raw batch survives conflicts, and retrying the same batch refreshes the route again.
+        for(let attempt=0;;attempt++){
+          const current=await loadTrip(tripId);
+          const dates=batchDates(current,batch.points);
+          const affected=current.days.filter(day=>dates.has(day.date));
+          const enabled=await Promise.all(affected.map(async day=>{
+            const settings=await dayGPSSettings(tripId,day.id);
+            return {day,settings,prepareDraft:!settings&&(!current.published||!day.published)};
+          }));
+          if(!enabled.some(item=>item.settings||item.prepareDraft))break;
+          const batches=await tripBatches(tripId);
+          const updates=new Map<string,Trip['days'][number]>();
+          const settingsUpdates=new Map<string,Awaited<ReturnType<typeof planGPS>>['saved']>();
+          const defaults={revision:current.revision,zones:[]};
+          for(const {day,settings,prepareDraft} of enabled){
+            if(!settings&&!prepareDraft)continue;
+            const {routes,saved}=await planGPS(day,await dayTracks(current,day,batches),settings??defaults);
+            if(JSON.stringify(routes)!==JSON.stringify(day.routes))updates.set(day.id,{...day,routes,revision:day.revision+1});
+            if((prepareDraft&&updates.has(day.id))||saved.nextAt!==settings?.nextAt)settingsUpdates.set(day.id,saved);
+          }
+          if(!updates.size&&!settingsUpdates.size)break;
+          const next=tripSchema.parse({...current,days:current.days.map(day=>updates.get(day.id)??day),
+            revision:current.revision+1,updatedAt:updates.size?new Date().toISOString():current.updatedAt});
+          try{
+            await mutate(current,next,async tx=>{
+              for(const [dayId,saved] of settingsUpdates)await saveGPS(current,dayId,saved,tx);
+            },signedIn.id);
+            break;
+          }
+          catch(error){if(!(error instanceof HttpError)||error.status!==409||attempt>=2)throw error;}
+        }
+      }
+      return json(res,{ok:true});
+    }
+    const host=canManage(before,signedIn.id);
+    if(action==='gps'&&resource&&(['GET','PUT'].includes(method??'')||(method==='POST'&&url.searchParams.get('preview')==='1'))){
+      need(host,403,'Alleen hosts en de eigenaar beheren gezamenlijke GPS-routes.');
+      const day=before.days.find(day=>day.id===safeId(resource));
+      need(day,404,'Deze reisdag bestaat niet.');
+      const tracks=await dayTracks(before,day);
+      const saved=await dayGPSSettings(tripId,day.id);
+      if(method==='GET')return json(res,{
+        revision:before.revision,primary:saved?.primary??tracks[0]?.id,zones:saved?.zones??[],delayMinutes:saved?.delayMinutes??0,routeEdits:saved?.routeEdits??[],
+        tracks:tracks.map(track=>({id:track.id,name:before.members.find(member=>member.uid===track.uid)?.name,mode:track.mode,count:track.points.length})),
+      });
+      const input=await body(req,gpsSettings);
+      if(input.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd. Open GPS-beheer opnieuw.',revision:before.revision},409);
+      need(!input.primary||tracks.some(track=>track.id===input.primary),400,'Kies een beschikbaar hoofdspoor.');
+      const {routes,parts,tooMany,saved:settings}=await planGPS(day,tracks,input);
+      need(!tooMany,400,'Een reisdag kan maximaal 90 routesegmenten bevatten.');
+      if(method==='POST'){
+        const baseline=input.zones.length?(await planGPS(day,tracks,{...input,zones:[],routeEdits:[]})).parts:parts;
+        const count=(segments:typeof parts,legs=false)=>segments.reduce((total,segment)=>total+segment.count-Number(legs),0);
+        return json(res,{routes,parts,hiddenPoints:Math.max(0,count(baseline)-count(parts)),hiddenLegs:Math.max(0,count(baseline,true)-count(parts,true)),staleEdits:input.routeEdits?.filter(edit=>!parts.some(part=>part.segment===edit.segment)).length??0});
+      }
+      const next=tripSchema.parse({...before,days:before.days.map(item=>item.id===day.id?{...day,routes,revision:day.revision+1}:item),
+        revision:before.revision+1,updatedAt:new Date().toISOString()});
+      await mutate(before,next,async tx=>{
+        await saveGPS(before,day.id,settings,tx);
+      },signedIn.id);
+      return json(res,await decorate(next));
+    }
+    const companion=tripRole(before,signedIn.id)==='companion';
+    const contributing=companion&&permitted(before,signedIn.id,'contribute');
+    const editing=companion&&!action&&method==='PUT'&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(before,signedIn.id,permission));
+    const special=(action==='export'&&permitted(before,signedIn.id,'export'))||(action==='invitations'&&permitted(before,signedIn.id,'invite'));
+    need(host||(contributing&&action==='uploads')||editing||special,403,'Je mag deze reis niet beheren.');
+    if(!action&&method==='DELETE'){
+      need(before.ownerId===signedIn.id,403,'Alleen de eigenaar kan de reis verwijderen.');
+      await mutate(before,{...before,published:false,scheduledAt:undefined,revision:before.revision+1,updatedAt:new Date().toISOString()},undefined,signedIn.id,'deleted');
+      return json(res,{ok:true});
+    }
+    if(action==='history'&&method==='GET'){
+      const history=await listAll<History>('audit',{scope:tripId,state:'history'});
+      if(resource){
+        const entry=history.find(entry=>String(entry.value.trip.revision)===resource);
+        need(entry,404,'Deze versie bestaat niet.');
+        return json(res,{...entry.value,trip:withoutGPS(entry.value.trip)});
+      }
+      return json(res,history.map(entry=>({revision:entry.value.trip.revision,at:entry.value.at,by:entry.value.by})).sort((a,b)=>b.revision-a.revision));
+    }
+    if(action==='history'&&resource&&method==='POST'){
+      const input=await body(req,z.object({revision:z.number().int().positive(),target:z.enum(['trip','day','activity']),id:id.optional(),dayId:id.optional()}));
+      need(input.revision===before.revision,409,'De reis is intussen gewijzigd.');
+      const entry=await row<History>('audit',keyFor(tripId,'revision',resource));
+      need(entry?.scope===tripId,404,'Deze versie bestaat niet.');
+      let restored=withoutGPS(entry.value.trip);
+      if(input.target==='day'){
+        const day=restored.days.find(day=>day.id===input.id);
+        need(day&&!before.days.some(item=>item.id===day.id),409,'Deze dag bestaat al of ontbreekt in de versie.');
+        restored={...before,days:[...before.days,{...day,published:false,scheduledAt:undefined}]};
+      }
+      if(input.target==='activity'){
+        const activity=restored.days.flatMap(day=>day.activities).find(activity=>activity.id===input.id);
+        need(activity&&before.days.some(day=>day.id===input.dayId)&&!before.days.some(day=>day.activities.some(item=>item.id===activity.id)),409,'Kies een bestaande doeldag en een verwijderde activiteit.');
+        restored={...before,days:before.days.map(day=>day.id===input.dayId?{...day,activities:[...day.activities,activity]}:day)};
+      }
+      const next=tripSchema.parse({...restored,id:before.id,ownerId:before.ownerId,members:before.members,published:false,scheduledAt:undefined,
+        revision:before.revision+1,updatedAt:new Date().toISOString()});
+      await mutate(before,next,undefined,signedIn.id);return json(res,await decorate(next));
+    }
+    if(!action&&method==='PUT'){
+      const draft=await body(req,tripSchema);
+      if(draft.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd. Open de reis opnieuw.',revision:before.revision},409);
+      const input=companion?companionEdits(before,draft,signedIn.id):draft;
+      const previous=new Map(before.days.map(day=>[day.id,day]));
+      const authors=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.authorId] as const)));
+      const contributorMedia=new Set(before.days.flatMap(day=>day.activities.filter(activity=>activity.authorId===signedIn.id).flatMap(activity=>activity.media.map(asset=>asset.id))));
+      const known=new Map((await listAll<Upload>('uploads',{scope:tripId})).map(item=>[item.value.mediaId,item.value]));
+      const restoreCandidates=new Set(host?input.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(asset=>{
+        const upload=known.get(asset.id);
+        return upload&&upload.owner!==signedIn.id&&!getAsset(before,asset.id);
+      }).map(asset=>asset.id))):[]);
+      const history=restoreCandidates.size?await listAll<History>('audit',{scope:tripId,state:'history'}):[];
+      const restorable=new Set([...restoreCandidates].filter(id=>history.some(entry=>getAsset(entry.value.trip,id))));
+      const awaitAlias:{id:string;value:Upload}[]=[];
+      const newDrafts=input.days.some(day=>!previous.has(day.id)&&(!input.published||!day.published));
+      const draftBatches=newDrafts?await tripBatches(tripId):[];
+      const autoGPS=new Set<string>();
+      const defaultGPS={revision:before.revision,zones:[]};
+      const days=await Promise.all(input.days.map(async day=>{
+        const old=previous.get(day.id);
+        const activities=day.activities.map(activity=>({...activity,authorId:authors.get(activity.id)??signedIn.id,media:activity.media.map(asset=>{
+          let upload=known.get(asset.id);
+          if(!upload&&asset.sourceId){
+            const source=getAsset(before,asset.sourceId);
+            const sourceUpload=source&&known.get(source.id);
+            need(source&&sourceUpload&&(host||sourceUpload.owner===signedIn.id||permitted(before,signedIn.id,'editOthers')),403,'Je mag dit bestand niet kopiëren.');
+            upload={...sourceUpload,mediaId:asset.id,owner:signedIn.id};
+            awaitAlias.push({id:keyFor(tripId,asset.id),value:upload});
+          }
+          need(upload&&upload.state!=='receiving',400,'Rond de upload van ieder gekoppeld bestand af.');
+          const isVideo=upload.mime.startsWith('video/');
+          need(isVideo===asset.type.startsWith('video'),400,'De projectie past niet bij het bestandstype.');
+          const previousAsset=getAsset(before,asset.id);
+          need(previousAsset||upload.owner===signedIn.id||restorable.has(asset.id),403,'Je mag deze upload niet toevoegen.');
+          if(contributing&&(authors.get(activity.id)??signedIn.id)===signedIn.id)
+            need(upload.owner===signedIn.id||contributorMedia.has(asset.id),403,'Je mag dit bestand niet verplaatsen.');
+          const {sourceId,...stored}=asset;
+          return {...stored,mime:upload.mime as typeof asset.mime,status:'ready' as const};
+        })}));
+        const recorded=new Map(old?.routes.filter(route=>route.source==='recorded').map(route=>[route.id,route]));
+        const routes=day.routes.flatMap(route=>isGPSRoute(route)?[]:route.source==='estimated'?[route]:recorded.has(route.id)?[recorded.get(route.id)!]:
+          before.days.some(day=>day.routes.some(source=>!isGPSRoute(source)&&source.source==='recorded'&&source.mode===route.mode&&JSON.stringify(source.points)===JSON.stringify(route.points)))?[route]:[]);
+        if(routes.some(route=>route.source==='estimated')){
+          const geometry=await getRoadNetwork();
+          const zones=(await dayGPSSettings(tripId,day.id))?.zones??[];
+          for(const [index,route] of routes.entries()){
+            if(route.source!=='estimated')continue;
+            const prior=old?.routes.find(item=>item.id===route.id&&item.mode===route.mode&&JSON.stringify(item.points)===JSON.stringify(route.points));
+            const matched=prior?.networkMatch?{points:prior.points,networkMatch:prior.networkMatch}:
+              geometry?.(route.points,route.mode,(a,b)=>!privateLeg(a,b,zones))??{points:route.points};
+            routes[index]={...route,networkMatch:undefined,...matched};
+          }
+        }
+        routes.push(...old?.routes.filter(isGPSRoute)??[]);
+        const item={...day,activities,routes};
+        if(!old&&draftBatches.length&&(!input.published||!day.published)){
+          item.routes=await sharedDayRoutes(item,await dayTracks({...before,timeZone:input.timeZone},day,draftBatches),defaultGPS);
+          if(item.routes.some(isGPSRoute))autoGPS.add(day.id);
+        }
+        return {...item,revision:old?(JSON.stringify({...old,revision:0})===JSON.stringify({...item,revision:0})?old.revision:old.revision+1):1};
+      }));
+      const next=tripSchema.parse({...input,id:tripId,ownerId:before.ownerId,members:before.members,days,revision:before.revision+1,updatedAt:new Date().toISOString()});
+      await mutate(before,next,async tx=>{
+        for(const alias of awaitAlias)await create('uploads',alias.id,alias.value,{scope:tripId,actor:alias.value.owner,state:alias.value.state},tx);
+        for(const dayId of autoGPS)await put('gps',gpsSettingsKey(tripId,dayId),defaultGPS,{scope:tripId,actor:before.ownerId,state:'settings'},tx);
+      },signedIn.id);
+      if(next.published&&next.days.some(day=>day.published&&(!before.published||!previous.get(day.id)?.published))){
+        const followers=await list('relationships',{scope:next.ownerId,state:'follow'}).catch(()=>[]);
+        await Promise.allSettled(followers.map(async follower=>{
+          if(!await blocked(next.ownerId,follower.actor)&&await canSee(next,follower.actor))
+            await notify(follower.actor,'day-'+next.id+'-'+next.revision,{kind:'day',tripId:next.id,sender:signedIn.id});
+        }));
+      }
+      return json(res,await decorate(next));
+    }
+    if(action==='uploads'&&resource&&method==='PUT')return json(res,await receive(req,tripId,safeId(resource),signedIn.id));
+    if(action==='uploads'&&resource&&method==='GET'){
+      const upload=(await row<Upload>('uploads',keyFor(tripId,safeId(resource))))?.value;
+      need(upload&&upload.owner===signedIn.id,404,'Deze upload is niet beschikbaar.');
+      return json(res,{received:upload.received,state:upload.state});
+    }
+    if(action==='invitations'&&method==='POST'){
+      const input=await body(req,z.object({targetUid:id.optional(),validHours:z.number().int().min(1).max(168).default(24)}));
+      if(input.targetUid)need(await row('profiles',input.targetUid)&&!await blocked(signedIn.id,input.targetUid),404,'Deze reiziger is niet beschikbaar.');
+      need(!input.targetUid||!tripRole(before,input.targetUid),409,'Deze reiziger is al lid van de reis.');
+      const code=randomBytes(24).toString('base64url');
+      await create<Invitation>('invitations',keyFor(code),{tripId,by:signedIn.id,expires:new Date(Date.now()+input.validHours*60*60*1000).toISOString(),targetUid:input.targetUid},{scope:tripId,actor:signedIn.id,state:'pending'});
+      return json(res,{code},201);
+    }
+    if(action==='invitations'&&!resource&&method==='GET'){
+      const entries=await listAll<Invitation>('invitations',{scope:tripId,state:'pending'});
+      return json(res,await Promise.all(entries.filter(entry=>Date.parse(entry.value.expires)>Date.now()&&permitted(before,entry.value.by,'invite')).map(async entry=>{
+        const targetUid=entry.value.targetUid;
+        const profile=targetUid?await getProfile(targetUid,signedIn.id).catch(()=>undefined):undefined;
+        return {id:entry.$id,expiresAt:entry.value.expires,kind:targetUid?'account':'link',targetName:profile?.name,byName:before.members.find(member=>member.uid===entry.value.by)?.name};
+      })));
+    }
+    if(action==='invitations'&&resource&&method==='DELETE'){
+      const entry=await row<Invitation>('invitations',safeId(resource));
+      need(entry?.scope===tripId,404,'Deze uitnodiging bestaat niet.');
+      await atomic(async tx=>{
+        const current=await row<Invitation>('invitations',entry.$id,tx);
+        need(current?.state==='pending',409,'Deze uitnodiging is intussen gewijzigd.');
+        await update('invitations',entry.$id,current.value,{scope:tripId,actor:current.actor,state:'revoked'},tx);
+      });
+      return json(res,{ok:true});
+    }
+    if(action==='members'&&resource&&['PUT','DELETE'].includes(method??'')){
+      need(before.ownerId===signedIn.id,403,'Alleen de eigenaar kan deze rol wijzigen.');
+      const memberId=safeId(resource);
+      const target=before.members.find(member=>member.uid===memberId);
+      need(target&&memberId!==signedIn.id,404,'Dit lid is niet beschikbaar.');
+      const input=method==='PUT'?await body(req,z.object({role:z.enum(['owner','host','companion']),permissions:memberPermissions.optional()})):undefined;
+      const ownerId=input?.role==='owner'?memberId:before.ownerId;
+      const members=before.members.flatMap(member=>member.uid===memberId?(input?[{...member,role:input.role,permissions:input.permissions?{...member.permissions,...input.permissions}:member.permissions}]:[]):[{...member,role:input?.role==='owner'&&member.role==='owner'?'host' as const:member.role}]);
+      const next=tripSchema.parse({...before,ownerId,members,revision:before.revision+1,updatedAt:new Date().toISOString()});
+      await mutate(before,next);return json(res,next);
+    }
+    if(action==='export'&&(method==='GET'||method==='HEAD'))return streamExport(req,res,before,signedIn,url.searchParams.get('revision'));
+  }
+  throw new HttpError(404,'Deze functie is niet beschikbaar.');
+}
+
+const server=createServer((req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  void handle(req,res).catch(error=>{
+    if(res.destroyed)return;
+    if(res.headersSent){res.destroy();return;}
+    const issue=error instanceof HttpError?error:error instanceof z.ZodError?new HttpError(400,'Een waarde is ongeldig.'):new HttpError(500,'De aanvraag is niet gelukt.');
+    const status=issue.status>=500&&issue.status!==503?500:issue.status;
+    json(res,{error:issue.message,...('revision' in issue?{revision:issue.revision}:{})},status);
+  });
+});
+server.requestTimeout=120000;
+server.headersTimeout=15000;
+server.listen(Number(process.env.API_PORT??8787),process.env.API_HOST??'127.0.0.1',()=>console.log('Travel360 API is gestart. Appwrite-configuratie: '+(available?'aanwezig':'ontbreekt')+'.'));
+let maintenanceRunning=false;
+const maintenance=setInterval(()=>void (async()=>{
+  if(!available||maintenanceRunning)return;
+  maintenanceRunning=true;
+  try{
+    await publishDue();
+    await publishDelayedGPS();
+    await pruneExports();
+    for(const entry of await listAll<{uid:string}>('audit',{state:'delete-account'}))await purgeAccount(entry.value.uid);
+  }catch{console.error('Gepland onderhoud wordt later opnieuw geprobeerd.');}
+  finally{maintenanceRunning=false;}
+})(),5000);
+maintenance.unref();
+

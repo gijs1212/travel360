@@ -1,0 +1,126 @@
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {Map,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
+import {MapPin,MoveUpRight} from 'lucide-react';
+import type {Route} from '../../../packages/domain.ts';
+import {nearLongitude,prepareRoute,routePlayback} from '../../../packages/route.ts';
+import {nl} from './nl.ts';
+import 'maplibre-gl/dist/maplibre-gl.css';
+
+const paths:Record<Route['mode'],string>={
+  walk:'M10 15l-2 6m5-9 2 4 4 4M7 14l3-4 3-1 3 3h4m-7-8a1 1 0 1 0 .01 0',
+  bike:'M6 17a3 3 0 1 0 0 .01M18 17a3 3 0 1 0 0 .01M6 17l5-8 4 8h-3l-3-5m6-4h3',
+  car:'M5 18v2m14-2v2M4 13l2-5h12l2 5v4H4zm0 0h16M8 15h1m6 0h1',
+  train:'M6 16V6l2-2h8l2 2v10H6zm2 0-3 4m11-4 3 4M6 11h12M9 14h1m4 0h1',
+  plane:'M3 11l8 1 1-7h2l1 7 6-1v2l-6 2-1 5h-2l-1-5-8-2z',
+  boat:'M4 14l3 5h10l3-5H4zm8-1V5l6 8M7 13l3-5',
+  other:'M12 5l7 7-7 7-7-7z',
+};
+const developmentMap:StyleSpecification={
+  version:8,
+  sources:{osm:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,
+    attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}},
+  layers:[{id:'osm',type:'raster',source:'osm'}],
+};
+export function RouteView({routes,styleURL,online=false,fraction}:{routes:Route[];styleURL?:string;online?:boolean;fraction?:number}){
+  const element=useRef<HTMLDivElement>(null);
+  const map=useRef<Map|null>(null);
+  const [ready,setReady]=useState(false);
+  const [failed,setFailed]=useState(false);
+  const [routeProgress,setRouteProgress]=useState(0);
+  const mapStyle=styleURL||(online&&import.meta.env.DEV?developmentMap:undefined);
+  const showMap=!!mapStyle&&!failed;
+  const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  useEffect(()=>{
+    if(fraction!==undefined||reducedMotion||(showMap&&!ready))return;
+    const start=performance.now();
+    const duration=Math.min(16000,7500+(routes.length-1)*2500);
+    let frame:number;
+    const tick=(now:number)=>{
+      const progress=Math.min(1,(now-start)/duration);
+      setRouteProgress(progress);
+      if(progress<1)frame=requestAnimationFrame(tick);
+    };
+    frame=requestAnimationFrame(tick);
+    return ()=>cancelAnimationFrame(frame);
+  },[fraction,reducedMotion,showMap,ready,routes]);
+  const prepared=useMemo(()=>{
+    let last:number|undefined;
+    return routes.map(route=>{
+      const current=prepareRoute(route);
+      const points=current.points.map(([longitude,latitude])=>{
+        const adjusted=nearLongitude(longitude,last??longitude);
+        last=adjusted;
+        return [adjusted,latitude] as [number,number];
+      });
+      return {...current,points};
+    });
+  },[routes]);
+  const project=useMemo(()=>{
+    let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
+    for(const route of prepared)for(const [longitude,latitude] of route.points){
+      west=Math.min(west,longitude);east=Math.max(east,longitude);
+      south=Math.min(south,latitude);north=Math.max(north,latitude);
+    }
+    const latitudeCenter=(south+north)/2;
+    const longitudeCenter=(west+east)/2;
+    const longitudeScale=Math.max(.01,Math.cos(latitudeCenter*Math.PI/180));
+    const scale=Math.min(920/Math.max(.001,(east-west)*longitudeScale),480/Math.max(.001,north-south));
+    return ([longitude,latitude]:[number,number])=>[
+      500+(longitude-longitudeCenter)*longitudeScale*scale,
+      280-(latitude-latitudeCenter)*scale,
+    ];
+  },[prepared]);
+  useEffect(()=>{
+    if(!showMap||!mapStyle||!element.current) return;
+    let instance:Map;
+    try{instance=new Map({container:element.current,style:mapStyle,center:prepared[0].points[0],zoom:prepared[0].zoom,
+      interactive:false,attributionControl:{compact:false},cancelPendingTileRequestsWhileZooming:false});}
+    catch{setFailed(true);return;}
+    map.current=instance;
+    const timeout=setTimeout(()=>setFailed(true),8000);
+    instance.on('error',()=>{if(!instance.isStyleLoaded()) setFailed(true);});
+    instance.once('load',()=>{
+      clearTimeout(timeout);
+      instance.addSource('travel-route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+      instance.addLayer({id:'travel-route',type:'line',source:'travel-route',paint:{'line-color':'#265f52','line-width':5},layout:{'line-join':'round','line-cap':'round'}});
+      setReady(true);
+    });
+    return ()=>{clearTimeout(timeout);setReady(false);instance.remove();map.current=null;};
+  },[prepared,mapStyle,showMap]);
+  const progress=fraction??(reducedMotion?1:routeProgress);
+  const frame=useMemo(()=>routePlayback(prepared,progress),[prepared,progress]);
+  const {segment,center,zoom,inGap}=frame;
+  const displayed=useMemo(()=>[...prepared.slice(0,segment).map(route=>route.points),frame.points],[prepared,segment,frame.points]);
+  useEffect(()=>{
+    if(!ready||!map.current) return;
+    const instance=map.current;
+    const source=instance.getSource<GeoJSONSource>('travel-route');
+    source?.setData({type:'FeatureCollection',features:displayed.map(points=>({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:points}}))});
+    instance.jumpTo({center,zoom});
+  },[ready,displayed,center,zoom]);
+  const current=routes[segment];
+  const matchLabel=current.networkMatch==='full'?current.mode==='train'?'Volgt het spoor':'Volgt wegen en paden':
+    current.networkMatch==='partial'?'Deels gekoppeld aan de kaart':undefined;
+  const a=current.points[0];
+  const b=current.points.at(-1)??a;
+  const [x,y]=project(center);
+  return <div className="route-frame">
+    {showMap&&<div ref={element} className="route-map" />}
+    {showMap&&ready&&
+      <span className="vehicle-marker" role="img" aria-label={nl.modes[current.mode]}>
+        <svg key={current.mode} viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path d={paths[current.mode]} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>
+      </span>
+    }
+    {(!showMap||!ready)&&<div className="route-fallback">
+      <svg viewBox="0 0 1000 560" role="img" aria-label="Route zonder kaarttegels">
+        {displayed.map((points,index)=><polyline key={index} points={points.map(project).join(' ')} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>)}
+        <circle cx={x} cy={y} r="11" fill="currentColor"/>
+      </svg>
+      <MapPin size={20}/><strong>{showMap?'Kaart laden…':'Route zonder kaarttegels'}</strong>
+      <span>{a[1].toFixed(3)}, {a[0].toFixed(3)} <MoveUpRight size={14}/> {b[1].toFixed(3)}, {b[0].toFixed(3)}</span>
+    </div>}
+    <span className="route-label">{inGap?'Volgend traject':nl.modes[current.mode]+' · '+(current.source==='estimated'?'Geschat':current.excursion?'Apart GPS-traject':'Opgenomen')}</span>
+    {!inGap&&matchLabel&&<span className="route-match">{matchLabel} <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></span>}
+  </div>;
+}
+

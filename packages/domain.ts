@@ -1,0 +1,113 @@
+import {z} from 'zod';
+import {tripSlug} from './links.ts';
+
+export const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$/);
+export const title = z.string().trim().min(1).max(160);
+const description = z.string().max(12000);
+export const privacy = z.enum(['private', 'friends', 'public']);
+export const role = z.enum(['owner','host','companion']);
+export const memberPermissions=z.object({
+  contribute:z.boolean().optional(),editOthers:z.boolean().optional(),publish:z.boolean().optional(),
+  invite:z.boolean().optional(),export:z.boolean().optional(),route:z.boolean().optional(),
+});
+export const mediaType = z.enum(['photo','video','photo360','video360']);
+export const date = z.iso.date();
+const timeZone = z.string().min(1).max(80).refine(value => {
+  try { Intl.DateTimeFormat('nl', {timeZone:value}); return true; } catch { return false; }
+});
+export const point = z.tuple([z.number().gte(-180).lte(180),z.number().gte(-90).lte(90)]);
+export const route = z.object({
+  id, mode:z.enum(['walk','bike','car','train','plane','boat','other']),
+  source:z.enum(['recorded','estimated']), points:z.array(point).min(2).max(20000), excursion:z.boolean().optional(),
+  networkMatch:z.enum(['full','partial']).optional(),
+});
+export const asset = z.object({
+  id,sourceId:id.optional(), type:mediaType, caption:z.string().max(800), mime:z.enum(['image/jpeg','image/png','image/webp','video/mp4']),
+  status:z.enum(['processing','ready','failed']).default('ready'),
+});
+export const activity = z.object({id,title,description,authorId:id,
+  location:z.object({name:z.string().max(160),coordinates:point.optional()}).optional(),
+  time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),media:z.array(asset).max(100)});
+export const day = z.object({
+  id,date,title,description,published:z.boolean(),revision:z.number().int().positive(),
+  scheduledAt:z.iso.datetime().optional(),coverId:id.optional(),routes:z.array(route).max(90),activities:z.array(activity).max(100)
+});
+export const trip = z.object({
+  id,ownerId:id,title,description,location:z.string().max(160),timeZone,
+  linkSlug:tripSlug.optional(),creatorName:title.optional(),
+  status:z.enum(['planned','active','complete']),privacy,published:z.boolean(),
+  revision:z.number().int().positive(),updatedAt:z.iso.datetime(),
+  scheduledAt:z.iso.datetime().optional(),members:z.array(z.object({uid:id,name:title,role,permissions:memberPermissions.optional()})).max(100),coverId:id.optional(),
+  days:z.array(day).max(365),
+}).superRefine((trip,ctx)=>{
+  const ids = new Set<string>();
+  const check = (key:string)=>{if(ids.has(key)) ctx.addIssue({code:'custom',message:'Dubbel reisitem-ID'}); ids.add(key);};
+  for(const day of trip.days){check(day.id); for(const route of day.routes) check(route.id);
+    for(const activity of day.activities){check(activity.id); for(const media of activity.media) check(media.id);}
+  }
+  if(trip.members.filter(member=>member.role==='owner' && member.uid===trip.ownerId).length!==1
+    || new Set(trip.members.map(member=>member.uid)).size!==trip.members.length
+    || trip.members.some(member=>member.role==='owner' && member.uid!==trip.ownerId))
+    ctx.addIssue({code:'custom',message:'Ongeldig reislidmaatschap'});
+});
+export type Trip = z.infer<typeof trip>;
+export type Day = z.infer<typeof day>;
+export type Route = z.infer<typeof route>;
+export type Asset = z.infer<typeof asset>;
+export type Activity = z.infer<typeof activity>;
+export type TripRole = z.infer<typeof role>;
+
+export function tripRole(trip: Trip, uid?:string) {
+  return trip.members.find(member=>member.uid===uid)?.role;
+}
+export function canManage(trip:Trip,uid?:string){
+  const member = tripRole(trip,uid);
+  return member==='owner' || member==='host';
+}
+export function permitted(trip:Trip,uid:string|undefined,permission:keyof z.infer<typeof memberPermissions>){
+  if(canManage(trip,uid))return true;
+  const member=trip.members.find(member=>member.uid===uid);
+  return !!member&&(member.permissions?.[permission]??permission==='contribute');
+}
+export function canRead(trip:Trip, uid?:string, mutual = false, blocked = false) {
+  if(tripRole(trip,uid)) return true;
+  return trip.published && (trip.privacy==='public' || (trip.privacy==='friends' && !!uid && mutual && !blocked));
+}
+export function forViewer(trip:Trip, uid?:string):Trip {
+  if(tripRole(trip,uid)) return trip;
+  const days = trip.days.filter(day=>trip.published&&day.published).map(day=>({...day,activities:day.activities.map(activity=>
+    ({...activity,media:activity.media.filter(media=>media.status==='ready')}))}));
+  const assets = new Set(days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
+  return {...trip,members:trip.members.filter(member=>member.role!=='companion'),days:days.map(day=>({
+    ...day,coverId:day.activities.some(activity=>activity.media.some(media=>media.id===day.coverId))?day.coverId:undefined,
+  })),coverId:trip.coverId && assets.has(trip.coverId)?trip.coverId:undefined};
+}
+export function getAsset(trip:Trip,assetId:string) {
+  return trip.days.flatMap(day=>day.activities).flatMap(activity=>activity.media).find(asset=>asset.id===assetId);
+}
+export function companionEdits(before:Trip,input:Trip,uid:string):Trip {
+  const publish=permitted(before,uid,'publish'),editOthers=permitted(before,uid,'editOthers');
+  const contribute=permitted(before,uid,'contribute');
+  const known=new Set(before.days.flatMap(day=>day.activities.map(activity=>activity.id)));
+  const authors=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.authorId])));
+  const drafts=new Map(input.days.map(day=>[day.id,day]));
+  const days=before.days.map(day=>{
+    const proposed=drafts.get(day.id);
+    if(!proposed)return day;
+    const candidates=new Map(proposed.activities.map(activity=>[activity.id,activity]));
+    const activities=day.activities.flatMap(activity=>{
+      if(!(activity.authorId===uid?contribute:editOthers))return [activity];
+      const updated=candidates.get(activity.id);
+      return updated?[{...updated,authorId:activity.authorId}]:[];
+    });
+    const additions=proposed.activities.filter(activity=>(contribute&&!known.has(activity.id))||
+      (known.has(activity.id)&&!day.activities.some(item=>item.id===activity.id)&&
+        ((contribute&&authors.get(activity.id)===uid)||(editOthers&&authors.get(activity.id)!==uid))))
+      .map(activity=>({...activity,authorId:authors.get(activity.id)??uid}));
+    return {...day,activities:[...activities,...additions],
+      ...(publish?{published:proposed.published,scheduledAt:proposed.scheduledAt}:{}),
+      ...(permitted(before,uid,'route')?{routes:proposed.routes}:{})};
+  });
+  return {...before,days,...(publish?{published:input.published,scheduledAt:input.scheduledAt}:{})};
+}
+
