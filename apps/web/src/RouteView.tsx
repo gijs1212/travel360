@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {Map,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
+import {Map,Marker,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import {MapPin,MoveUpRight} from 'lucide-react';
 import type {Route} from '../../../packages/domain.ts';
 import {nearLongitude,prepareRoute,routePlayback} from '../../../packages/route.ts';
@@ -15,13 +15,14 @@ const paths:Record<Route['mode'],string>={
   boat:'M4 14l3 5h10l3-5H4zm8-1V5l6 8M7 13l3-5',
   other:'M12 5l7 7-7 7-7-7z',
 };
-const developmentMap:StyleSpecification={
+export const developmentMap:StyleSpecification={
   version:8,
   sources:{osm:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,
     attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}},
   layers:[{id:'osm',type:'raster',source:'osm'}],
 };
-export function RouteView({routes,styleURL,online=false,fraction}:{routes:Route[];styleURL?:string;online?:boolean;fraction?:number}){
+type Stop={id:string;title:string;point:[number,number]};
+export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}:{routes:Route[];styleURL?:string;online?:boolean;fraction?:number;stops?:Stop[];openStop?:(id:string)=>void}){
   const element=useRef<HTMLDivElement>(null);
   const map=useRef<Map|null>(null);
   const [ready,setReady]=useState(false);
@@ -30,6 +31,16 @@ export function RouteView({routes,styleURL,online=false,fraction}:{routes:Route[
   const mapStyle=styleURL||(online&&import.meta.env.DEV?developmentMap:undefined);
   const showMap=!!mapStyle&&!failed;
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  useEffect(()=>{
+    if(!ready||!map.current||!stops?.length)return;
+    const markers=stops.map(stop=>{
+      const button=document.createElement('button');
+      button.type='button';button.className='map-stop';button.setAttribute('aria-label',stop.title);button.title=stop.title;
+      button.addEventListener('click',()=>openStop?.(stop.id));
+      return new Marker({element:button}).setLngLat(stop.point).addTo(map.current!);
+    });
+    return ()=>markers.forEach(marker=>marker.remove());
+  },[ready,stops,openStop]);
   useEffect(()=>{
     if(fraction!==undefined||reducedMotion||(showMap&&!ready))return;
     const start=performance.now();

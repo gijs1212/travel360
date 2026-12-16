@@ -240,6 +240,7 @@ textarea{resize:vertical}
 .sphere canvas{display:block}
 .sphere-video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .video-tools{display:flex;gap:9px}
+.video-captions{position:absolute;inset:auto 0 3.5rem;margin-inline:auto;width:max-content;max-width:90%;padding:.28rem .6rem;border-radius:.35rem;background:#111e;color:#fff;text-align:center;white-space:pre-line;pointer-events:none}
 .route-frame{padding:0}
 .route-frame>.route-map,.route-fallback{position:absolute;inset:0}
 .route-fallback{display:grid;align-content:center;justify-items:center;gap:6px}
@@ -343,6 +344,26 @@ textarea{resize:vertical}
 .trip-media-list li{align-content:start;background:var(--subtle);overflow-wrap:anywhere}
 .media-thumbnail{display:grid;place-items:center;aspect-ratio:3/2;background:var(--sage);border-radius:16px;overflow:hidden}
 .media-thumbnail img{width:100%;height:100%;object-fit:contain}
+.story-discussion{position:absolute;z-index:3;inset:64px max(16px,calc((100% - 650px)/2)) 24px;overflow:auto;background:var(--surface);color:var(--text);border-radius:16px;padding:20px;box-shadow:var(--shadow)}
+.comments-panel time{color:var(--muted);font-size:.82rem}
+.slide-media{container-type:size}
+.regular-video.quarter-turn{max-width:calc(100cqh - 48px);max-height:100cqw}
+.map-stop{border:3px solid white;background:#222;width:27px;height:27px;border-radius:50%;box-shadow:0 1px 5px #0006;z-index:2}
+.travel-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px}
+.travel-numbers>div{background:var(--subtle);border-radius:16px;padding:12px}
+.travel-numbers dd{margin:0;font-size:1.35rem;font-weight:650}
+.profile-map{height:clamp(240px,45vw,440px);border-radius:16px;overflow:hidden}
+.map-destinations{list-style:none;padding:0}
+.table-scroll{overflow:auto}
+.table-scroll table{border-collapse:collapse;width:100%;text-align:left}
+.table-scroll th,.table-scroll td{padding:8px;border-bottom:1px solid var(--border)}
+.chapters{max-height:70dvh;overflow:auto}
+.chapters .chapter-activity{margin-inline-start:12px}
+.story.presenting .story-footer button{min-width:50px;min-height:44px}
+.story.presenting .slide-copy p{font-size:clamp(20px,3vw,34px)}
+.watch-status{position:absolute;top:56px;left:16px;right:16px;text-align:center;z-index:2;color:#fff}
+.inbox-trigger{position:relative}
+.unread-badge{position:absolute;top:0;right:0;min-width:16px;padding:1px 3px;border-radius:20px;background:var(--primary);color:var(--on-primary);font-size:10px}
 .button,.icon-btn,.avatar{border-radius:9px}
 body,.masthead,.surface,.story-feature,button,input,select,textarea{
   transition:background-color 180ms ease,color 180ms ease,border-color 180ms ease,opacity 180ms ease,transform 180ms ease;

@@ -73,6 +73,3 @@ Voor Microsoft Edge op Windows kun je `$env:PW_BROWSER_CHANNEL='msedge'` instell
 Zie [de overdracht](docs/overdracht.md) voor de rechten en het archiefformaat, en [de functiestatus](docs/functiestatus.md) voor wat volledig, gedeeltelijk of nog niet gebouwd is.
 
 De [vervolgplanning](docs/plan-vervolg.md) beschrijft de stappen naar webacceptatie en het latere Android-werk.
-
-De beoogde functies van planning, optionele AI en budget staan in [de toelichting](docs/planning-ai-budget.md).
-

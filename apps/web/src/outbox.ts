@@ -1,19 +1,27 @@
 import {api,ApiError} from './api.ts';
 import {uploadFile,UploadControl} from './uploads.ts';
-import type {Trip} from '../../../packages/domain.ts';
+import type {Day,Trip} from '../../../packages/domain.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
+import {rejectsBlobStorage} from './library.ts';
 
 export type UploadJob={
   id:string;uid:string;trip:Trip;existing:boolean;fileIDs:string[];createdAt:string;
-  base?:Trip;
+  base?:Trip;dayIDs?:string[];
   state:'waiting'|'paused'|'error'|'conflict';error?:string;
 };
+type QueuedFile=File|{bytes:ArrayBuffer;name:string;type:string;lastModified:number};
+function asFile(stored:QueuedFile|undefined){
+  if(!stored)throw new Error('Een klaargezet bestand ontbreekt. Selecteer de bestanden opnieuw.');
+  return stored instanceof File?stored:new File([stored.bytes],stored.name,{type:stored.type,lastModified:stored.lastModified});
+}
 async function database(){
   return new Promise<IDBDatabase>((resolve,reject)=>{
-    const request=indexedDB.open('travel360-outbox',1);
+    const request=indexedDB.open('travel360-outbox',2);
     request.onupgradeneeded=()=>{
-      request.result.createObjectStore('jobs',{keyPath:'id'});
-      request.result.createObjectStore('files');
+      const {result}=request;
+      if(!result.objectStoreNames.contains('jobs'))result.createObjectStore('jobs',{keyPath:'id'});
+      if(!result.objectStoreNames.contains('files'))result.createObjectStore('files');
+      if(!result.objectStoreNames.contains('background'))result.createObjectStore('background');
     };
     request.onsuccess=()=>resolve(request.result);
     request.onerror=()=>reject(request.error);
@@ -23,13 +31,15 @@ async function transact<T>(stores:string[],mode:IDBTransactionMode,run:(tx:IDBTr
   const db=await database();
   try{return await new Promise<T>((resolve,reject)=>{
     const tx=db.transaction(stores,mode);
-    const result=run(tx);
+    let result:T|(()=>T);
+    try{result=run(tx);}
+    catch(error){tx.abort();reject(error);return;}
     tx.oncomplete=()=>{
       try{resolve(typeof result==='function'?(result as ()=>T)():result as T);}
       catch(error){reject(error);}
     };
     tx.onabort=()=>reject(tx.error??new Error('De uploadwachtrij kon niet worden opgeslagen.'));
-    tx.onerror=()=>reject(tx.error);
+    tx.onerror=event=>reject((event.target as IDBRequest|IDBTransaction).error??tx.error??new Error('De uploadwachtrij kon niet worden opgeslagen.'));
   });}finally{db.close();}
 }
 export async function queued(uid:string){
@@ -38,40 +48,92 @@ export async function queued(uid:string){
     return ()=> (request.result as UploadJob[]).filter(job=>job.uid===uid).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
   });
 }
+const syncTag='travel360-uploads';
+type SyncRegistration=ServiceWorkerRegistration&{sync?:{register:(tag:string)=>Promise<void>}};
+export async function registerUploadSync(uid:string){
+  if(typeof window==='undefined'||!navigator.serviceWorker||!await backgroundAllowed(uid))return;
+  const registration=await navigator.serviceWorker.getRegistration() as SyncRegistration|undefined;
+  await registration?.sync?.register(syncTag);
+}
+export async function setBackgroundUpload(uid:string,enabled:boolean){
+  await transact(['background'],'readwrite',tx=>{tx.objectStore('background').put(enabled,uid);});
+  if(enabled)await registerUploadSync(uid);
+}
+export function backgroundAllowed(uid:string){
+  return transact(['background'],'readonly',tx=>{
+    const request=tx.objectStore('background').get(uid);
+    return ()=>request.result===true;
+  });
+}
+function changed(uid?:string){
+  if(typeof window==='undefined')return;
+  window.dispatchEvent(new Event('travel360-outbox'));
+  if(uid)void registerUploadSync(uid).catch(()=>{});
+}
 export async function storeJob(job:UploadJob){
   await transact(['jobs'],'readwrite',tx=>{tx.objectStore('jobs').put(job);});
-  window.dispatchEvent(new Event('travel360-outbox'));
+  changed(job.state==='waiting'?job.uid:undefined);
 }
 export async function stagedFiles(job:UploadJob){
   return transact<Map<string,File>>(['files'],'readonly',tx=>{
     const requests=job.fileIDs.map(id=>({id,request:tx.objectStore('files').get(job.id+'/'+id)}));
-    return ()=>new Map(requests.map(({id,request})=>{
-      if(!request.result)throw new Error('Een klaargezet bestand ontbreekt.');
-      return [id,request.result as File];
-    }));
+    return ()=>new Map(requests.map(({id,request})=>[id,asFile(request.result)]));
   });
 }
 export async function stageTrip(uid:string,trip:Trip,files:Map<string,File>,existing:boolean,replaceID?:string,base?:Trip,state:'waiting'|'paused'='waiting'){
   const jobs=await queued(uid);
+  const replaced=jobs.find(job=>job.id===replaceID);
   if(jobs.some(job=>job.trip.id===trip.id&&job.id!==replaceID))throw new Error('Voor deze reis staat al een upload klaar. Rond die eerst af of verwijder hem uit Instellingen.');
-  if(replaceID&&!jobs.some(job=>job.id===replaceID&&job.state==='paused'))throw new Error('Pauzeer de klaargezette upload voordat je hem bewerkt.');
+  if(replaceID&&replaced?.state!=='paused')throw new Error('Pauzeer de klaargezette upload voordat je hem bewerkt.');
   const selected=new Set(trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
   const kept=[...files].filter(([id])=>selected.has(id));
-  const job:UploadJob={id:replaceID??crypto.randomUUID(),uid,trip,base,existing,fileIDs:kept.map(([id])=>id),createdAt:new Date().toISOString(),state};
-  await transact(['jobs','files'],'readwrite',tx=>{
-    tx.objectStore('jobs').put(job);
-    if(replaceID)tx.objectStore('files').delete(IDBKeyRange.bound(job.id+'/',job.id+'/\uffff'));
-    for(const [id,file] of kept)tx.objectStore('files').put(file,job.id+'/'+id);
-  });
-  window.dispatchEvent(new Event('travel360-outbox'));
+  const job:UploadJob={id:replaceID??crypto.randomUUID(),uid,trip,base,existing,fileIDs:kept.map(([id])=>id),createdAt:new Date().toISOString(),state,
+    dayIDs:replaced?.dayIDs?.filter(id=>trip.days.some(day=>day.id===id))};
+  await writeJobFiles(job,kept,!!replaceID);
+  changed(state==='waiting'?uid:undefined);
   return job;
+}
+
+export async function stageDay(uid:string,trip:Trip,day:Day,files:Map<string,File>){
+  async function append(){
+    const pending=(await queued(uid)).find(job=>job.trip.id===trip.id);
+    if(pending&&pending.state!=='waiting')throw new Error('Los eerst de gepauzeerde upload of wijziging op bij Klaargezette uploads.');
+    const target=pending?.trip??trip;
+    if(target.days.length>=365)throw new Error('Een reis kan maximaal 365 dagen bevatten.');
+    const selected=new Set(day.activities.flatMap(activity=>activity.media.map(media=>media.id)));
+    const kept=[...files].filter(([id])=>selected.has(id));
+    const job:UploadJob={...pending,id:pending?.id??crypto.randomUUID(),uid,trip:{...target,days:[...target.days,day]},
+      base:pending?pending.base:trip,existing:pending?.existing??true,state:'waiting',error:undefined,
+      dayIDs:[...(pending?.dayIDs??[]),day.id],fileIDs:[...(pending?.fileIDs??[]),...kept.map(([id])=>id)],
+      createdAt:pending?.createdAt??new Date().toISOString()};
+    await writeJobFiles(job,kept,false);
+    changed(uid);
+  }
+  if(navigator.locks)await navigator.locks.request('travel360-upload-outbox',append);
+  else await append();
+}
+
+async function writeJobFiles(job:UploadJob,kept:[string,File][],replace:boolean){
+  const write=(entries:[string,QueuedFile][])=>transact(['jobs','files'],'readwrite',tx=>{
+    tx.objectStore('jobs').put(job);
+    if(replace)tx.objectStore('files').delete(IDBKeyRange.bound(job.id+'/',job.id+'/\uffff'));
+    for(const [id,file] of entries)tx.objectStore('files').put(file,job.id+'/'+id);
+  });
+  // WebKit can leave the IndexedDB transaction pending when storing a picker File.
+  if(navigator.vendor!=='Apple Computer, Inc.'){
+    try{await write(kept);return;}
+    catch(error){if(!kept.length||!rejectsBlobStorage(error))throw error;}
+  }
+  const bytes:[string,QueuedFile][]=[];
+  for(const [id,file] of kept)bytes.push([id,{bytes:await file.arrayBuffer(),name:file.name,type:file.type,lastModified:file.lastModified}]);
+  await write(bytes);
 }
 export async function removeJob(id:string){
   await transact(['jobs','files'],'readwrite',tx=>{
     tx.objectStore('jobs').delete(id);
     tx.objectStore('files').delete(IDBKeyRange.bound(id+'/',id+'/\uffff'));
   });
-  window.dispatchEvent(new Event('travel360-outbox'));
+  changed();
 }
 export async function runJob(job:UploadJob,control:UploadControl){
   try{
@@ -105,11 +167,10 @@ export async function runJob(job:UploadJob,control:UploadControl){
     for(const id of job.fileIDs){
       if(!referenced.has(id))continue;
       await control.checkpoint();
-      const file=await transact<File|undefined>(['files'],'readonly',tx=>{
+      const file=await transact<File>(['files'],'readonly',tx=>{
         const request=tx.objectStore('files').get(job.id+'/'+id);
-        return ()=>request.result as File|undefined;
+        return ()=>asFile(request.result);
       });
-      if(!file)throw new Error('Een klaargezet bestand ontbreekt. Selecteer de bestanden opnieuw.');
       await uploadFile(job.trip.id,id,file,control);
     }
     await control.checkpoint();

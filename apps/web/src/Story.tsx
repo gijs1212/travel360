@@ -1,14 +1,16 @@
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
-import {ArrowLeft,ChevronLeft,ChevronRight,Clock3,List,LoaderCircle,Maximize,Pause,Play,Volume2,VolumeX,X} from 'lucide-react';
-import {defaultRotationSpeed,defaultVideoPrefetchMiB,duration,maxRotationSpeed,prefetchWindow,type Settings,type Slide} from '../../../packages/story.ts';
+import {ArrowLeft,Bookmark,Captions,ChevronLeft,ChevronRight,Clock3,List,LoaderCircle,Maximize,MessageSquare,Monitor,Pause,Play,Volume2,VolumeX,X} from 'lucide-react';
+import {defaultRotationSpeed,defaultVideoPrefetchMiB,duration,prefetchWindow,rotationSpeeds,type Settings,type Slide,type WatchState} from '../../../packages/story.ts';
+import {api,ApiError} from './api.ts';
 import {connection} from './network.ts';
 import {bufferedLoader,videoMaster,warmVideo,type BufferedSegment} from './video-prefetch.ts';
 const RouteView=lazy(()=>import('./RouteView.tsx').then(module=>({default:module.RouteView})));
 const Sphere=lazy(()=>import('./Sphere.tsx').then(module=>({default:module.Sphere})));
 
 type MediaSource = (tripId:string,id:string)=>Promise<string|undefined>;
-type Props={slides:Slide[];source:MediaSource;mapStyle?:string;online?:boolean;settings:Settings;change:(value:Settings)=>void;close:()=>void;complete:(slide:Slide)=>void;position:(slide:Slide)=>void;start?:number;prefetch?:boolean};
+type Watch={id:string;leader:boolean;paused:boolean};
+type Props={slides:Slide[];source:MediaSource;mapStyle?:string;online?:boolean;settings:Settings;change:(value:Settings)=>void;close:()=>void;complete:(slide:Slide)=>void;position:(slide:Slide)=>void;start?:number;prefetch?:boolean;comments?:(slide:Slide)=>import('react').ReactNode;moments?:{toggle:(slide:Slide)=>Promise<void>;contains:(slide:Slide)=>boolean};watch?:Watch};
 const videoOptions=['video','video360'];
 const mediaId=(item:Slide)=>item.kind==='asset'?item.asset.id:item.kind==='cover'?item.image:undefined;
 const mediaKey=(item:Slide,id:string)=>item.tripId+'/'+id;
@@ -18,17 +20,27 @@ function imageLoaded(url:string){
   return image.decode();
 }
 
-export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true}:Props){
+export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true,comments,moments,watch}:Props){
   const [index,setIndex]=useState(Math.max(0,Math.min(start,slides.length-1)));
+  const [presenting,setPresenting]=useState(false);
+  const [savingMoment,setSavingMoment]=useState(false);
+  const [discuss,setDiscuss]=useState(false);
+  const [watchNotice,setWatchNotice]=useState('');
+  const commentButton=useRef<HTMLButtonElement>(null);
+  const clipEnded=useRef(false);
   const [url,setURL]=useState<string>();
   const [pending,setPending]=useState<number|null>(index);
-  const [paused,setPaused]=useState(false);
+  const [paused,setPaused]=useState(watch?.paused??false);
   const [interacting,setInteracting]=useState(false);
+  const [sphereReady,setSphereReady]=useState(false);
   const [visible,setVisible]=useState(!document.hidden);
   const [menu,setMenu]=useState<'time'|'chapters'>();
   const [videoBuffer,setVideoBuffer]=useState(false);
   const [muted,setMuted]=useState(true);
   const [videoElement,setVideoElement]=useState<HTMLVideoElement|null>(null);
+  const [captionsEnabled,setCaptionsEnabled]=useState(true);
+  const [captionLine,setCaptionLine]=useState('');
+  const [poster,setPoster]=useState<{key:string;url:string}>();
   const [fraction,setFraction]=useState(0);
   const [error,setError]=useState('');
   const [videoRetry,setVideoRetry]=useState(0);
@@ -37,7 +49,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const [zoom,setZoom]=useState(false);
   const [idle,setIdle]=useState(false);
   const idleTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
-  const watch=useRef(0);
+  const elapsedSlide=useRef(0);
   const rotation=useRef(0);
   const panel=useRef<HTMLDivElement>(null);
   const tap=useRef<number|null>(null);
@@ -45,7 +57,11 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const cache=useRef(new globalThis.Map<string,Promise<string|undefined>>());
   const warm=useRef({received:0,attempted:new Set<string>(),segments:new Map<string,BufferedSegment>()});
   const slide=slides[index];
+  const spherePhoto=slide.kind==='asset'&&slide.asset.type==='photo360';
   const isVideo=slide.kind==='asset'&&videoOptions.includes(slide.asset.type);
+  const captionsVtt=isVideo&&slide.kind==='asset'?slide.asset.captionsVtt:undefined;
+  const posterId=slide.kind==='asset'&&slide.asset.type==='video'?slide.asset.posterId:undefined;
+  const posterKey=posterId?mediaKey(slide,posterId):undefined;
   const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const rotationSpeed=settings.rotationDegreesPerSecond??defaultRotationSpeed;
   const videoLimit=settings.videoPrefetchMiB??defaultVideoPrefetchMiB;
@@ -71,7 +87,9 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     resolve(target).then(location=>{
       if(!current) return;
       const showSlide=()=>{
-        watch.current=0;rotation.current=0;setFraction(0);setURL(location);setIndex(pending);setActive(true);setPending(null);setZoom(false);
+        clipEnded.current=false;
+        elapsedSlide.current=0;rotation.current=0;setFraction(0);setURL(location);setIndex(pending);setActive(true);setPending(null);setZoom(false);
+        setSphereReady(false);setInteracting(false);
         setVideoBuffer(target.kind==='asset'&&videoOptions.includes(target.asset.type));
         position(target);
       };
@@ -128,10 +146,11 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     return ()=>clearTimeout(timeout);
   },[pending,videoBuffer,error,videoRetry]);
   const go=useCallback((next:number,mark=false)=>{
+    if(watch&&!watch.leader)return;
     if(mark) complete(slide);
     if(next>=slides.length){setFinished(true);return;}
     if(next>=0) {setPending(next);setMenu(undefined);}
-  },[complete,slide,slides.length]);
+  },[complete,slide,slides.length,watch]);
   useEffect(()=>{
     const onVisibility=()=>setVisible(!document.hidden);
     document.addEventListener('visibilitychange',onVisibility);
@@ -155,7 +174,67 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   function focusMenuTrigger(current:'time'|'chapters'){
     panel.current?.querySelector<HTMLElement>(current==='time'?'[aria-label="Timer"]':'[aria-label="Hoofdstukken"]')?.focus();
   }
-  const running=active&&!paused&&!interacting&&!menu&&!zoom&&visible&&pending===null&&!finished;
+  const clip=slide.kind==='asset'?slide.asset.clip:undefined;
+  function startClip(video:HTMLVideoElement){
+    if(clip?.start&&clip.start<video.duration&&video.currentTime<clip.start)video.currentTime=clip.start;
+  }
+  function endVideo(){
+    if(clipEnded.current)return;
+    clipEnded.current=true;
+    complete(slide);
+    if(settings.autoplay)go(index+1);
+  }
+  function watchClip(video:HTMLVideoElement){
+    if(!clip?.end||clip.end>=video.duration)return;
+    if(video.currentTime<clip.end){clipEnded.current=false;return;}
+    if(clipEnded.current)return;
+    video.pause();endVideo();
+  }
+  const running=active&&!paused&&!interacting&&!menu&&!zoom&&!discuss&&visible&&pending===null&&!finished;
+  const following=!!watch&&!watch.leader;
+  useEffect(()=>{
+    if(finished&&watch?.leader)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
+  },[finished,watch]);
+  const syncPosition=useRef({slideId:slide.id,paused,seconds:0,video:videoElement,pending,index});
+  syncPosition.current={slideId:slide.id,paused:!running,seconds:videoElement?.currentTime??0,video:videoElement,pending,index};
+  useEffect(()=>{
+    if(!watch)return;
+    let active=true;
+    let sending=false;
+    async function sync(){
+      if(!active||sending||!watch)return;
+      sending=true;
+      const current=syncPosition.current;
+      try{
+        if(watch.leader){
+          if(current.pending!==null)return;
+          await api('/watch/'+watch.id,'PATCH',{slideId:current.slideId,paused:current.paused||(current.video?.paused??false),seconds:current.video?.currentTime??0});
+        }else{
+          const remote=await api<WatchState>('/watch/'+watch.id);
+          if(!active)return;
+          const target=slides.findIndex(item=>item.id===remote.slideId);
+          if(target<0){setWatchNotice('De reis is gewijzigd. Open de kijksessie opnieuw.');setPaused(true);return;}
+          setPaused(remote.paused);
+          if(target!==current.index||current.pending!==null&&current.pending!==target){
+            if(current.pending!==target)setPending(target);
+          }else if(current.video&&current.video.readyState>=1&&Number.isFinite(current.video.duration)){
+            const elapsed=remote.paused?0:Math.min(3,Math.max(0,(Date.now()-Date.parse(remote.updatedAt))/1000));
+            const seconds=Math.max(0,Math.min(current.video.duration,remote.seconds+elapsed));
+            if(Math.abs(current.video.currentTime-seconds)>1.5)current.video.currentTime=seconds;
+          }
+        }
+        if(active)setWatchNotice('');
+      }catch(error){
+        if(!active)return;
+        if(error instanceof ApiError&&[401,403,404].includes(error.status)){
+          setWatchNotice('Deze kijksessie is gestopt.');setPaused(true);active=false;clearInterval(timer);
+        }else setWatchNotice('Verbinding met de kijksessie herstellen…');
+      }finally{sending=false;}
+    }
+    const timer=setInterval(()=>void sync(),1600);
+    void sync();
+    return ()=>{active=false;clearInterval(timer);};
+  },[watch,slides]);
   const hideControls=running&&settings.autoplay&&!reduce&&!error&&idle;
   const wake=useCallback(()=>{
     setIdle(false);
@@ -167,28 +246,59 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     return ()=>clearTimeout(idleTimer.current);
   },[wake,index,running]);
   useEffect(()=>{
-    const ms=duration(slide,settings);
-    if(!ms||!running) return;
+    const ms=duration(slide,settings,reduce);
+    if(!ms||!running||(spherePhoto&&!sphereReady)) return;
+    const turning=spherePhoto&&!reduce;
     let frame:number;
     let last=performance.now();
     const tick=(now:number)=>{
       const elapsed=Math.max(0,now-last);
-      watch.current+=elapsed;last=now;
-      if(slide.kind==='asset'&&slide.asset.type==='photo360'&&!reduce)
-        rotation.current=(rotation.current+elapsed*rotationSpeed/360000)%1;
-      const next=Math.min(1,watch.current/ms);
+      elapsedSlide.current+=elapsed;last=now;
+      if(turning)rotation.current=Math.min(1,rotation.current+elapsed/ms);
+      const next=turning?rotation.current:Math.min(1,elapsedSlide.current/ms);
       setFraction(next);
-      if(next===1) go(index+1,true);
+      if(next===1){
+        if(turning)frame=requestAnimationFrame(()=>go(index+1,true));
+        else go(index+1,true);
+      }
       else frame=requestAnimationFrame(tick);
     };
     frame=requestAnimationFrame(tick);
     return ()=>cancelAnimationFrame(frame);
-  },[go,index,running,settings,slide,reduce,rotationSpeed]);
+  },[go,index,running,settings,slide,reduce,spherePhoto,sphereReady]);
   useEffect(()=>{
     if(!videoElement) return;
-    if(running&&settings.autoplay) void videoElement.play().catch(()=>{});
+    if(running&&(settings.autoplay||following)) void videoElement.play().catch(()=>{});
     else videoElement.pause();
-  },[running,settings.autoplay,videoElement]);
+  },[running,settings.autoplay,videoElement,following]);
+  useEffect(()=>{
+    if(!posterKey||!posterId)return;
+    let active=true;
+    void source(slide.tripId,posterId).then(url=>{if(active&&url)setPoster({key:posterKey,url});}).catch(()=>{});
+    return ()=>{active=false;};
+  },[posterKey,posterId,slide.tripId,source]);
+  useEffect(()=>{
+    setCaptionLine('');
+    if(!videoElement||!captionsVtt||!captionsEnabled)return;
+    const source=URL.createObjectURL(new Blob([captionsVtt],{type:'text/vtt'}));
+    const track=document.createElement('track');
+    track.kind='captions';
+    track.label='Ondertiteling';
+    track.src=source;
+    const text=track.track;
+    const update=()=>setCaptionLine(Array.from(text.activeCues??[],cue=>
+      typeof VTTCue!=='undefined'&&cue instanceof VTTCue?cue.getCueAsHTML().textContent??'':'').join('\n'));
+    text.addEventListener('cuechange',update);
+    track.addEventListener('load',update);
+    videoElement.append(track);
+    text.mode='hidden';
+    return ()=>{
+      text.removeEventListener('cuechange',update);
+      track.removeEventListener('load',update);
+      track.remove();
+      URL.revokeObjectURL(source);
+    };
+  },[videoElement,captionsVtt,captionsEnabled]);
   useEffect(()=>{
     if(!isVideo||!videoElement||!url)return;
     let active=true;
@@ -237,7 +347,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   },[isVideo,videoElement,url]);
   function fullscreen(){
     if(document.fullscreenElement) void document.exitFullscreen();
-    else void panel.current?.requestFullscreen().catch(()=>{});
+    else void panel.current?.requestFullscreen?.().catch(()=>{});
   }
   function retry(){
     setError('');
@@ -252,13 +362,14 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       setVideoRetry(retry=>retry+1);
     }
   }
-  return <div className={'story'+(hideControls?' quiet-controls':'')} role="dialog" aria-modal="true" aria-label="Verhaalspeler" ref={panel} tabIndex={-1}
+  return <div className={'story'+(hideControls&&!presenting?' quiet-controls':'')+(presenting?' presenting':'')} role="dialog" aria-modal="true" aria-label="Verhaalspeler" ref={panel} tabIndex={-1}
     onPointerMove={wake} onPointerDown={wake} onFocusCapture={wake}
     onKeyDown={event=>{
       wake();
       if(event.key==='Escape'){
         event.preventDefault();
-        if(zoom)setZoom(false);
+        if(discuss){setDiscuss(false);commentButton.current?.focus();}
+        else if(zoom)setZoom(false);
         else if(menu){focusMenuTrigger(menu);setMenu(undefined);}
         else close();
         return;
@@ -271,26 +382,29 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
         return;
       }
-      if((event.target as HTMLElement).closest('button,input,select,video')||menu) return;
+      if((event.target as HTMLElement).closest('button,input,select,video,textarea')||menu||discuss) return;
       if(event.key==='ArrowRight') go(index+1,true);
       if(event.key==='ArrowLeft') go(index-1);
-      if(event.code==='Space'){event.preventDefault();setPaused(value=>!value);}
+      if(event.code==='Space'&&!following){event.preventDefault();setPaused(value=>!value);}
     }}>
     <div className="story-bar">
       <button className="icon-btn inverse" onClick={close} aria-label="Verhaal sluiten"><X aria-hidden="true" /></button>
       <div className="story-progress" role="progressbar" aria-label="Verhaalvoortgang" aria-valuenow={index+1} aria-valuemax={slides.length}><i style={{width:100*(index+1)/slides.length+'%'}}/></div>
-      <button className="icon-btn inverse" onClick={()=>setMenu(menu==='chapters'?undefined:'chapters')} aria-label="Hoofdstukken" aria-expanded={menu==='chapters'}><List aria-hidden="true"/></button>
+      <button className="icon-btn inverse" disabled={following} onClick={()=>setMenu(menu==='chapters'?undefined:'chapters')} aria-label="Hoofdstukken" aria-expanded={menu==='chapters'}><List aria-hidden="true"/></button>
       <button className="icon-btn inverse" onClick={()=>setMenu(menu==='time'?undefined:'time')} aria-label="Timer" aria-expanded={menu==='time'}><Clock3 aria-hidden="true"/></button>
+      {captionsVtt&&!finished&&<button className="icon-btn inverse" aria-pressed={captionsEnabled} aria-label="Ondertiteling" onClick={()=>setCaptionsEnabled(value=>!value)}><Captions aria-hidden="true"/></button>}
       <button className="icon-btn inverse fullscreen" onClick={fullscreen} aria-label="Volledig scherm"><Maximize aria-hidden="true"/></button>
+      {comments&&!finished&&<button className="icon-btn inverse" aria-label="Reacties" ref={commentButton} aria-expanded={discuss} onClick={()=>{setMenu(undefined);setDiscuss(value=>!value);}}><MessageSquare aria-hidden="true"/></button>}
     </div>
+    {watchNotice&&<p className="watch-status" role="status">{watchNotice}</p>}
     <span className="visually-hidden" role="status">{active&&!finished?`Dia ${index+1} van ${slides.length}. ${slide.kind==='asset'?slide.asset.caption||slide.title:slide.title}`:''}</span>
     {menu==='time'&&<div className="story-menu">
       <label className="switch"><input type="checkbox" checked={settings.autoplay} onChange={event=>change({...settings,autoplay:event.target.checked})}/> Automatisch afspelen</label>
       <label>Fotoduur (seconden)<input type="number" min={2} max={60} value={settings.photoSeconds} onChange={event=>change({...settings,photoSeconds:Math.max(2,Math.min(60,Number(event.target.value)||2))})}/></label>
       <label>Draaisnelheid 360°-foto’s <select value={rotationSpeed}
         onChange={event=>change({...settings,rotationDegreesPerSecond:Number(event.target.value)})}>
-        {[...new Set([0,3,6,12,24,36,maxRotationSpeed,rotationSpeed])].sort((a,b)=>a-b).map(speed=>
-          <option value={speed} key={speed}>{speed===0?'Uit':speed+'° per seconde'}</option>)}
+        {[...new Set([...rotationSpeeds,rotationSpeed])].sort((a,b)=>a-b).map(speed=>
+          <option value={speed} key={speed}>{speed===0?'Handmatig':speed+'° per seconde · '+Math.round(360/speed)+' s per ronde'}</option>)}
       </select></label>
       <label>Video vooruitladen per verhaal <select value={videoLimit}
         onChange={event=>change({...settings,videoPrefetchMiB:Number(event.target.value)})}>
@@ -299,30 +413,41 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       </select></label>
       <label>Leessnelheid<select value={settings.reading} onChange={event=>change({...settings,reading:event.target.value as Settings['reading']})}><option value="slow">Langzaam</option><option value="normal">Normaal</option><option value="fast">Snel</option><option value="manual">Handmatig</option></select></label>
     </div>}
-    {menu==='chapters'&&<div className="story-menu chapters">{slides.map((item,itemIndex)=>item.kind==='cover'&&<button key={item.tripId+item.id} onClick={()=>{focusMenuTrigger('chapters');go(itemIndex);}}>{item.title} <small>{item.subtitle}</small></button>)}</div>}
+    {menu==='chapters'&&<div className="story-menu chapters">{slides.map((item,itemIndex)=>{
+      const previous=slides[itemIndex-1];
+      const activityStart=!!item.activityId&&(item.activityId!==previous?.activityId||item.tripId!==previous?.tripId);
+      if(item.kind!=='cover'&&!activityStart)return null;
+      return <button className={activityStart?'chapter-activity':undefined} key={item.tripId+item.id} onClick={()=>{focusMenuTrigger('chapters');go(itemIndex);}}>{item.title} {item.kind==='cover'&&<small>{item.subtitle}</small>}</button>;
+    })}</div>}
     {finished?<div className="story-end"><h1>Je bent helemaal bij.</h1><button className="button light" onClick={close}><ArrowLeft aria-hidden="true" size={17}/> Terug naar reizen</button></div>:
       <div className="slide" key={slide.tripId+'/'+slide.id} onTouchStart={event=>{if(!(event.target as Element).closest('.sphere,.route-frame,video,button'))tap.current=event.touches[0].clientX;}}
         onTouchEnd={event=>{if(tap.current===null)return;const dx=event.changedTouches[0].clientX-tap.current;tap.current=null;if(Math.abs(dx)>60)go(index+(dx<0?1:-1),dx<0);}}>
-        {active&&slide.kind==='cover'&&<div className="slide-cover" style={url?{backgroundImage:'linear-gradient(0deg,#101614cf,#10161414),url("'+url+'")'}:{}}><h1>{slide.title}</h1><p>{slide.subtitle}</p></div>}
+        {active&&slide.kind==='cover'&&<div className="slide-cover" style={url?{backgroundImage:'linear-gradient(0deg,#101614cf,#10161414),url("'+url+'")',backgroundPosition:slide.position}:{}}><h1>{slide.title}</h1><p>{slide.subtitle}</p></div>}
         {active&&slide.kind==='text'&&<article className="slide-copy"><h2>{slide.title}</h2><p>{slide.text}</p></article>}
         {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} styleURL={mapStyle} online={online} fraction={reduce||!settings.autoplay?1:fraction}/></Suspense>}
         {active&&slide.kind==='asset'&&url&&<div className={'slide-media'+(zoom?' zoom':'')} key={slide.id}>
-          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.caption||slide.title} className={slide.asset.type==='video360'?'sphere-video':'regular-video'} controls={slide.asset.type==='video'} playsInline muted={muted} onCanPlay={event=>{setVideoBuffer(false);if(running&&settings.autoplay)void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={()=>{complete(slide);if(settings.autoplay)go(index+1);}} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
-          {slide.asset.type==='photo'&&<button className="photo-zoom" type="button" aria-label={zoom?'Foto verkleinen':'Foto vergroten'} onClick={()=>setZoom(!zoom)}><img src={url} alt={slide.asset.caption||slide.title}/></button>}
-          {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere url={url} video={false} phase={reduce?0:rotation.current} interaction={setInteracting}/></Suspense>}
-          {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere url={url} video phase={0} element={videoElement} interaction={()=>{}}/></Suspense><div className="video-tools">
+          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&settings.autoplay)void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
+          {slide.asset.type==='photo'&&<button className="photo-zoom" type="button" aria-label={zoom?'Foto verkleinen':'Foto vergroten'} onClick={()=>setZoom(!zoom)}><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></button>}
+          {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere url={url} video={false} phase={reduce?0:rotation.current} yaw={slide.asset.view?.yaw} interaction={setInteracting} onReady={setSphereReady}/></Suspense>}
+          {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere url={url} video phase={0} yaw={slide.asset.view?.yaw} element={videoElement}/></Suspense><div className="video-tools">
             <button className="icon-btn inverse" aria-label="Video starten of pauzeren" onClick={()=>videoElement.paused?void videoElement.play().catch(()=>{}):videoElement.pause()}><Play aria-hidden="true" size={17}/></button>
             <button className="icon-btn inverse" aria-label="Geluid aan of uit" onClick={()=>setMuted(!muted)}>{muted?<VolumeX aria-hidden="true" size={17}/>:<Volume2 aria-hidden="true" size={17}/>}</button>
             <button className="icon-btn inverse" aria-label="Tien seconden vooruit" onClick={()=>{videoElement.currentTime=Math.min(videoElement.duration||0,videoElement.currentTime+10);}}>+10</button>
           </div></>}
+          {captionsVtt&&captionsEnabled&&captionLine&&<span className="video-captions">{captionLine}</span>}
           {slide.asset.caption&&<p>{slide.asset.caption}</p>}
         </div>}
         {(pending!==null||videoBuffer)&&!error&&<span className="quiet-load" aria-label="Laden"><LoaderCircle aria-hidden="true" size={20}/></span>}
         {error&&<div className="story-error" role="alert"><p>{error}</p><button className="button light" onClick={retry}>Opnieuw proberen</button><button className="button ghost" onClick={close}>Terug</button></div>}
       </div>}
-    {!finished&&<footer className="story-footer"><button className="icon-btn inverse" disabled={index===0} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
-      <button className="icon-btn inverse" onClick={()=>setPaused(!paused)} aria-label={paused?'Hervatten':'Pauzeren'}>{paused?<Play aria-hidden="true" size={20}/>:<Pause aria-hidden="true" size={20}/>}</button>
-      <button className="icon-btn inverse" onClick={()=>go(index+1,true)} aria-label="Volgende dia"><ChevronRight aria-hidden="true"/></button></footer>}
+    {discuss&&comments&&<section className="story-discussion" aria-label="Reacties bij deze dia"><h2>Reacties</h2>{comments(slide)}</section>}
+    {!finished&&!discuss&&<footer className="story-footer"><button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
+      <button className="icon-btn inverse" disabled={following} onClick={()=>setPaused(!paused)} aria-label={paused?'Hervatten':'Pauzeren'}>{paused?<Play aria-hidden="true" size={20}/>:<Pause aria-hidden="true" size={20}/>}</button>
+      <button className="icon-btn inverse" disabled={following} onClick={()=>go(index+1,true)} aria-label="Volgende dia"><ChevronRight aria-hidden="true"/></button>
+      {watch?.leader&&<button type="button" className="button ghost small" onClick={()=>void api('/watch/'+watch.id,'DELETE').then(close).catch(()=>setWatchNotice('De kijksessie kon niet worden beëindigd.'))}>Sessie stoppen</button>}
+      {moments&&slide.kind==='asset'&&<button className="icon-btn inverse" aria-label="Moment bewaren" aria-pressed={moments.contains(slide)} disabled={savingMoment} onClick={()=>{
+        setSavingMoment(true);void moments.toggle(slide).finally(()=>setSavingMoment(false));
+      }}><Bookmark aria-hidden="true" fill={moments.contains(slide)?'currentColor':'none'}/></button>}</footer>}
   </div>;
 }
 

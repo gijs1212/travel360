@@ -1,24 +1,31 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowDown,ArrowUp,ImagePlus,MapPin,Plus,Trash2,X} from 'lucide-react';
-import {date,permitted,point,route as routeSchema,trip as schema,type Activity,type Asset,type Day,type Route,type Trip} from '../../../packages/domain.ts';
+import {coverPosition,date,permitted,trip as schema,type Activity,type Asset,type Day,type Route,type Trip} from '../../../packages/domain.ts';
 import {copyActivity,copyDay} from '../../../packages/editor.ts';
-import {checkSignature} from './library.ts';
+import {checkSignature,checksum} from './library.ts';
 import {nl} from './nl.ts';
 import {UploadControl,type UploadStatus} from './uploads.ts';
+import {heicAsJpeg,isHeic} from './photo-input.ts';
 import {TripMedia} from './TripMedia.tsx';
+import {readRouteFile} from './route-files.ts';
 
 export function makeTrip(uid:string,name:string):Trip {
   return {id:crypto.randomUUID(),ownerId:uid,title:'',description:'',location:'',timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Amsterdam',
     status:'planned',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid,name,role:'owner'}],days:[]};
 }
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+export function makeDay(published=false,date=today()):Day{
+  return {id:crypto.randomUUID(),date,title:'',description:'',published,revision:1,routes:[],activities:[]};
+}
 function reorder<T>(items:T[],index:number,delta:number){
   const copy=[...items];[copy[index],copy[index+delta]]=[copy[index+delta],copy[index]];return copy;
 }
-export function Editor({initial,initialFiles,loadMedia,local,contributor,close,save}:{initial:Trip;initialFiles?:Map<string,File>;loadMedia?:(id:string)=>Promise<Blob|undefined>;local:boolean;contributor?:string;close:()=>void;save:(trip:Trip,files:Map<string,File>,control:UploadControl,mode:'save'|'draft'|'queue'|'offline')=>Promise<void>}){
+export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly=false,close,save}:{initial:Trip;initialFiles?:Map<string,File>;loadMedia?:(id:string)=>Promise<Blob|undefined>;local:boolean;contributor?:string;dayOnly?:boolean;close:()=>void;save:(trip:Trip,files:Map<string,File>,control:UploadControl,mode:'save'|'draft'|'queue'|'offline')=>Promise<void>}){
   const [trip,setTrip]=useState(initial);
   const [files,setFiles]=useState(initialFiles??new Map<string,File>());
   const [error,setError]=useState('');
+  const [mediaNotice,setMediaNotice]=useState('');
+  const [selectingFiles,setSelectingFiles]=useState(false);
   const [busy,setBusy]=useState(false);
   const [upload,setUpload]=useState<UploadStatus>();
   const [undo,setUndo]=useState<Trip[]>([]);
@@ -103,49 +110,77 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
     const date=new Date(value);
     return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
-  async function addMedia(dayId:string,activityId:string,selected:FileList|null){
-    setError('');
-    if(!selected) return;
+  async function addMedia(dayId:string,activityId:string,selected:FileList|null,folder=false){
+    if(!selected||!selected.length||selectingFiles)return;
+    setError('');setMediaNotice('');setSelectingFiles(true);
     try{
       const items=new Map<string,File>();
       const assets:Asset[]=[];
-      for(const file of selected){
-        if(!['image/jpeg','image/png','image/webp','video/mp4'].includes(file.type)) throw new Error('Gebruik JPEG, PNG, WebP of MP4.');
-        if(file.size>256*1024*1024) throw new Error('Een bestand mag maximaal 256 MB zijn.');
+      const target=trip.days.find(day=>day.id===dayId)?.activities.find(activity=>activity.id===activityId);
+      if(!target)return;
+      const existing=target.media.map(asset=>files.get(asset.id)).filter(file=>file!==undefined);
+      const knownHashes=new Map<File,string>();
+      const hash=async(file:File)=>{
+        const digest=knownHashes.get(file)??await checksum(file);knownHashes.set(file,digest);return digest;
+      };
+      let unsupported=0,duplicates=0,overflow=0;
+      for(const original of Array.from(selected)){
+        if(target.media.length+assets.length>=100){overflow++;continue;}
+        if(original.size>256*1024*1024)throw new Error('Een bestand mag maximaal 256 MB zijn.');
+        let file=original;
+        if(isHeic(original)){
+          try{file=await heicAsJpeg(original);}
+          catch(error){if(!folder)throw error;unsupported++;continue;}
+        }
+        if(!['image/jpeg','image/png','image/webp','video/mp4'].includes(file.type)){
+          if(!folder)throw new Error(/\.(heic|heif|raw|dng|cr2|nef|arw)$/i.test(file.name)?'Zet HEIC- of RAW-foto’s vóór upload om naar JPEG of PNG.':'Gebruik JPEG, PNG, WebP of MP4.');
+          unsupported++;continue;
+        }
         const mime=file.type as Asset['mime'];
         await checkSignature(file,mime);
+        const candidates=[...existing,...items.values()].filter(item=>item.size===file.size&&item.type===file.type);
+        let duplicate=false;
+        if(candidates.length){
+          const digest=await hash(file);
+          for(const candidate of candidates)if(await hash(candidate)===digest){duplicate=true;break;}
+        }
+        if(duplicate){duplicates++;continue;}
         const id=crypto.randomUUID();
         items.set(id,file);
         assets.push({id,mime,type:mime==='video/mp4'?'video':'photo',caption:'',status:'ready'});
       }
       setFiles(old=>new Map([...old,...items]));
       changeActivity(dayId,activityId,activity=>({...activity,media:[...activity.media,...assets]}));
+      setMediaNotice([duplicates?`${duplicates} dubbele bestanden overgeslagen.`:'',unsupported?`${unsupported} bestanden met een ander formaat overgeslagen.`:'',overflow?`${overflow} bestanden overgeslagen. Een activiteit kan maximaal 100 media-items bevatten.`:''].filter(Boolean).join(' '));
     }catch(error){setError((error as Error).message);}
+    finally{setSelectingFiles(false);}
+  }
+  function pickMedia(dayId:string,activityId:string,input:HTMLInputElement,folder=false){
+    void addMedia(dayId,activityId,input.files,folder).finally(()=>{input.value='';});
+  }
+  async function setCaptions(dayId:string,activityId:string,assetId:string,file?:File){
+    setError('');
+    if(file)setSelectingFiles(true);
+    try{
+      let captionsVtt:string|undefined;
+      if(file){
+        if(file.size>48000)throw new Error('Gebruik een WebVTT-bestand van maximaal 48 kB.');
+        captionsVtt=(await file.text()).replace(/^\uFEFF/u,'');
+        if(captionsVtt.length>16000||!/^WEBVTT(?:[ \t][^\r\n]*)?\r?\n/u.test(captionsVtt)||!/-->/u.test(captionsVtt))
+          throw new Error('Kies een geldig .vtt-bestand met ondertitels.');
+      }
+      changeActivity(dayId,activityId,activity=>({...activity,media:activity.media.map(asset=>asset.id===assetId?{...asset,captionsVtt}:asset)}));
+    }catch(error){setError((error as Error).message);}
+    finally{if(file)setSelectingFiles(false);}
   }
   async function addRoute(dayId:string,file:File|undefined){
     if(!file)return;
     setError('');
     try{
-      if(file.size>5*1024*1024)throw new Error('Gebruik een GPX-bestand van maximaal 5 MB.');
-      const input=await file.text();
-      if(/<!DOCTYPE|<!ENTITY/i.test(input))throw new Error('Het GPX-bestand bevat ongeldige metadata.');
-      const xml=new DOMParser().parseFromString(input,'application/xml');
-      if(xml.documentElement.localName!=='gpx'||xml.querySelector('parsererror'))throw new Error('Dit is geen geldig GPX-bestand.');
-      const segments=[...xml.getElementsByTagNameNS('*','trkseg')];
-      const routes=[...(segments.length?segments:xml.getElementsByTagNameNS('*','rte'))].map(segment=>{
-        const nodes=[...segment.children].filter(node=>node.localName==='trkpt'||node.localName==='rtept');
-        const points=nodes.map(node=>{
-          const longitude=node.getAttribute('lon');
-          const latitude=node.getAttribute('lat');
-          if(!longitude?.trim()||!latitude?.trim())throw new Error('Een routepunt mist een coördinaat.');
-          return point.parse([Number(longitude),Number(latitude)]);
-        });
-        return routeSchema.parse({id:crypto.randomUUID(),mode:'other',source:'estimated',points});
-      });
-      if(!routes.length||routes.length+(trip.days.find(day=>day.id===dayId)?.routes.length??0)>90)
-        throw new Error('Kies een GPX-bestand met 1 tot 90 routesegmenten per dag.');
+      const routes=await readRouteFile(file);
+      if(routes.length+(trip.days.find(day=>day.id===dayId)?.routes.length??0)>90)throw new Error('Een reisdag kan maximaal 90 routesegmenten bevatten.');
       changeDay(dayId,day=>({...day,routes:[...day.routes,...routes]}));
-    }catch(error){setError(error instanceof Error&&error.name!=='ZodError'?error.message:'Het GPX-bestand bevat ongeldige coördinaten of te veel routepunten.');}
+    }catch(error){setError(error instanceof Error&&error.name!=='ZodError'?error.message:'Het routebestand bevat ongeldige coördinaten of te veel routepunten.');}
   }
   function splitRoute(day:Day,route:Route){
     const at=(splitAt[route.id]??Math.ceil(route.points.length/2))-1;
@@ -155,6 +190,17 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
     const second={...route,id:crypto.randomUUID(),points:route.points.slice(at),networkMatch:undefined};
     changeDay(day.id,value=>({...value,routes:value.routes.flatMap(item=>item.id===route.id?[first,second]:[item])}));
     setSplitAt(current=>{const next={...current};delete next[route.id];return next;});
+  }
+  function canJoin(first:Route,second?:Route):second is Route{
+    const end=first.points.at(-1),start=second?.points[0];
+    return !!(second&&first.source==='estimated'&&second.source==='estimated'&&first.mode===second.mode&&first.excursion===second.excursion&&
+      end&&start&&end[0]===start[0]&&end[1]===start[1]&&first.points.length+second.points.length-1<=20000);
+  }
+  function joinRoute(day:Day,index:number){
+    const first=day.routes[index],second=day.routes[index+1];
+    if(!canJoin(first,second))return;
+    remember();
+    changeDay(day.id,value=>({...value,routes:[...value.routes.slice(0,index),{...first,networkMatch:undefined,points:[...first.points,...second.points.slice(1)]},...value.routes.slice(index+2)]}));
   }
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
@@ -170,15 +216,16 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
     finally{control.current=undefined;setBusy(false);setUpload(undefined);}
   }
   return <form className="editor" onSubmit={submit}>
-    <header className="dialog-heading"><div><h2>{contributor?'Activiteiten bijwerken':initial.title?'Reis bewerken':'Nieuwe reis'}</h2><p>{contributor?trip.title:local?'Lokaal concept op dit apparaat':'Gedeelde reis in je account'}</p></div><button type="button" className="icon-btn" disabled={busy} onClick={close} aria-label="Sluiten"><X/></button></header>
-    <fieldset className="editor-fields" disabled={busy}>
+    <header className="dialog-heading"><div><h2>{dayOnly?'Nieuwe reisdag':contributor?'Activiteiten bijwerken':initial.title?'Reis bewerken':'Nieuwe reis'}</h2><p>{dayOnly||contributor?trip.title:local?'Lokaal concept op dit apparaat':'Gedeelde reis in je account'}</p></div><button type="button" className="icon-btn" disabled={busy} onClick={close} aria-label="Sluiten"><X/></button></header>
+    <fieldset className="editor-fields" disabled={busy||selectingFiles}>
     {undo.length>0&&<button type="button" className="button outline small" onClick={()=>{setTrip(undo.at(-1)!);setUndo(items=>items.slice(0,-1));}}>Laatste verwijdering of verplaatsing herstellen</button>}
-    <div className="inline"><button type="button" className="button outline small" aria-pressed={!showMedia} onClick={()=>setShowMedia(false)}>Reisgegevens</button><button type="button" className="button outline small" aria-pressed={showMedia} onClick={()=>setShowMedia(true)}>Mediaoverzicht</button></div>
+    {!dayOnly&&<div className="inline"><button type="button" className="button outline small" aria-pressed={!showMedia} onClick={()=>setShowMedia(false)}>Reisgegevens</button><button type="button" className="button outline small" aria-pressed={showMedia} onClick={()=>setShowMedia(true)}>Mediaoverzicht</button></div>}
     {showMedia?<TripMedia trip={trip} selection={{ids:selected,canEdit:canEditActivity,toggle:(id,checked)=>setSelected(items=>checked?[...items,id]:items.filter(item=>item!==id))}}/>:<>
-    <label>Zoek in deze editor<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Dag, activiteit of bijschrift"/></label>
-    {!contributor&&<div className="form-grid">
+    {!dayOnly&&<label>Zoek in deze editor<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Dag, activiteit of bijschrift"/></label>}
+    {!dayOnly&&!contributor&&<div className="form-grid">
       <label>Reisnaam<input autoFocus required maxLength={160} value={trip.title} onChange={event=>patch({title:event.target.value})} placeholder="Waar ging de reis naartoe?"/></label>
       <label>Bestemming<input maxLength={160} value={trip.location} onChange={event=>patch({location:event.target.value})} placeholder="Stad, regio of land"/></label>
+      <label>Reistags<input defaultValue={trip.tags?.join(', ')} maxLength={380} onChange={event=>patch({tags:[...new Set(event.target.value.split(',').map(tag=>tag.trim().slice(0,30)).filter(Boolean))].slice(0,12)})} placeholder="Wandelen, weekend"/></label>
       <label>Status<select value={trip.status} onChange={event=>patch({status:event.target.value as Trip['status']})}>{Object.entries(nl.status).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
       <label>Tijdzone<input required value={trip.timeZone} onChange={event=>patch({timeZone:event.target.value})}/></label>
       {!local&&<><label>Wie mag meekijken?<select value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
@@ -187,22 +234,22 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
       <label className="span-all">Beschrijving<textarea rows={3} value={trip.description} onChange={event=>patch({description:event.target.value})}/></label>
       <label className="span-all">Reiscover<select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</select></label>
     </div>}
-    <div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,{id:crypto.randomUUID(),date:trip.days.at(-1)?.date??today(),title:'',description:'',published:local,revision:1,routes:[],activities:[]}]})}><Plus size={16}/> Dag toevoegen</button>}</div>
+    {!dayOnly&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(local,trip.days.at(-1)?.date)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
     {trip.days.map((day,index)=>(!query||[day.title,day.description,...day.activities.flatMap(activity=>[activity.title,activity.description,...activity.media.map(media=>media.caption)])].join(' ').toLowerCase().includes(query.toLowerCase()))&&<fieldset className="edit-day" key={day.id}
       onDragOver={event=>event.preventDefault()} onDrop={event=>{
         event.preventDefault();
         if(drag?.kind==='activity')moveActivity(drag.id,day.id);
         if(drag?.kind==='day'&&drag.id!==day.id){const days=trip.days.filter(item=>item.id!==drag.id);days.splice(days.findIndex(item=>item.id===day.id),0,trip.days.find(item=>item.id===drag.id)!);remember();patch({days});}
         setDrag(undefined);
-      }}><legend>Dag {index+1}{contributor?' · '+day.title:''}</legend>
+      }}><legend>{dayOnly?'Daggegevens':`Dag ${index+1}${contributor?' · '+day.title:''}`}</legend>
       {!contributor&&<>
-      <div className="inline end">
+      {!dayOnly&&<div className="inline end">
         <button type="button" className="button flat small" draggable onDragStart={()=>setDrag({kind:'day',id:day.id})}>Dag slepen</button>
         <button type="button" className="button flat small" onClick={()=>void duplicateDay(day).catch(error=>setError(error.message))}>Dag kopiëren</button>
         <button className="icon-btn" type="button" aria-label="Dag omhoog" disabled={index===0} onClick={()=>patch({days:reorder(trip.days,index,-1)})}><ArrowUp size={17}/></button>
         <button className="icon-btn" type="button" aria-label="Dag omlaag" disabled={index===trip.days.length-1} onClick={()=>patch({days:reorder(trip.days,index,1)})}><ArrowDown size={17}/></button>
         <button className="icon-btn" type="button" aria-label="Dag verwijderen" onClick={()=>{remember();patch({days:trip.days.filter(item=>item.id!==day.id)});}}><Trash2 size={17}/></button>
-      </div>
+      </div>}
       <div className="form-grid">
         <label>Dagnaam<input required value={day.title} onChange={event=>changeDay(day.id,value=>({...value,title:event.target.value}))}/></label>
         <label>Datum<input required type="date" value={day.date} onChange={event=>{if(date.safeParse(event.target.value).success)changeDay(day.id,value=>({...value,date:event.target.value}));}}/></label>
@@ -221,10 +268,11 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
             <label>Splits bij routepunt<input type="number" min={2} max={route.points.length-1} value={splitAt[route.id]??Math.ceil(route.points.length/2)} onChange={event=>setSplitAt(current=>({...current,[route.id]:event.target.valueAsNumber}))}/></label>
             <button type="button" className="button outline small" onClick={()=>splitRoute(day,route)}>Routesegment splitsen</button>
           </div>}
+          {canJoin(route,day.routes[index+1])&&<button type="button" className="button outline small" onClick={()=>joinRoute(day,index)}>Samenvoegen met volgende</button>}
           <button type="button" className="icon-btn" aria-label="Route verwijderen" onClick={()=>{remember();changeDay(day.id,value=>({...value,routes:value.routes.filter(item=>item.id!==route.id)}));}}><Trash2 size={16}/></button>
         </>}
       </div>)}</div>}
-      <label className="button outline small upload-label"><MapPin size={16}/> GPX-route toevoegen<input type="file" accept=".gpx,application/gpx+xml" onChange={event=>{void addRoute(day.id,event.target.files?.[0]);event.currentTarget.value='';}}/></label>
+      <label className="button outline small upload-label"><MapPin size={16}/> GPX- of KML-route toevoegen<input type="file" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml" onChange={event=>{void addRoute(day.id,event.target.files?.[0]);event.currentTarget.value='';}}/></label>
       </>}
       {contributor&&canPublish&&<label className="switch"><input type="checkbox" checked={day.published} onChange={event=>changeDay(day.id,value=>({...value,published:event.target.checked}))}/> Dag publiceren</label>}
       {day.activities.map((activity,activityIndex)=>canEditActivity(activity)&&<div className="edit-activity" key={activity.id}
@@ -240,6 +288,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
           <button type="button" className="icon-btn" aria-label="Activiteit verwijderen" onClick={()=>{remember();changeDay(day.id,value=>({...value,activities:value.activities.filter(item=>item.id!==activity.id)}));}}><Trash2 size={16}/></button>
         </div></div>
         <label>Naam activiteit<input required value={activity.title} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,title:event.target.value}))}/></label>
+        {!local&&canPublish&&<label className="switch"><input type="checkbox" checked={activity.published!==false} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,published:event.target.checked}))}/> Activiteit publiceren</label>}
         <small>Door {trip.members.find(member=>member.uid===activity.authorId)?.name??'Voormalige reisgenoot'}</small>
         <label>Verplaatsen naar dag<select value={day.id} onChange={event=>moveActivity(activity.id,event.target.value)}>{trip.days.map(target=><option key={target.id} value={target.id}>{target.title||'Naamloze dag'}</option>)}</select></label>
         <div className="form-grid"><label>Locatie<input maxLength={160} value={activity.location?.name??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,location:event.target.value?{...value.location,name:event.target.value}:undefined}))}/></label>
@@ -258,9 +307,55 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
           </div>
           <label>Projectie<select value={asset.type} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,type:event.target.value as Asset['type']}:item)}))}>{Object.entries(nl.media).filter(([key])=>key.startsWith(asset.mime.startsWith('video')?'video':'photo')).map(([key,name])=><option value={key} key={key}>{name}</option>)}</select></label>
           <label>Bijschrift<input value={asset.caption} maxLength={800} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,caption:event.target.value}:item)}))}/></label>
+          {asset.type==='photo'&&<label>Focus bij gebruik als cover<select value={asset.coverPosition??'center center'} onChange={event=>{
+            const position=coverPosition.parse(event.target.value);
+            changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,coverPosition:position}:item)}));
+          }}>{coverPosition.options.map((position,index)=><option value={position} key={position}>
+            {['Linksboven','Boven midden','Rechtsboven','Links','Midden','Rechts','Linksonder','Onder midden','Rechtsonder'][index]}
+          </option>)}</select></label>}
+          {asset.type==='video'&&<label>Video-omslag<select value={asset.posterId??''} onChange={event=>{
+            const posterId=event.target.value||undefined;
+            changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,posterId}:item)}));
+          }}><option value="">Automatisch</option>
+            {activity.media.filter(item=>item.type==='photo').map((item,index)=>
+              <option key={item.id} value={item.id}>{item.caption||files.get(item.id)?.name||`Foto ${index+1}`}</option>)}
+          </select></label>}
+          {asset.type.startsWith('video')&&<div className="inline">
+            <label className="button outline small upload-label">{asset.captionsVtt?'Ondertiteling vervangen':'Ondertiteling toevoegen'}<input type="file" accept=".vtt,text/vtt" onChange={event=>{
+              const input=event.currentTarget;
+              if(input.files?.[0])void setCaptions(day.id,activity.id,asset.id,input.files[0]).finally(()=>{input.value='';});
+            }}/></label>
+            {asset.captionsVtt&&<button type="button" className="button flat small" onClick={()=>void setCaptions(day.id,activity.id,asset.id)}>Ondertiteling verwijderen</button>}
+          </div>}
+          {!contributor&&<label className="switch"><input type="checkbox" checked={trip.highlights?.includes(asset.id)??false} disabled={!trip.highlights?.includes(asset.id)&&(trip.highlights?.length??0)>=100} onChange={event=>patch({highlights:event.target.checked?[...(trip.highlights??[]),asset.id]:(trip.highlights??[]).filter(id=>id!==asset.id)})}/> Opnemen in hoogtepunten</label>}
+          <label>Alternatieve tekst<input value={asset.alt??''} maxLength={250} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,alt:event.target.value}:item)}))}/></label>
+          <label>Mediatags<input defaultValue={asset.tags?.join(', ')} maxLength={380} onChange={event=>{
+            const tags=[...new Set(event.target.value.split(',').map(tag=>tag.trim().slice(0,30)).filter(Boolean))].slice(0,12);
+            changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,tags}:item)}));
+          }}/></label>
+          {asset.type.endsWith('360')&&<label>Startkijkrichting (graden)<input type="number" min={-180} max={180} value={asset.view?.yaw??0} onChange={event=>{
+            const yaw=Math.max(-180,Math.min(180,event.target.valueAsNumber||0));
+            changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,view:{yaw}}:item)}));
+          }}/></label>}
+          {asset.type.startsWith('video')&&<details><summary>Video uitsnijden en draaien</summary>
+            <label>Start (seconden)<input type="number" min={0} max={10800} step="any" value={asset.clip?.start??0} onChange={event=>{
+              const start=event.target.valueAsNumber||0;
+              changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,clip:{...item.clip,start}}:item)}));
+            }}/></label>
+            <label>Einde (seconden)<input type="number" min={0.01} max={10800} step="any" value={asset.clip?.end??''} onChange={event=>{
+              const end=Number.isFinite(event.target.valueAsNumber)?event.target.valueAsNumber:undefined;
+              changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,clip:{start:item.clip?.start??0,...item.clip,end}}:item)}));
+            }}/></label>
+            {asset.type==='video'&&<label>Rotatie<select value={asset.clip?.rotation??0} onChange={event=>{
+              const rotation=Number(event.target.value) as 0|90|180|270;
+              changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,clip:{start:item.clip?.start??0,...item.clip,rotation}}:item)}));
+            }}>{[0,90,180,270].map(angle=><option key={angle} value={angle}>{angle}°</option>)}</select></label>}
+            <p>Deze bewerking geldt voor het verhaal. De speler en het reisarchief gebruiken het volledige mediabestand.</p>
+          </details>}
           <label>Media verplaatsen naar<select value={activity.id} onChange={event=>moveMedia(asset.id,event.target.value)}>{trip.days.flatMap(day=>day.activities.filter(canEditActivity).map(item=><option key={item.id} value={item.id}>{day.title} · {item.title}</option>))}</select></label>
         </div>)}
-        <label className="button outline small upload-label"><ImagePlus size={16}/> Media toevoegen<input type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4" onChange={event=>{void addMedia(day.id,activity.id,event.target.files);event.currentTarget.value='';}}/></label>
+        <label className="button outline small upload-label"><ImagePlus size={16}/> Media toevoegen<input type="file" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,video/mp4" onChange={event=>pickMedia(day.id,activity.id,event.currentTarget)}/></label>
+        <label className="button outline small upload-label">Map importeren<input type="file" multiple {...{webkitdirectory:''}} onChange={event=>pickMedia(day.id,activity.id,event.currentTarget,true)}/></label>
       </div>)}
       {canContribute&&<button className="button outline small" type="button" onClick={()=>changeDay(day.id,value=>({...value,activities:[...value.activities,{id:crypto.randomUUID(),authorId:contributor??trip.ownerId,title:'',description:'',media:[]}]}))}><Plus size={15}/> Activiteit toevoegen</button>}
     </fieldset>)}
@@ -281,11 +376,14 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,close,s
         <button className="button flat small" type="button" onClick={()=>control.current?.cancel()}>Upload stoppen</button></div>
     </section>}
     {error&&<p className="error" role="alert">{error}</p>}
+    {mediaNotice&&<p role="status">{mediaNotice}</p>}
+    {dayOnly?<p className="muted">Zonder verbinding blijft deze dag op dit apparaat staan totdat je weer kunt uploaden.</p>:
+      !local&&files.size>0&&<p className="muted">{trip.published?'Gepubliceerde dagen en activiteiten worden zichtbaar zodra de bestanden online zijn.':'Dit blijft een concept. Kies Reis publiceren en publiceer de bijbehorende dag om de foto’s zichtbaar te maken.'}</p>}
     <footer className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={close}>Annuleren</button>
-      {!local&&!contributor&&<button className="button outline" disabled={busy} value="draft">Als concept opslaan</button>}
-      {!local&&<button className="button outline" disabled={busy} value="queue">Uploads klaarzetten</button>}
-      {!local&&<button className="button outline" disabled={busy} value="offline">Offline concept bewaren</button>}
-      <button className="button primary" value="save" disabled={busy}>{busy?'Opslaan…':'Reis opslaan'}</button></footer>
+      {!dayOnly&&!local&&!contributor&&<button className="button outline" disabled={busy||selectingFiles} value="draft">Als concept opslaan</button>}
+      {!dayOnly&&!local&&<button className="button outline" disabled={busy||selectingFiles} value="queue">Uploads klaarzetten</button>}
+      {!dayOnly&&!local&&<button className="button outline" disabled={busy||selectingFiles} value="offline">Offline concept bewaren</button>}
+      <button className="button primary" value="save" disabled={busy||selectingFiles}>{busy?'Opslaan…':dayOnly?'Dag opslaan':'Reis opslaan'}</button></footer>
   </form>;
 }
 

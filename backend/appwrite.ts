@@ -7,7 +7,7 @@ export const available=!!(endpoint&&project&&process.env.APPWRITE_API_KEY);
 export const isolatedDevelopment=!!endpoint&&/^http:\/\/(localhost|127\.0\.0\.1):\d+\/v1$/u.test(endpoint)&&project!=='6b1f0f530004e3c1b4c9';
 export const tableNames=['trips','guards','profiles','relationships','invitations','comments','likes','progress','uploads','gps','reports','notifications','settings','favorites','audit','exports'] as const;
 export type Table=typeof tableNames[number];
-export type Row<T>={$id:string;scope:string;actor:string;state:string;value:T;$updatedAt:string};
+export type Row<T>={$id:string;scope:string;actor:string;state:string;value:T;$createdAt:string;$updatedAt:string};
 type RawRow=Omit<Row<unknown>,'value'>&{data:string};
 export class HttpError extends Error{
   status:number;
@@ -50,10 +50,10 @@ export async function row<T>(table:Table,id:string,transactionId?:string):Promis
   try{return parsed<T>(await call(rowPath(table)+'/'+id+(transactionId?'?transactionId='+transactionId:'')));}
   catch(error){if(error instanceof HttpError&&error.status===404)return;throw error;}
 }
-export async function list<T>(table:Table,fields:Partial<Pick<Row<T>,'scope'|'actor'|'state'>>={},limit=100,cursor?:string,sort?:'newest'|'oldest'){
+export async function list<T>(table:Table,fields:Partial<Pick<Row<T>,'scope'|'actor'|'state'>>={},limit=100,cursor?:string,sort?:'newest'|'oldest'|'updated'){
   const params=new URLSearchParams();
   for(const [attribute,value] of Object.entries(fields))params.append('queries[]',JSON.stringify({method:'equal',attribute,values:[value]}));
-  if(sort)params.append('queries[]',JSON.stringify({method:sort==='newest'?'orderDesc':'orderAsc',attribute:'$createdAt'}));
+  if(sort)params.append('queries[]',JSON.stringify({method:sort==='oldest'?'orderAsc':'orderDesc',attribute:sort==='updated'?'$updatedAt':'$createdAt'}));
   params.append('queries[]',JSON.stringify({method:'limit',values:[limit]}));
   if(cursor)params.append('queries[]',JSON.stringify({method:'cursorAfter',values:[cursor]}));
   const result=await call<{rows:RawRow[]}>(rowPath(table)+'?'+params);

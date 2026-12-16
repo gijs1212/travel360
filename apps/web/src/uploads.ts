@@ -5,7 +5,8 @@ export class UploadControl {
   private resume: (()=>void)|undefined;
   readonly signal=new AbortController();
   private report:(status:UploadStatus)=>void;
-  constructor(report:(status:UploadStatus)=>void){this.report=report;}
+  private stillAllowed?:()=>Promise<boolean>;
+  constructor(report:(status:UploadStatus)=>void,stillAllowed?:()=>Promise<boolean>){this.report=report;this.stillAllowed=stillAllowed;}
   status:UploadStatus={name:'',sent:0,total:0,paused:false};
   update(value:Omit<UploadStatus,'paused'>){
     this.status={...value,paused:this.paused};
@@ -24,6 +25,7 @@ export class UploadControl {
   }
   async checkpoint(){
     if(this.paused&&!this.signal.signal.aborted)await new Promise<void>(resolve=>{this.resume=resolve;});
+    if(this.stillAllowed&&!await this.stillAllowed())this.cancel();
     this.signal.signal.throwIfAborted();
   }
 }

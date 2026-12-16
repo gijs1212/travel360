@@ -115,7 +115,9 @@ async function processMedia(item:Row<Upload>){
     const detected360=/equirectangular|spherical/i.test(JSON.stringify(probe));
     const needsHLS=video&&Number(probe.format.duration??Infinity)<=600;
     await stopHeartbeat();
-    current={...current,state:'ready',updatedAt:new Date().toISOString(),variantId,variantMime:mime,variantSha:variant.sha256,variantBytes:variant.size,sourceSha:integrity.sha256,detected360};
+    const rawDuration=Number(probe.format.duration);
+    const durationSeconds=video&&Number.isFinite(rawDuration)&&rawDuration>0?rawDuration:undefined;
+    current={...current,state:'ready',updatedAt:new Date().toISOString(),variantId,variantMime:mime,variantSha:variant.sha256,variantBytes:variant.size,sourceSha:integrity.sha256,detected360,durationSeconds};
     await set(item,current,needsHLS?'adaptive':'ready');
     if(needsHLS)await finishAdaptive(item,current,output,dir);
   }catch{

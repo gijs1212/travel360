@@ -26,15 +26,27 @@ async function request<T>(storeName:string, operation:(store:IDBObjectStore)=>ID
 }
 export const listLocal=()=>request<Entry[]>('trips',store=>store.getAll());
 export const getLocal=(key:string)=>request<Entry|undefined>('trips',store=>store.get(key));
-export const getBlob=(key:string,id:string)=>request<Blob|undefined>('assets',store=>store.get(key+'/'+id));
+type StoredAsset=Blob|{bytes:ArrayBuffer;mime:string};
+export const rejectsBlobStorage=(error:unknown)=>error instanceof DOMException&&['UnknownError','DataCloneError'].includes(error.name);
+export async function getBlob(key:string,id:string){
+  const asset=await request<StoredAsset|undefined>('assets',store=>store.get(key+'/'+id));
+  return asset&&!(asset instanceof Blob)?new Blob([asset.bytes],{type:asset.mime}):asset;
+}
 export async function stageLocalBlob(key:string,id:string,blob:Blob){
   const db=await database();
-  try{await new Promise<void>((resolve,reject)=>{
+  const write=(asset:StoredAsset)=>new Promise<void>((resolve,reject)=>{
     const txn=db.transaction('assets','readwrite');
-    txn.objectStore('assets').put(blob,key+'/'+id);
+    txn.objectStore('assets').put(asset,key+'/'+id);
     txn.oncomplete=()=>resolve();
     txn.onabort=()=>reject(txn.error??new Error('Opslaan afgebroken.'));
-  });}finally{db.close();}
+  });
+  try{
+    await write(blob);
+  }catch(error){
+    // Some WebKit storage contexts reject Blobs even though they can store their bytes.
+    if(!rejectsBlobStorage(error))throw error;
+    await write({bytes:await blob.arrayBuffer(),mime:blob.type});
+  }finally{db.close();}
 }
 export async function saveLocal(entry:Entry,blobs:Map<string,Blob>=new Map()){
   const db=await database();
@@ -67,3 +79,17 @@ export async function checkSignature(blob:Blob,mime:string){
   if(!known) throw new Error('Bestandsinhoud komt niet overeen met het mediatype.');
 }
 
+import {sha256} from '@noble/hashes/sha2.js';
+import {bytesToHex} from '@noble/hashes/utils.js';
+
+export async function checksum(blob:Blob){
+  const hash=sha256.create();
+  const reader=blob.stream().getReader();
+  try{
+    while(true){
+      const {value,done}=await reader.read();
+      if(done)return bytesToHex(hash.digest());
+      hash.update(value);
+    }
+  }finally{reader.releaseLock();}
+}

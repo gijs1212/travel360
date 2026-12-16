@@ -3,6 +3,7 @@ import {tripSlug} from './links.ts';
 
 export const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$/);
 export const title = z.string().trim().min(1).max(160);
+export const tags=z.array(z.string().trim().min(1).max(30)).max(12).optional();
 const description = z.string().max(12000);
 export const privacy = z.enum(['private', 'friends', 'public']);
 export const role = z.enum(['owner','host','companion']);
@@ -11,6 +12,7 @@ export const memberPermissions=z.object({
   invite:z.boolean().optional(),export:z.boolean().optional(),route:z.boolean().optional(),
 });
 export const mediaType = z.enum(['photo','video','photo360','video360']);
+export const coverPosition=z.enum(['left top','center top','right top','left center','center center','right center','left bottom','center bottom','right bottom']);
 export const date = z.iso.date();
 const timeZone = z.string().min(1).max(80).refine(value => {
   try { Intl.DateTimeFormat('nl', {timeZone:value}); return true; } catch { return false; }
@@ -23,9 +25,17 @@ export const route = z.object({
 });
 export const asset = z.object({
   id,sourceId:id.optional(), type:mediaType, caption:z.string().max(800), mime:z.enum(['image/jpeg','image/png','image/webp','video/mp4']),
+  alt:z.string().trim().max(250).optional(),tags,
+  coverPosition:coverPosition.optional(),
+  posterId:id.optional(),
+  captionsVtt:z.string().max(16000).regex(/^WEBVTT(?:[ \t][^\r\n]*)?\r?\n/u).optional(),
+  durationSeconds:z.number().positive().max(10800).optional(),
+  view:z.object({yaw:z.number().min(-180).max(180)}).optional(),
+  clip:z.object({start:z.number().min(0).max(10800),end:z.number().positive().max(10800).optional(),rotation:z.union([z.literal(0),z.literal(90),z.literal(180),z.literal(270)]).optional()}).refine(value=>value.end===undefined||value.end>value.start).optional(),
   status:z.enum(['processing','ready','failed']).default('ready'),
 });
 export const activity = z.object({id,title,description,authorId:id,
+  published:z.boolean().optional(),
   location:z.object({name:z.string().max(160),coordinates:point.optional()}).optional(),
   time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),media:z.array(asset).max(100)});
 export const day = z.object({
@@ -34,6 +44,8 @@ export const day = z.object({
 });
 export const trip = z.object({
   id,ownerId:id,title,description,location:z.string().max(160),timeZone,
+  tags,
+  highlights:z.array(id).max(100).optional(),
   linkSlug:tripSlug.optional(),creatorName:title.optional(),
   status:z.enum(['planned','active','complete']),privacy,published:z.boolean(),
   revision:z.number().int().positive(),updatedAt:z.iso.datetime(),
@@ -75,12 +87,12 @@ export function canRead(trip:Trip, uid?:string, mutual = false, blocked = false)
 }
 export function forViewer(trip:Trip, uid?:string):Trip {
   if(tripRole(trip,uid)) return trip;
-  const days = trip.days.filter(day=>trip.published&&day.published).map(day=>({...day,activities:day.activities.map(activity=>
+  const days = trip.days.filter(day=>trip.published&&day.published).map(day=>({...day,activities:day.activities.filter(activity=>activity.published!==false).map(activity=>
     ({...activity,media:activity.media.filter(media=>media.status==='ready')}))}));
   const assets = new Set(days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
   return {...trip,members:trip.members.filter(member=>member.role!=='companion'),days:days.map(day=>({
     ...day,coverId:day.activities.some(activity=>activity.media.some(media=>media.id===day.coverId))?day.coverId:undefined,
-  })),coverId:trip.coverId && assets.has(trip.coverId)?trip.coverId:undefined};
+  })),coverId:trip.coverId && assets.has(trip.coverId)?trip.coverId:undefined,highlights:trip.highlights?.filter(id=>assets.has(id))};
 }
 export function getAsset(trip:Trip,assetId:string) {
   return trip.days.flatMap(day=>day.activities).flatMap(activity=>activity.media).find(asset=>asset.id===assetId);
@@ -90,6 +102,7 @@ export function companionEdits(before:Trip,input:Trip,uid:string):Trip {
   const contribute=permitted(before,uid,'contribute');
   const known=new Set(before.days.flatMap(day=>day.activities.map(activity=>activity.id)));
   const authors=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.authorId])));
+  const publication=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.published])));
   const drafts=new Map(input.days.map(day=>[day.id,day]));
   const days=before.days.map(day=>{
     const proposed=drafts.get(day.id);
@@ -98,12 +111,12 @@ export function companionEdits(before:Trip,input:Trip,uid:string):Trip {
     const activities=day.activities.flatMap(activity=>{
       if(!(activity.authorId===uid?contribute:editOthers))return [activity];
       const updated=candidates.get(activity.id);
-      return updated?[{...updated,authorId:activity.authorId}]:[];
+      return updated?[publish?{...updated,authorId:activity.authorId}:{...updated,authorId:activity.authorId,published:activity.published}]:[];
     });
     const additions=proposed.activities.filter(activity=>(contribute&&!known.has(activity.id))||
       (known.has(activity.id)&&!day.activities.some(item=>item.id===activity.id)&&
         ((contribute&&authors.get(activity.id)===uid)||(editOthers&&authors.get(activity.id)!==uid))))
-      .map(activity=>({...activity,authorId:authors.get(activity.id)??uid}));
+      .map(activity=>({...activity,authorId:authors.get(activity.id)??uid,published:publish?activity.published:known.has(activity.id)?publication.get(activity.id):false}));
     return {...day,activities:[...activities,...additions],
       ...(publish?{published:proposed.published,scheduledAt:proposed.scheduledAt}:{}),
       ...(permitted(before,uid,'route')?{routes:proposed.routes}:{})};

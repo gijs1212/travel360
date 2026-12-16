@@ -4,24 +4,13 @@ import {bytesToHex} from '@noble/hashes/utils.js';
 import {manifest,type Manifest} from '../../../packages/archive.ts';
 import {getAsset} from '../../../packages/domain.ts';
 
-import {checkSignature,extension,getBlob,removeLocal,saveLocal,stageLocalBlob,type Entry} from './library.ts';
+import {checkSignature,checksum,extension,getBlob,removeLocal,saveLocal,stageLocalBlob,type Entry} from './library.ts';
 
 const maxEntry=256*1024*1024;
 const maxArchive=1024*1024*1024;
 const mimeFor=new Map(Object.entries(extension).map(([mime,suffix])=>[suffix,mime]));
 const utf8=new TextDecoder('utf-8',{fatal:true});
 
-async function checksum(blob:Blob){
-  const hash=sha256.create();
-  const reader=blob.stream().getReader();
-  try{
-    while(true){
-      const {value,done}=await reader.read();
-      if(done) return bytesToHex(hash.digest());
-      hash.update(value);
-    }
-  }finally{reader.releaseLock();}
-}
 export async function importArchive(file:File,options:{signal?:AbortSignal;progress?:(percent:number)=>void}={}):Promise<Entry>{
   const {signal,progress}=options;
   if(file.size>maxArchive) throw new Error('Dit archief is groter dan 1 GB.');

@@ -1,11 +1,17 @@
-import {test,expect,request,type Page} from '@playwright/test';
+import {test,expect,request,devices,type Page} from '@playwright/test';
+import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipWriter} from '@zip.js/zip.js';
+import {createHash} from 'node:crypto';
 import type {Trip} from '../packages/domain.ts';
 import {resolve} from 'node:path';
 import {readFile} from 'node:fs/promises';
+import {preview} from 'vite';
 
 async function mockLocalAccount(page:Page){
   await page.route('**/api/v1/account/register',route=>route.fulfill({json:{id:'local-browser-test',name:'Lokale reiziger',email:'lokaal@example.test',verified:true}}));
   await page.route('**/api/v1/account/preferences',route=>route.fulfill({json:{}}));
+  await page.route('**/api/v1/saved',route=>route.fulfill({json:{favorites:[],recent:[]}}));
+  await page.route('**/api/v1/notifications',route=>route.fulfill({json:[]}));
+  await page.route('**/api/v1/notifications/preferences',route=>route.fulfill({json:{}}));
   await page.route(/\/api\/v1\/profiles\/local-browser-test\/(followers|following)$/,route=>route.fulfill({json:[]}));
 }
 
@@ -131,7 +137,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Over de dijk');
   await page.getByLabel('Dagtekst').fill('Na de overtocht volgden we het pad achter de dijk.');
-  await page.getByLabel('GPX-route toevoegen').setInputFiles(resolve('tests/fixtures/coast.gpx'));
+  await page.getByLabel('GPX- of KML-route toevoegen').setInputFiles(resolve('tests/fixtures/coast.gpx'));
   await expect(page.getByText('3 punten · Handmatig')).toBeVisible();
   await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
   await page.getByLabel('Naam activiteit').fill('Wandelen');
@@ -147,6 +153,13 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   expect(saved.suggestedFilename()).toBe('Reis langs de Wadden.travel360');
   const filename=await saved.path();
   expect(filename).toBeTruthy();
+  const bookDownload=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Offline HTML-reisboek downloaden'}).click();
+  const book=await bookDownload;
+  expect(book.suggestedFilename()).toBe('Reis langs de Wadden.html');
+  const html=await readFile((await book.path())!,'utf8');
+  expect(html).toContain('data:image/png;base64,');
+  expect(html).toContain('<polyline');
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
   await context.setOffline(true);
   await page.reload();
@@ -174,6 +187,61 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
   await expect(page.getByRole('dialog').getByRole('img',{name:'De eerste halte'})).toBeVisible();
   expect(requests).toEqual([]);
+});
+
+test('iPhone kan een nieuw reisbestand toevoegen terwijl de webapp al offline is',async({browser})=>{
+  const {defaultBrowserType:_,...iphone}=devices['iPhone 13'];
+  const context=await browser.newContext(iphone);
+  const server=await preview({configFile:resolve('apps/web/vite.config.ts'),preview:{host:'127.0.0.1',port:0}});
+  try{
+    const address=server.httpServer.address();
+    if(!address||typeof address==='string')throw new Error('De lokale preview heeft geen adres.');
+    const libraryURL=`http://127.0.0.1:${address.port}/bibliotheek`;
+    await context.addInitScript(()=>Object.defineProperty(navigator,'standalone',{value:true}));
+    let page=await context.newPage();
+    await page.goto(libraryURL);
+    await page.locator('summary').getByText('Travel360 offline op iPhone of iPad').click();
+    await expect(page.getByText('De webapp is klaar voor offline gebruik.')).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Lokale bibliotheek'})).toBeVisible();
+    await server.close();
+    await page.close();
+    page=await context.newPage();
+    await page.goto(new URL('/',libraryURL).href);
+    await page.getByRole('button',{name:'Bibliotheek',exact:true}).click();
+    await page.locator('summary').getByText('Travel360 offline op iPhone of iPad').click();
+    await expect(page.getByText(/AirDrop/)).toBeVisible();
+    const image=await readFile(resolve('apps/web/public/icon-192.png'));
+    const path='media/foto.png';
+    const zip=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
+    await zip.add(path,new Uint8ArrayReader(image));
+    await zip.add('manifest.json',new TextReader(JSON.stringify({
+      schemaVersion:1,files:[{id:'foto',path,bytes:image.length,sha256:createHash('sha256').update(image).digest('hex')}],
+      trip:{id:'offline-trip',title:'Via AirDrop',ownerId:'host',description:'',location:'',timeZone:'Europe/Amsterdam',
+        status:'complete',privacy:'private',published:true,revision:1,updatedAt:'2026-06-01T10:00:00Z',
+        members:[{uid:'host',name:'Reiziger',role:'owner'}],days:[{id:'dag',date:'2026-06-01',title:'Een dag offline',description:'',published:true,revision:1,routes:[],
+          activities:[{id:'activiteit',title:'Op pad',description:'',authorId:'host',media:[{id:'foto',type:'photo',mime:'image/png',status:'ready',caption:'Op de iPhone'}]}]}]},
+    })));
+    const archive=Buffer.from(await zip.close());
+    const picker=page.getByLabel('Lokaal reisbestand');
+    expect(await picker.getAttribute('accept')).toBeNull();
+    await picker.setInputFiles({name:'Via AirDrop.travel360',mimeType:'application/octet-stream',buffer:archive});
+    await expect(page.getByRole('heading',{name:'Via AirDrop'})).toBeVisible();
+    await page.reload();
+    await page.getByRole('button',{name:'Verhaal afspelen'}).click();
+    const player=page.getByRole('dialog',{name:'Verhaalspeler'});
+    await expect(player.getByRole('heading',{name:'Via AirDrop'})).toBeVisible();
+    await player.getByRole('button',{name:'Timer',exact:true}).click();
+    await player.getByLabel('Automatisch afspelen').uncheck();
+    await page.keyboard.press('Escape');
+    const next=player.getByRole('button',{name:'Volgende dia',exact:true});
+    await next.click();
+    await expect(player.getByRole('heading',{name:'Dag 1'})).toBeVisible();
+    await next.click();
+    await expect(player.getByRole('img',{name:'Op de iPhone'})).toBeVisible();
+  }finally{
+    if(server.httpServer.listening)await server.close();
+    await context.close();
+  }
 });
 
 test('ongeldig reisbestand geeft een bruikbare fout en komt niet in de bibliotheek',async({page})=>{
@@ -272,6 +340,7 @@ test('geselecteerde media zijn samen te kopiëren en te verplaatsen',async({page
 });
 
 test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'});
   await mockLocalAccount(page);
   await page.goto('/');
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
@@ -290,17 +359,25 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   const input=page.getByLabel('Media toevoegen');
   await input.setInputFiles(resolve('apps/web/public/icon-192.png'));
   await expect(page.getByLabel('Projectie')).toHaveCount(1);
+  await page.getByLabel('Focus bij gebruik als cover').selectOption('right top');
   await input.setInputFiles(resolve('tests/fixtures/story.mp4'));
   await expect(page.getByLabel('Projectie')).toHaveCount(2);
+  await page.getByLabel('Video-omslag').selectOption({label:'icon-192.png'});
   await input.setInputFiles(resolve('apps/web/public/icon-512.png'));
   await expect(page.getByLabel('Projectie')).toHaveCount(3);
   await page.getByLabel('Projectie').nth(2).selectOption('photo360');
-  await input.setInputFiles(resolve('tests/fixtures/story.mp4'));
+  await input.setInputFiles(resolve('tests/fixtures/texel/beach360.mp4'));
   await expect(page.getByLabel('Projectie')).toHaveCount(4);
   await page.getByLabel('Projectie').nth(3).selectOption('video360');
+  await page.getByLabel('Ondertiteling toevoegen').last().setInputFiles({
+    name:'overtocht.vtt',mimeType:'text/vtt',
+    buffer:Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nDe overtocht begint.\n'),
+  });
+  await expect(page.getByRole('button',{name:'Ondertiteling verwijderen'})).toBeVisible();
   await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await page.getByRole('button',{name:'Verhaal afspelen'}).click();
   const player=page.getByRole('dialog',{name:'Verhaalspeler'});
+  await expect(player.locator('.slide-cover')).toHaveCSS('background-position',/^100% 0%/u);
   const next=player.getByRole('button',{name:'Volgende dia',exact:true});
   await player.getByRole('button',{name:'Timer',exact:true}).click();
   await expect(player.getByLabel('Automatisch afspelen')).toBeFocused();
@@ -313,6 +390,7 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await expect(player.locator('img')).toHaveCount(1);
   await next.click();
   await expect(player.locator('video.regular-video')).toBeVisible();
+  await expect(player.locator('video.regular-video')).toHaveAttribute('poster',/^blob:/u);
   await expect.poll(()=>player.locator('video').evaluate(video=>(video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
   const failedVideo=await player.locator('video.regular-video').elementHandle();
   await failedVideo!.dispatchEvent('error');
@@ -320,10 +398,33 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await expect.poll(()=>failedVideo!.evaluate(video=>video.isConnected)).toBe(false);
   await expect.poll(()=>player.locator('video').evaluate(video=>(video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
   await next.click();
-  await expect(player.getByRole('group',{name:/360 graden/}).locator('canvas')).toBeVisible();
-  await next.click();
-  await expect(player.locator('video.sphere-video')).toHaveCount(1);
-  await expect(player.getByRole('group',{name:/360 graden/}).locator('canvas')).toBeVisible();
+  const sphere=player.getByRole('group',{name:/360 graden/}).locator('canvas');
+  await expect(sphere).toBeVisible();
+  await player.getByRole('button',{name:'Timer',exact:true}).click();
+  await player.getByLabel('Fotoduur (seconden)').fill('2');
+  await player.getByLabel('Draaisnelheid 360°-foto’s').selectOption('72');
+  await player.getByLabel('Automatisch afspelen').check();
+  await page.keyboard.press('Escape');
+  const started=Date.now();
+  await page.waitForTimeout(2600);
+  await expect(sphere).toBeVisible();
+  await expect(player.locator('video.sphere-video')).toHaveCount(0);
+  await expect(player.locator('video.sphere-video')).toHaveCount(1,{timeout:8500});
+  expect(Date.now()-started).toBeGreaterThanOrEqual(4800);
+  await expect(sphere).toBeVisible();
+  const panoramicVideo=player.locator('video.sphere-video');
+  await expect.poll(()=>panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(0);
+  const caption=player.getByText('De overtocht begint.',{exact:true});
+  await expect(caption).toBeVisible();
+  await player.getByRole('button',{name:'Ondertiteling'}).click();
+  await expect(caption).toHaveCount(0);
+  const bounds=(await sphere.boundingBox())!;
+  await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x+bounds.width/3,bounds.y+bounds.height/2,{steps:5});
+  const before=await panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime);
+  await expect.poll(()=>panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(before);
+  await page.mouse.up();
 });
 
 test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-project',async({page,browser})=>{
@@ -466,6 +567,123 @@ test('wifi-wachtrij bewaart bestanden na herladen, laat concepten bewerken en up
   }finally{await guest.close();}
 });
 
+test('een eerder ingelogde reiziger zet offline een foto klaar die na herstel vanzelf openbaar wordt',async({page,context,browser,browserName})=>{
+  const cloud=process.env.PW_CLOUD_URL;
+  test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
+  await page.addInitScript(()=>{
+    const put=IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put=function(value,key){
+      if(this.name==='files'&&value instanceof File)throw new DOMException('File-opslag geweigerd.','DataCloneError');
+      return put.call(this,value,key);
+    };
+  });
+  const response=await page.request.post(cloud+'/api/v1/account/register',{
+    headers:{Origin:cloud!},data:{name:'Offline reiziger',email:'offline-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()},
+  });
+  expect(response.ok()).toBe(true);
+  await page.goto(cloud+'/instellingen');
+  await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
+  await page.getByLabel('Toegestane verbinding').selectOption('all');
+  await page.route('**/api/v1/**',route=>route.abort('internetdisconnected'));
+  await page.reload();
+  await expect(page.getByText('De cloudverbinding is niet beschikbaar.',{exact:false})).toBeVisible();
+  // Playwright's WebKit offline switch also disables reading local File blobs.
+  if(browserName!=='webkit')await context.setOffline(true);
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  const title='Foto bij netwerkherstel '+crypto.randomUUID();
+  await page.getByLabel('Reisnaam').fill(title);
+  await page.getByLabel('Wie mag meekijken?').selectOption('public');
+  await page.getByLabel('Reis publiceren',{exact:true}).check();
+  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  await page.getByLabel('Dagnaam').fill('Op reis');
+  await page.getByLabel('Dag publiceren',{exact:true}).check();
+  await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
+  await page.getByLabel('Naam activiteit').fill('Eerste stop');
+  await page.getByLabel('Media toevoegen').setInputFiles(resolve('apps/web/public/icon-192.png'));
+  await expect(page.getByText('icon-192.png',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Uploads klaarzetten',exact:true}).click();
+  const queue=page.locator('.upload-queue');
+  await expect(queue.getByText(title,{exact:true})).toBeVisible();
+  await expect(queue.getByText('Publiceren na upload',{exact:false})).toBeVisible();
+  const guest=await browser.newContext();
+  try{
+    const search=cloud+'/api/v1/search?q='+encodeURIComponent(title);
+    const find=async()=>((await (await guest.request.get(search)).json()).trips as Trip[]).find(trip=>trip.title===title);
+    expect(await find()).toBeUndefined();
+    await page.unroute('**/api/v1/**');
+    if(browserName==='webkit')await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    else await context.setOffline(false);
+    await expect(queue.getByText('Er staan geen uploads klaar.')).toBeVisible({timeout:15000});
+    const asset=()=>find().then(trip=>trip?.days[0]?.activities[0]?.media[0]);
+    await expect.poll(async()=>(await asset())?.status,{timeout:15000}).toBe('ready');
+    const trip=(await find())!;
+    expect((await guest.request.get(cloud+'/api/v1/trips/'+trip.id+'/assets/'+(await asset())!.id)).ok()).toBe(true);
+  }finally{await guest.close();}
+});
+
+test('Dag opslaan zet meerdere dagen op het apparaat en uploadt ze zodra wifi terug is',async({page,context,browser,browserName})=>{
+  const cloud=process.env.PW_CLOUD_URL;
+  test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'connection',{value:Object.assign(new EventTarget(),{type:'wifi'}),configurable:true});
+  });
+  const origin={Origin:cloud!};
+  const login=await page.request.post(cloud+'/api/v1/account/register',{
+    headers:origin,data:{name:'Dagreiziger',email:'dag-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()},
+  });
+  expect(login.ok()).toBe(true);
+  const {id:uid}=await login.json();
+  const created=await page.request.post(cloud+'/api/v1/trips',{headers:origin,data:{
+    id:crypto.randomUUID(),title:'Dag voor dag '+crypto.randomUUID(),ownerId:uid,description:'',location:'',timeZone:'Europe/Amsterdam',
+    status:'active',privacy:'public',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid,name:'Dagreiziger',role:'owner'}],days:[],
+  }});
+  expect(created.status()).toBe(201);
+  const trip=await created.json() as Trip;
+  const endpoint=cloud+'/api/v1/trips/'+trip.id;
+  expect((await page.request.put(endpoint,{headers:origin,data:{...trip,published:true}})).ok()).toBe(true);
+  await page.goto(cloud+'/reis/'+trip.id);
+  const guest=await browser.newContext();
+  const add=page.getByRole('button',{name:'Dag toevoegen',exact:true});
+  const changeNetwork=(type:string)=>page.evaluate(type=>{
+    const connection=(navigator as Navigator&{connection:EventTarget&{type:string}}).connection;
+    connection.type=type;
+    connection.dispatchEvent(new Event('change'));
+  },type);
+  async function saveDay(name:string){
+    await add.click();
+    await expect(page.getByRole('heading',{name:'Nieuwe reisdag'})).toBeVisible();
+    await page.getByLabel('Dagnaam').fill(name);
+    await expect(page.getByLabel('Dag publiceren',{exact:true})).toBeChecked();
+    await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
+    await page.getByLabel('Naam activiteit').fill('Onderweg');
+    await page.getByLabel('Media toevoegen').setInputFiles(resolve('apps/web/public/icon-192.png'));
+    await expect(page.getByText('icon-192.png',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Uploads klaarzetten',exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Nieuwe reisdag'})).toHaveCount(0);
+  }
+  const publicDays=async()=>((await (await guest.request.get(endpoint)).json()) as Trip).days;
+  try{
+    await saveDay('Met wifi');
+    await expect.poll(async()=>(await publicDays()).map(day=>day.title)).toEqual(['Met wifi']);
+    await changeNetwork('cellular');
+    // Playwright's WebKit offline switch also disables reading local File blobs.
+    if(browserName!=='webkit')await context.setOffline(true);
+    await saveDay('Zonder verbinding');
+    await saveDay('Nog een offline dag');
+    if(browserName!=='webkit')await context.setOffline(false);
+    expect((await publicDays()).map(day=>day.title)).toEqual(['Met wifi']);
+    await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
+    const queue=page.locator('.upload-queue');
+    await expect(queue.getByText(/Zonder verbinding.*Nog een offline dag/u)).toBeVisible();
+    await expect(queue.getByText(/Wacht op wifi/u)).toBeVisible();
+    await changeNetwork('wifi');
+    await expect.poll(async()=>(await publicDays()).map(day=>day.activities[0]?.media[0]?.status??''),{timeout:15000})
+      .toEqual(['ready','ready','ready']);
+    await expect(queue.getByText('Er staan geen uploads klaar.')).toBeVisible();
+  }finally{await guest.close();}
+});
+
 test('een offline concept kan bij overlappende wijzigingen worden vergeleken en gesynchroniseerd',async({page,context})=>{
   const cloud=process.env.PW_CLOUD_URL;
   test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist de geïsoleerde webserver.');
@@ -582,5 +800,34 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   await expect(gps.getByText(/Open de preview opnieuw/)).toBeHidden();
   const after=await page.request.get(cloud+'/api/v1/trips/'+trip.id);
   expect((await after.json()).revision).toBe(trip.revision);
+});
+
+test('een reisgenoot volgt twee dia’s in een gezamenlijke kijksessie',async({page,browser})=>{
+  const cloud=process.env.PW_CLOUD_URL;
+  test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
+  const credentials=await readFile(resolve('work/testreis-account.json'),'utf8');
+  const login=await page.request.post(cloud+'/api/v1/account/login',{headers:{Origin:cloud!,'Content-Type':'application/json'},data:credentials});
+  expect(login.ok()).toBe(true);
+  await page.goto(cloud+'/reis/demo-texel-drie-dagen');
+  await page.getByRole('button',{name:'Samen kijken',exact:true}).click();
+  await page.getByRole('button',{name:'Kijksessie aanmaken'}).click();
+  const invite=page.getByLabel('Uitnodigingslink');
+  await expect(invite).toBeVisible();
+  const other=await browser.newContext();
+  try{
+    const newAccount=await other.request.post(cloud+'/api/v1/account/register',{headers:{Origin:cloud!},data:{name:'Medekijker',email:'watch-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()}});
+    expect(newAccount.ok()).toBe(true);
+    const guest=await other.newPage();
+    await guest.goto(await invite.inputValue());
+    await guest.getByRole('button',{name:'Sessie openen'}).click();
+    await guest.getByRole('button',{name:'Samen kijken starten'}).click();
+    await page.getByRole('button',{name:'Samen kijken starten'}).click();
+    const host=page.getByRole('dialog',{name:'Verhaalspeler'}),viewer=guest.getByRole('dialog',{name:'Verhaalspeler'});
+    await expect(viewer.getByRole('button',{name:'Volgende dia',exact:true})).toBeDisabled();
+    await host.getByRole('button',{name:'Volgende dia',exact:true}).click();
+    await expect(viewer.getByRole('progressbar')).toHaveAttribute('aria-valuenow','2',{timeout:10000});
+    await host.getByRole('button',{name:'Sessie stoppen'}).click();
+    await expect(viewer.getByText('Deze kijksessie is gestopt.')).toBeVisible({timeout:8000});
+  }finally{await other.close();}
 });
 

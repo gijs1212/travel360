@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {AccessibilityInfo,AppState,Image,Modal,Pressable,requireNativeComponent,StyleSheet,Text,View,type ViewProps} from 'react-native';
 import {Camera,GeoJSONSource,Layer,Map as MapView} from '@maplibre/maplibre-react-native';
-import {duration,type Settings,type Slide} from '../../packages/story';
+import {defaultRotationSpeed,duration,rotationSpeeds,type Settings,type Slide} from '../../packages/story';
 import type {Asset,Route} from '../../packages/domain';
 
 type MediaProps=ViewProps&{
@@ -11,6 +11,7 @@ type MediaProps=ViewProps&{
 };
 const Media=requireNativeComponent<MediaProps>('TravelMedia');
 const isMovie=(slide:Slide)=>slide.kind==='asset'&&slide.asset.type.startsWith('video');
+const now=()=>((globalThis as typeof globalThis&{performance?:{now:()=>number}}).performance?.now()??Date.now());
 
 function RouteMap({routes,mapStyle,fraction}:{routes:Route[];mapStyle?:string;fraction:number}){
   const [failed,setFailed]=useState(false);
@@ -58,16 +59,21 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
   const [reduce,setReduce]=useState(false);
   const [fraction,setFraction]=useState(0);
   const elapsed=useRef(0);
+  const rotation=useRef(0);
   const finished=index>=slides.length;
   const slide=slides[Math.min(index,slides.length-1)];
   const assetUrl=slide?.kind==='asset'?resolve(slide.tripId,slide.asset.id):undefined;
   const coverUrl=slide?.kind==='cover'&&slide.image?resolve(slide.tripId,slide.image):undefined;
   const moving=awake&&!paused&&!interacting&&!menu&&!chapters&&!error;
-  const timer=slide&&duration(slide,settings);
+  const timer=slide&&duration(slide,settings,reduce);
+  const turning=slide?.kind==='asset'&&slide.asset.type==='photo360'&&!reduce;
+  const speed=settings.rotationDegreesPerSecond??defaultRotationSpeed;
+  const slower=rotationSpeeds.filter(value=>value<speed).at(-1);
+  const faster=rotationSpeeds.find(value=>value>speed);
   const video=slide&&isMovie(slide);
   function go(next:number,mark=false){
     if(mark&&slide)progress(slide,true);
-    elapsed.current=0;setFraction(0);setReady(false);setError(false);setInteracting(false);setMenu(false);setChapters(false);
+    elapsed.current=0;rotation.current=0;setFraction(0);setReady(false);setError(false);setInteracting(false);setMenu(false);setChapters(false);
     setIndex(value=>next>=0?next:value);
   }
   useEffect(()=>{
@@ -82,23 +88,32 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
   },[]);
   useEffect(()=>{
     if(!timer||!moving||!ready||finished)return;
-    let last=performance.now();
+    let last=now();
     const interval=setInterval(()=>{
-      const now=performance.now();
-      elapsed.current+=now-last;last=now;
-      const next=Math.min(1,elapsed.current/timer);
+      const current=now();
+      if(turning&&rotation.current===1){clearInterval(interval);go(index+1,true);return;}
+      const step=Math.max(0,current-last);last=current;
+      elapsed.current+=step;
+      if(turning)rotation.current=Math.min(1,rotation.current+step/timer);
+      const next=turning?rotation.current:Math.min(1,elapsed.current/timer);
       setFraction(next);
-      if(next===1){clearInterval(interval);go(index+1,true);}
-    },60);
+      if(next===1&&!turning){clearInterval(interval);go(index+1,true);}
+    },turning?30:60);
     return ()=>clearInterval(interval);
-  },[timer,moving,ready,finished,index]);
+  },[timer,moving,ready,finished,index,turning]);
   const headers=token&&!((assetUrl??coverUrl)?.startsWith('file:'))?{Authorization:'Bearer '+token,'X-Travel360-Native':'1'}:undefined;
 
   return <Modal visible animationType="fade" onRequestClose={close} statusBarTranslucent={false}><View style={styles.shell}>
-    <View style={styles.toolbar}><Key label="Sluiten" value="×" onPress={close}/><View accessibilityRole="progressbar" accessibilityLabel="Verhaalvoortgang" style={styles.progress}><View style={[styles.fill,{width:Math.min(100,(index+1)/slides.length*100)+'%'}]}/></View>
+    <View style={styles.toolbar}><Key label="Sluiten" value="×" onPress={close}/><View accessibilityRole="progressbar" accessibilityLabel="Verhaalvoortgang" style={styles.progress}><View style={[styles.fill,{width:`${Math.min(100,(index+1)/slides.length*100)}%`}]}/></View>
       <Key label="Hoofdstukken" value="☷" onPress={()=>{setChapters(!chapters);setMenu(false);}}/><Key label="Timer" value="◷" onPress={()=>{setMenu(!menu);setChapters(false);}}/></View>
     {menu&&<View style={styles.options}><Option label={'Automatisch afspelen: '+(settings.autoplay?'aan':'uit')} onPress={()=>change({...settings,autoplay:!settings.autoplay})}/>
       <View style={styles.toolbar}><Key label="Kortere fotoduur" value="−" onPress={()=>change({...settings,photoSeconds:Math.max(2,settings.photoSeconds-1)})}/><Text style={styles.text}>{settings.photoSeconds} seconden</Text><Key label="Langere fotoduur" value="+" onPress={()=>change({...settings,photoSeconds:Math.min(60,settings.photoSeconds+1)})}/></View>
+      <Text style={styles.text}>Draaisnelheid 360°-foto’s</Text>
+      <View style={styles.toolbar}>
+        <Key label="Langzamer draaien" value="−" disabled={slower===undefined} onPress={()=>change({...settings,rotationDegreesPerSecond:slower})}/>
+        <Text style={styles.secondary}>{speed?`${speed}°/s · ${Math.round(360/speed)} s per ronde`:'Handmatig'}</Text>
+        <Key label="Sneller draaien" value="+" disabled={faster===undefined} onPress={()=>change({...settings,rotationDegreesPerSecond:faster})}/>
+      </View>
       <View style={styles.toolbar}>{(['slow','normal','fast','manual'] as const).map(mode=><Option selected={mode===settings.reading} key={mode} label={{slow:'Langzaam',normal:'Normaal',fast:'Snel',manual:'Handmatig'}[mode]} onPress={()=>change({...settings,reading:mode})}/>)}</View>
     </View>}
     {chapters&&<View style={styles.options}>{slides.flatMap((item,i)=>item.kind==='cover'?[<Option key={item.tripId+item.id} label={item.title+' · '+item.subtitle} onPress={()=>go(i)}/>]:[])}</View>}
@@ -111,7 +126,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
           {slide.kind==='route'&&<RouteMap routes={slide.routes} mapStyle={mapStyle} fraction={reduce||!settings.autoplay?1:fraction}/>}
           {slide.kind==='asset'&&assetUrl&&<>{slide.asset.type==='photo'?<Image accessibilityLabel={slide.asset.caption||slide.title} source={{uri:assetUrl,headers}} resizeMode="contain" style={styles.image} onLoad={()=>setReady(true)} onError={()=>setError(true)}/>:
             <Media mediaUrl={assetUrl} mediaType={slide.asset.type} sessionToken={headers?token:undefined} style={styles.image}
-              playing={!!video&&moving&&settings.autoplay} phase={reduce?0:fraction} onTravelMediaReady={()=>setReady(true)} onTravelMediaError={()=>setError(true)}
+              playing={!!video&&moving&&settings.autoplay} phase={turning?rotation.current:0} onTravelMediaReady={()=>setReady(true)} onTravelMediaError={()=>setError(true)}
               onTravelMediaEnded={()=>settings.autoplay?go(index+1,true):progress(slide,true)}
               onTravelMediaTouchStart={()=>setInteracting(true)} onTravelMediaTouchEnd={()=>setInteracting(false)}/>}
             {!!slide.asset.caption&&<Text style={styles.caption}>{slide.asset.caption}</Text>}</>}
@@ -126,8 +141,8 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
     </View>}
   </View></Modal>;
 }
-function Key({label,value,onPress}:{label:string;value:string;onPress:()=>void}){
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.key}><Text style={styles.keyText}>{value}</Text></Pressable>;
+function Key({label,value,onPress,disabled=false}:{label:string;value:string;onPress:()=>void;disabled?:boolean}){
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={styles.key}><Text style={[styles.keyText,disabled&&{opacity:.35}]}>{value}</Text></Pressable>;
 }
 function Option({label,onPress,selected}:{label:string;onPress:()=>void;selected?:boolean}){
   return <Pressable accessibilityRole="button" accessibilityState={{selected:!!selected}} style={[styles.option,selected&&styles.selected]} onPress={onPress}><Text style={styles.secondary}>{label}</Text></Pressable>;
@@ -143,7 +158,7 @@ const styles=StyleSheet.create({
   option:{alignSelf:'flex-start',paddingHorizontal:7,paddingVertical:7,borderRadius:6},
   selected:{backgroundColor:'#506b5b'},
   viewer:{overflow:'hidden',borderRadius:14,flex:1,alignItems:'center',justifyContent:'center',marginVertical:8,backgroundColor:'#22342b'},
-  cover:{...StyleSheet.absoluteFillObject,width:'100%',height:'100%',opacity:.50},
+  cover:{...StyleSheet.absoluteFill,width:'100%',height:'100%',opacity:.50},
   image:{width:'100%',height:'94%'},
   coverTitle:{fontSize:45,fontWeight:'700',letterSpacing:-2,lineHeight:52,color:'#fff',textAlign:'center',paddingHorizontal:12},
   title:{fontSize:28,fontWeight:'700',color:'#fff',marginBottom:11,textAlign:'center'},

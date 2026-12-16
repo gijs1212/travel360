@@ -4,8 +4,7 @@ import {available,isolatedDevelopment} from '../backend/appwrite.ts';
 if(!available||!isolatedDevelopment)throw new Error('Gebruik de lokale Appwrite-configuratie in work/appwrite-dev/travel360.env.');
 
 const webEnv={...process.env};
-delete webEnv.APPWRITE_API_KEY;
-delete webEnv.APPWRITE_SETUP_KEY;
+for(const name of ['APPWRITE_API_KEY','APPWRITE_SETUP_KEY','APPWRITE_ADMIN_KEY','APPWRITE_NOTIFICATION_KEY','RESEND_API_KEY','FIREBASE_SERVICE_ACCOUNT_FILE'])delete webEnv[name];
 const processes=[
   spawn(process.execPath,['--watch','--experimental-strip-types','backend/server.ts'],{stdio:'inherit'}),
   spawn(process.execPath,['node_modules/vite/bin/vite.js','--config','apps/web/vite.config.ts','--host','localhost','--strictPort'],{stdio:'inherit',env:webEnv}),
@@ -14,7 +13,7 @@ let stopping=false;
 let worker:ReturnType<typeof spawn>|undefined;
 let retry:ReturnType<typeof setTimeout>|undefined;
 function startWorker(){
-  worker=spawn(process.execPath,['--experimental-strip-types','backend/worker.ts'],{stdio:'inherit'});
+  worker=spawn(process.execPath,['--experimental-strip-types','backend/worker.ts'],{stdio:'inherit',env:{...webEnv,APPWRITE_API_KEY:process.env.APPWRITE_API_KEY}});
   const restart=()=>{
     if(stopping||retry)return;
     console.error('De lokale mediaworker wordt opnieuw gestart.');

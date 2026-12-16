@@ -58,7 +58,13 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
     @ReactMethod fun apiBase(promise: Promise) = promise.resolve(BuildConfig.TRAVEL_API)
     @ReactMethod fun uuid(promise: Promise) = promise.resolve(UUID.randomUUID().toString())
     @ReactMethod fun session(promise: Promise) = execute(promise) { vault.read() }
-    @ReactMethod fun storeSession(token: String?, promise: Promise) = execute(promise) { vault.write(token); null }
+    @ReactMethod fun storeSession(token: String?, promise: Promise) = execute(promise) {
+        if (token == null) DayMessaging.clear(context)
+        vault.write(token)
+        null
+    }
+    @ReactMethod fun dayPush(uid: String, enabled: Boolean, refresh: Boolean, promise: Promise) =
+        execute(promise) { DayMessaging.configure(context, uid, enabled, refresh) }
     @ReactMethod fun localTrips(promise: Promise) = execute(promise) { library.list() }
     @ReactMethod fun deleteLocal(key: String, promise: Promise) = execute(promise) { library.delete(key); null }
 
@@ -111,9 +117,29 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         val token = vault.read() ?: throw IllegalStateException("Log eerst in.")
         val endpoint = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/trips/$trip/uploads/$id")
         val buffer = ByteArray(5 * 1024 * 1024)
+        val status = endpoint.openConnection() as HttpURLConnection
+        val offset = try {
+            status.instanceFollowRedirects = false
+            status.connectTimeout = 15000
+            status.readTimeout = 15000
+            status.setRequestProperty("Authorization", "Bearer $token")
+            status.setRequestProperty("X-Travel360-Native", "1")
+            when (status.responseCode) {
+                200 -> status.inputStream.bufferedReader().use { org.json.JSONObject(it.readText()).getLong("received") }
+                404 -> 0L
+                else -> throw IllegalStateException("De uploadstatus kon niet worden opgehaald.")
+            }
+        } finally { status.disconnect() }
+        require(offset in 0..total && (offset == total || offset % buffer.size == 0L)) { "De opgeslagen upload is ongeldig." }
         val stream = context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Mediabestand onleesbaar.")
         stream.use { input ->
-            var start = 0L
+            var skipped = 0L
+            while (skipped < offset) {
+                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), offset - skipped).toInt())
+                require(count > 0) { "Het mediabestand is gewijzigd." }
+                skipped += count
+            }
+            var start = offset
             while (start < total) {
                 val chunkSize = minOf(buffer.size.toLong(), total - start).toInt()
                 var buffered = 0

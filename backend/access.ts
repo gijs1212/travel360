@@ -4,7 +4,7 @@ import {HttpError,keyFor,listAll,need,row} from './appwrite.ts';
 export type Account={id:string;name:string;email:string;verified:boolean;admin:boolean};
 export type Relationship='follow'|'block';
 export type Rendition={name:string;bandwidth:number;playlist:string;segments:string[]};
-export type Upload={tripId:string;mediaId:string;owner:string;mime:string;total:number;received:number;state:'receiving'|'queued'|'processing'|'ready'|'failed';originalId:string;variantId?:string;variantMime?:string;sourceSha?:string;variantSha?:string;variantBytes?:number;updatedAt:string;detected360?:boolean;renditions?:Rendition[]};
+export type Upload={tripId:string;mediaId:string;owner:string;mime:string;total:number;received:number;state:'receiving'|'queued'|'processing'|'ready'|'failed';originalId:string;variantId?:string;variantMime?:string;sourceSha?:string;variantSha?:string;variantBytes?:number;updatedAt:string;detected360?:boolean;durationSeconds?:number;renditions?:Rendition[]};
 export type Profile={uid:string;name:string;bio?:string;language?:'nl'|'en';visibility?:'private'|'friends'|'public';showStats?:boolean;avatarId?:string};
 
 export async function link(a:string,b:string,type:Relationship){
@@ -34,12 +34,12 @@ export async function readable(id:string,uid?:string){
 export async function decorate(trip:Trip):Promise<Trip>{
   const uploads=await listAll<Upload>('uploads',{scope:trip.id});
   const variants=new Map(uploads.map(item=>[item.value.mediaId,item.value]));
-  return {...trip,days:trip.days.map(day=>({...day,activities:day.activities.map(activity=>({...activity,media:activity.media.flatMap(asset=>{
+  return {...trip,days:trip.days.map(day=>({...day,activities:day.activities.map(activity=>({...activity,media:activity.media.map(asset=>{
     const upload=variants.get(asset.id);
-    if(!upload)return [{...asset,status:'failed' as const}];
-    return [{...asset,status:upload.state==='ready'?'ready' as const:upload.state==='failed'?'failed' as const:'processing' as const,
-      mime:(upload.variantMime??asset.mime) as typeof asset.mime,
-      type:upload.detected360&&asset.type==='photo'?'photo360' as const:upload.detected360&&asset.type==='video'?'video360' as const:asset.type}];
+    if(!upload)return {...asset,status:'failed' as const};
+    return {...asset,status:upload.state==='ready'?'ready' as const:upload.state==='failed'?'failed' as const:'processing' as const,
+      mime:(upload.variantMime??asset.mime) as typeof asset.mime,durationSeconds:upload.durationSeconds,
+      type:upload.detected360&&asset.type==='photo'?'photo360' as const:upload.detected360&&asset.type==='video'?'video360' as const:asset.type};
   })}))}))};
 }
 

@@ -1,18 +1,22 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
+import {isIP} from 'node:net';
 import {randomBytes} from 'node:crypto';
 import {Readable} from 'node:stream';
 import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {configure} from '@zip.js/zip.js';
 import {z} from 'zod';
-import {canManage,companionEdits,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
+import {canManage,companionEdits,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
 import {gpsSettings,isGPSRoute,privateLeg} from '../packages/gps.ts';
 import {progressKey,type Progress} from '../packages/story.ts';
-import {playbackSettings} from '../packages/preferences.ts';
+import {notificationSettings,playbackSettings} from '../packages/preferences.ts';
+import {drainDayNotifications,noticeSettings,notify,updatePushDevice,type Notice} from './day-notifications.ts';
 import {atomic,available,call,create,HttpError,isolatedDevelopment,keyFor,list,listAll,need,put,remove,row,update} from './appwrite.ts';
 import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile,type Relationship,type Upload} from './access.ts';
 import {bytes,originalBucket,playbackBucket,receive,serve} from './media.ts';
-import {pruneExports,streamExport} from './exports.ts';
+import {exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
+import {adminAudit,adminUploads,adminUsers,changeUserStatus,retryUpload} from './admin.ts';
+import {exportMovie} from './movie.ts';
 import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,privacyRequest,purgeAccount,relations,saveProfile} from './profiles.ts';
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
@@ -50,7 +54,10 @@ function setCookie(res:ServerResponse,value:string){
 const localRequests=new Map<string,{count:number;until:number}>();
 function rate(req:IncomingMessage){
   const now=Date.now();
-  const address=req.socket.remoteAddress??'none';
+  const peer=req.socket.remoteAddress??'none';
+  const forwarded=req.headers['x-travel360-client-ip'];
+  const localProxy=process.env.TRAVEL360_TRUST_LOCAL_PROXY==='1'&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(peer);
+  const address=localProxy&&typeof forwarded==='string'&&isIP(forwarded)?forwarded:peer;
   const recent=localRequests.get(address);
   if(recent&&recent.until>now){recent.count++;need(recent.count<=360,429,'Te veel verzoeken. Probeer het over een minuut.');}
   else{
@@ -64,18 +71,10 @@ function browserWrite(req:IncomingMessage,session?:string){
   else if(session&&req.headers[mobileHeader]!=='1')throw new HttpError(403,'Deze aanvraag mist de webherkomst.');
   if(req.headers['sec-fetch-site']==='cross-site')throw new HttpError(403,'Deze herkomst is niet toegestaan.');
 }
-type Comment={id:string;authorId:string;author:string;body:string;parentId?:string;createdAt:string};
-type Report={type?:'export'|'delete';uid?:string;message?:string;reason?:string;commentId?:string;createdAt?:string;resolution?:string;resolvedAt?:string;resolvedBy?:string};
+type Comment={id:string;authorId:string;author:string;body:string;parentId?:string;target?:string;createdAt:string;editedAt?:string};
+type Report={type?:'export'|'delete';uid?:string;profileId?:string;message?:string;reason?:string;commentId?:string;createdAt?:string;resolution?:string;resolvedAt?:string;resolvedBy?:string};
 type Invitation={tripId:string;by:string;expires:string;acceptedBy?:string;targetUid?:string};
-type Event={tripId:string;dayId:string;slideId:string;revision:number;complete:boolean};
-type Notice={kind:'day'|'reply'|'joined'|'follow';tripId?:string;sender:string;time:string};
-async function notify(uid:string,dedupe:string,notice:Omit<Notice,'time'>){
-  if(uid===notice.sender)return;
-  await create<Notice>('notifications',keyFor(uid,dedupe),{...notice,time:new Date().toISOString()},
-    {scope:notice.tripId??notice.sender,actor:uid,state:'new'}).catch(error=>{
-    if(!(error instanceof HttpError)||error.status!==409)throw error;
-  });
-}
+type Event={tripId:string;dayId:string;slideId:string;revision:number;complete:boolean;slides?:string[]};
 configureAccountCleanup(async(before,next)=>{
   const current=await row<Trip>('trips',before.id);
   return mutate(before,tripSchema.parse(next),undefined,'deleted-user',current?.state==='deleted'?'deleted':undefined);
@@ -92,6 +91,12 @@ async function progress(uid:string,trips:Trip[]){
       const key=progressKey(tripId,dayId);
       const item=values[key]??{revision,completed:[]};
       item.revision=Math.max(item.revision,revision);
+      if(entry.state==='seen'){
+        item.seenRevision=Math.max(item.seenRevision??0,revision);
+        item.completed=[...new Set([...item.completed,...(entry.value.slides??[])])];
+        values[key]=item;
+        continue;
+      }
       if(complete&&!item.completed.includes(slideId))item.completed.push(slideId);
       if(!complete&&!item.last)item.last=slideId;
       values[key]=item;
@@ -101,7 +106,8 @@ async function progress(uid:string,trips:Trip[]){
   }
   return values;
 }
-async function discover(account?:Account,search?:string){
+type Search={term:string;on?:string;tag?:string};
+async function discover(account?:Account,search?:Search){
   if(!account&&!search)return [];
   const found:Trip[]=[];
   let cursor:string|undefined;
@@ -110,9 +116,16 @@ async function discover(account?:Account,search?:string){
     for(const record of records){
       const trip=record.value;
       if(record.state==='deleted')continue;
-      if(search&&!([trip.title,trip.location,trip.description,trip.days.map(day=>day.date).join(' ')].join(' ').toLowerCase().includes(search)))continue;
       if(!search&&account&&!tripRole(trip,account.id)&&(!await link(account.id,trip.ownerId,'follow')||await blocked(account.id,trip.ownerId)))continue;
-      if(await canSee(trip,account?.id))found.push(await readable(trip.id,account?.id));
+      if(!await canSee(trip,account?.id))continue;
+      const visible=forViewer(trip,account?.id);
+      if(search){
+        const words=[visible.title,visible.location,visible.description,...(visible.tags??[]),...visible.days.map(day=>day.date)];
+        if(search.term&&!words.join(' ').toLowerCase().includes(search.term))continue;
+        if(search.tag&&!visible.tags?.some(tag=>tag.toLowerCase()===search.tag))continue;
+        if(search.on&&!visible.days.some(day=>day.date===search.on))continue;
+      }
+      found.push(await readable(trip.id,account?.id));
       if(found.length>=100)break;
     }
     if(records.length<50)break;
@@ -120,13 +133,20 @@ async function discover(account?:Account,search?:string){
   }
   return found;
 }
-async function commentList(tripId:string,uid?:string){
-  const rows=await list<Comment>('comments',{scope:tripId},100,undefined,'oldest');
-  return Promise.all(rows.map(async ({value:comment})=>{
-    if(uid&&await blocked(uid,comment.authorId))return {...comment,author:'Verborgen',body:'Reactie verborgen',likes:0,liked:false};
-    const likes=await list('likes',{scope:comment.id},100);
+function commentTarget(trip:Trip,target?:string){
+  return !target||trip.days.some(day=>day.id===target||day.activities.some(activity=>activity.id===target||activity.media.some(asset=>asset.id===target)));
+}
+async function commentList(trip:Trip,uid?:string,target?:string,cursor?:string,paged=false){
+  const limit=paged?24:100;
+  const rows=await list<Comment>('comments',{scope:trip.id},limit,cursor,'oldest');
+  const filtered=rows.filter(({value})=>value.target===target&&commentTarget(trip,value.target));
+  const comments=await Promise.all(filtered.map(async ({state,value:comment})=>{
+    if(uid&&await blocked(uid,comment.authorId))return {...comment,authorId:'',author:'Verborgen',body:'Reactie verborgen',removed:true,likes:0,liked:false};
+    if(state==='removed')return {...comment,removed:true,likes:0,liked:false};
+    const likes=await listAll('likes',{scope:comment.id});
     return {...comment,likes:likes.length,liked:!!uid&&likes.some(like=>like.actor===uid)};
   }));
+  return paged?{comments,next:rows.length===limit?rows.at(-1)?.$id:undefined}:comments;
 }
 async function handle(req:IncomingMessage,res:ServerResponse){
   const url=new URL(req.url??'/','http://localhost');
@@ -146,6 +166,20 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   if(group==='admin'){
     const admin=actor(account);
     need(admin.admin,403,'Alleen een beheerder kan dit onderdeel openen.');
+    const cursor=url.searchParams.get('cursor')||undefined;
+    if(cursor)safeId(cursor);
+    if(second==='users'&&!action&&method==='GET')return json(res,await adminUsers((url.searchParams.get('q')??'').trim().slice(0,128),cursor));
+    if(second==='users'&&action&&!resource&&method==='PATCH'){
+      const input=await body(req,z.object({enabled:z.boolean(),reason:z.string().trim().min(1).max(600)}));
+      return json(res,await changeUserStatus(safeId(action),input.enabled,admin.id,input.reason));
+    }
+    if(second==='uploads'&&!action&&method==='GET')return json(res,await adminUploads());
+    if(second==='uploads'&&action&&resource==='retry'&&method==='POST'){
+      await retryUpload(safeId(action),admin.id);
+      return json(res,{ok:true});
+    }
+    if(second==='audit'&&!action&&method==='GET')return json(res,await adminAudit(cursor));
+    if(second==='exports'&&!action&&method==='GET')return json(res,await exportOverview());
     if(second==='summary'&&method==='GET'){
       const reports=await listAll('reports',{});
       return json(res,{pendingReports:reports.filter(report=>report.state==='open').length,
@@ -154,8 +188,8 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     if(second==='reports'&&!action&&method==='GET'){
       const reports=await listAll<Report>('reports',{});
       return json(res,reports.filter(report=>['open','privacy','resolved'].includes(report.state)).map(report=>({
-        id:report.$id,kind:report.state==='privacy'||report.value.type?'privacy':'comment',status:report.state,
-        reporterId:report.actor,tripId:report.state==='privacy'||report.value.type?undefined:report.scope,
+        id:report.$id,kind:report.value.profileId?'profile':report.state==='privacy'||report.value.type?'privacy':'comment',status:report.state,
+        reporterId:report.actor,tripId:report.state==='privacy'||report.value.type||report.value.profileId?undefined:report.scope,
         ...report.value,
       })).sort((a,b)=>(b.createdAt??'').localeCompare(a.createdAt??'')));
     }
@@ -178,6 +212,15 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       });
       return json(res,{ok:true});
     }
+  }
+  if(group==='profiles'&&second&&action==='report'&&method==='POST'){
+    const signedIn=actor(account);
+    const profileId=safeId(second);
+    need(profileId!==signedIn.id,400,'Je kunt je eigen profiel niet melden.');
+    await getProfile(profileId,signedIn.id);
+    const {reason}=await body(req,z.object({reason:z.string().trim().min(1).max(600)}));
+    await put<Report>('reports',keyFor('profile',profileId,signedIn.id),{reason,profileId,createdAt:new Date().toISOString()},{scope:profileId,actor:signedIn.id,state:'open'});
+    return json(res,{ok:true});
   }
   if(group==='profiles'&&second&&method==='GET'){
     const uid=safeId(second);
@@ -214,9 +257,14 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       }finally{checking=false;}
     };
     const changed=(id:string)=>{if(id===tripId)void check();};
+    const commentsChanged=(id:string)=>{
+      if(id!==tripId||res.destroyed)return;
+      void readable(tripId,uid).then(()=>{if(!res.destroyed)res.write('event: comments\ndata: {}\n\n');}).catch(()=>void check());
+    };
     tripEvents.on('change',changed);
+    tripEvents.on('comments',commentsChanged);
     const interval=setInterval(()=>{res.write(': heartbeat\n\n');void check();},5000);
-    res.on('close',()=>{clearInterval(interval);tripEvents.off('change',changed);});
+    res.on('close',()=>{clearInterval(interval);tripEvents.off('change',changed);tripEvents.off('comments',commentsChanged);});
     void check();return;
   }
   if(group==='trash'){
@@ -235,7 +283,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       need(confirmation===entry.value.title,400,'Typ de reisnaam om definitief te verwijderen.');
       const {eraseMedia}=await import('./profiles.ts');
       for(const file of await listAll<Upload>('uploads',{scope:entry.$id})){await eraseMedia(file.value);await remove('uploads',file.$id);}
-      for(const table of ['audit','guards','comments','gps','progress','invitations','notifications','reports','exports'] as const)
+      for(const table of ['audit','guards','comments','gps','progress','invitations','notifications','reports','exports','favorites','settings'] as const)
         for(const row of await listAll(table,{scope:entry.$id}))await remove(table,row.$id);
       await remove('trips',entry.$id);return json(res,{ok:true});
     }
@@ -376,23 +424,107 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   }
   if(group==='search'&&method==='GET'){
     const query=(url.searchParams.get('q')??'').trim().toLowerCase().slice(0,160);
-    if(query.length<2)return json(res,{trips:[],people:[]});
-    const [trips,profiles]=await Promise.all([discover(account,query),list<Profile>('profiles',{state:'active'},100)]);
+    const tag=url.searchParams.get('tag')?.trim().toLowerCase().slice(0,30);
+    const on=url.searchParams.get('date')||undefined;
+    if(on)need(date.safeParse(on).success,400,'Kies een geldige reisdatum.');
+    if(query.length<2&&!tag&&!on)return json(res,{trips:[],people:[]});
+    const [trips,profiles]=await Promise.all([discover(account,{term:query.length>=2?query:'',tag,on}),query.length>=2&&!tag&&!on?list<Profile>('profiles',{state:'active'},100):[]]);
     const people=await Promise.all(profiles.map(item=>item.value).filter(person=>person.name.toLowerCase().includes(query)).map(async person=>{
       const visible=await getProfile(person.uid,account?.id).catch(()=>undefined);
       return visible?{uid:person.uid,name:person.name,avatarId:person.avatarId,following:account?await link(account.id,person.uid,'follow'):false,blocked:account?await link(account.id,person.uid,'block'):false}:undefined;
     }));
     return json(res,{trips,people:people.filter(Boolean)});
   }
-  if(group==='notifications'){
+  if(group==='saved'){
     const uid=actor(account).id;
     if(!second&&method==='GET'){
+      const [saved,watched,moments]=await Promise.all([list('favorites',{actor:uid,state:'trip'},100,undefined,'newest'),list('progress',{actor:uid},100,undefined,'updated'),list<{assetId:string}>('favorites',{actor:uid,state:'moment'},100,undefined,'oldest')]);
+      async function visible(items:{scope:string}[]){
+        const trips=await Promise.all([...new Set(items.map(item=>item.scope))].slice(0,18).map(tripId=>readable(tripId,uid).catch(error=>{
+          if(error instanceof HttpError&&[403,404].includes(error.status))return undefined;
+          throw error;
+        })));
+        return trips.filter(item=>item!==undefined);
+      }
+      const [favorites,recent,savedTrips]=await Promise.all([visible(saved),visible(watched),visible(moments)]);
+      const available=new Map(savedTrips.map(trip=>[trip.id,trip]));
+      return json(res,{favorites,recent,savedTrips,moments:moments.flatMap(item=>{
+        const trip=available.get(item.scope);
+        return trip&&getAsset(trip,item.value.assetId)?.status==='ready'?[{tripId:item.scope,assetId:item.value.assetId}]:[];
+      })});
+    }
+    if(second&&['PUT','DELETE'].includes(method??'')){
+      const tripId=safeId(second);
+      const assetId=action==='moment'?safeId(url.searchParams.get('asset')??undefined):undefined;
+      const key=assetId?keyFor('moment',uid,tripId,assetId):keyFor('favorite',uid,tripId);
+      if(method==='DELETE')await remove('favorites',key);
+      else{
+        const trip=await readable(tripId,uid);
+        if(assetId)need(getAsset(trip,assetId)?.status==='ready',404,'Dit moment is niet beschikbaar.');
+        await put('favorites',key,{tripId,assetId},{scope:tripId,actor:uid,state:assetId?'moment':'trip'});
+      }
+      return json(res,{ok:true});
+    }
+  }
+  if(group==='watch'){
+    const viewer=actor(account);
+    const {story,togetherTextBudget}=await import('../packages/story.ts');
+    const visibleStory=(trip:Trip)=>story(forViewer(trip),togetherTextBudget);
+    if(!second&&method==='POST'){
+      const {tripId}=await body(req,z.object({tripId:id}));
+      const trip=await readable(tripId,viewer.id);
+      need(canManage(trip,viewer.id)&&trip.published,403,'Een host kan voor een gepubliceerde reis een kijksessie starten.');
+      const slides=visibleStory(trip);
+      need(slides.some(slide=>slide.dayId),409,'Publiceer minstens één reisdag voordat je samen kijkt.');
+      const roomId='w'+randomBytes(18).toString('base64url');
+      const value={id:roomId,tripId,leader:viewer.id,slideId:slides[0].id,paused:true,seconds:0,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString()};
+      await create('settings',roomId,value,{scope:tripId,actor:viewer.id,state:'watch'});
+      return json(res,value,201);
+    }
+    if(second&&['GET','PATCH','DELETE'].includes(method??'')){
+      type Watch=import('../packages/story.ts').WatchState;
+      const entry=await row<Watch>('settings',safeId(second));
+      need(entry?.state==='watch'&&Date.parse(entry.value.expiresAt)>Date.now(),404,'Deze kijksessie is verlopen of gestopt.');
+      const trip=await readable(entry.value.tripId,viewer.id);
+      need(trip.published&&canManage(trip,entry.value.leader),404,'Deze kijksessie is gestopt.');
+      if(method==='GET')return json(res,entry.value);
+      need(entry.actor===viewer.id&&canManage(trip,viewer.id),403,'Alleen de host bedient deze kijksessie.');
+      if(method==='DELETE'){
+        await remove('settings',entry.$id);
+        return json(res,{ok:true});
+      }
+      const input=await body(req,z.object({slideId:z.string().max(100),paused:z.boolean(),seconds:z.number().min(0).max(10800)}));
+      need(visibleStory(trip).some(slide=>slide.id===input.slideId),404,'Deze dia is niet meer beschikbaar.');
+      const updated={...entry.value,...input,updatedAt:new Date().toISOString()};
+      await update('settings',entry.$id,updated,{scope:trip.id,actor:viewer.id,state:'watch'});
+      return json(res,updated);
+    }
+  }
+  if(group==='notifications'){
+    const uid=actor(account).id;
+    if(second==='device'&&!action&&method==='PUT'){
+      need(!req.headers.origin&&req.headers[mobileHeader]==='1'&&req.headers.authorization?.startsWith('Bearer ')&&session,403,'Meld je aan via de Android-app.');
+      const {token,enabled}=await body(req,z.object({token:z.string().regex(/^[A-Za-z0-9:_-]{16,512}$/u),enabled:z.boolean()}));
+      const current=await call<{$id:string;expire:string}>('/account/sessions/current','GET',undefined,{session});
+      return json(res,await updatePushDevice(uid,current,token,enabled));
+    }
+    if(second==='preferences'&&method==='GET')return json(res,await noticeSettings(uid));
+    if(second==='preferences'&&method==='PUT'){
+      const input=await body(req,notificationSettings.extend({dayEmail:z.boolean().optional()}));
+      const settings={...input,dayEmail:input.dayEmail??(await noticeSettings(uid)).dayEmail};
+      await put('settings',keyFor(uid,'notifications'),settings,{scope:uid,actor:uid,state:'notice-preferences'});
+      return json(res,settings);
+    }
+    if(!second&&method==='GET'){
       const entries=await list<Notice>('notifications',{actor:uid},50,undefined,'newest');
+      const settings=await noticeSettings(uid);
       const visible=await Promise.all(entries.map(async entry=>{
         const notice=entry.value;
+        if(!settings[notice.kind])return;
         if(await blocked(uid,notice.sender))return;
         const trip=notice.tripId?await readable(notice.tripId,uid).catch(()=>undefined):undefined;
         if(notice.tripId&&!trip)return;
+        if(notice.dayId&&!trip?.days.some(day=>day.id===notice.dayId&&day.published))return;
         const profile=(await row<Profile>('profiles',notice.sender))?.value;
         const name=profile?.name??'Een reiziger';
         const message={
@@ -400,6 +532,8 @@ async function handle(req:IncomingMessage,res:ServerResponse){
           reply:name+' heeft gereageerd op je bericht in '+(trip?.title??'een reis'),
           joined:name+' reist mee met '+(trip?.title??'je reis'),
           follow:name+' volgt je',
+          mention:name+' heeft je genoemd in '+(trip?.title??'een reis'),
+          like:name+' vindt je reactie leuk',
         }[notice.kind];
         return {id:entry.$id,message,tripId:notice.tripId,time:notice.time,unread:entry.state==='new'};
       }));
@@ -428,6 +562,17 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   }
   if(group==='progress'&&method==='POST'){
     const accountId=actor(account).id;
+    if(second==='seen'){
+      const {tripId,dayId}=await body(req,z.object({tripId:id,dayId:id}));
+      const trip=await readable(tripId,accountId);
+      const day=trip.days.find(item=>item.id===dayId);
+      need(day,404,'Deze dag is niet beschikbaar.');
+      const {story}=await import('../packages/story.ts');
+      const idSet=new Set([220,300,430].flatMap(budget=>story(trip,budget,new Set([dayId])).filter(slide=>slide.dayId===dayId).map(slide=>slide.id)));
+      const event:Event={tripId,dayId,slideId:dayId+':seen',revision:day.revision,complete:true,slides:[...idSet]};
+      await put('progress',keyFor(accountId,trip.id,day.id,'seen'),event,{scope:trip.id,actor:accountId,state:'seen'});
+      return json(res,{revision:day.revision,slides:event.slides});
+    }
     const input=await body(req,z.object({tripId:id,dayId:id,slideId:z.string().max(100).regex(/^[\w:-]+$/u),complete:z.boolean()}));
     const trip=await readable(input.tripId,accountId);
     const day=trip.days.find(day=>day.id===input.dayId);
@@ -553,36 +698,63 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       return;
     }
     if(action==='comments'){
-      await readable(tripId,account?.id);
-      if(!resource&&method==='GET')return json(res,await commentList(tripId,account?.id));
+      const visible=await readable(tripId,account?.id);
+      if(!resource&&method==='GET'){
+        const target=url.searchParams.get('target')||undefined;
+        const cursor=url.searchParams.get('cursor')||undefined;
+        if(cursor)safeId(cursor);
+        need(commentTarget(visible,target),404,'Dit onderdeel van de reis is niet beschikbaar.');
+        return json(res,await commentList(visible,account?.id,target,cursor,url.searchParams.get('paged')==='1'));
+      }
       const signedIn=actor(account);
       const before=await loadTrip(tripId);
       need(!await blocked(before.ownerId,signedIn.id),403,'Reageren op deze reis is niet beschikbaar.');
       if(!resource&&method==='POST'){
-        const input=await body(req,z.object({body:z.string().trim().min(1).max(2000),parentId:id.optional()}));
+        const {mentions,...input}=await body(req,z.object({body:z.string().trim().min(1).max(2000),parentId:id.optional(),target:id.optional(),mentions:z.array(id).max(3).default([])}));
+        need(commentTarget(visible,input.target),404,'Dit onderdeel van de reis is niet beschikbaar.');
         let recipient:string|undefined;
         if(input.parentId){
           const parent=await row<Comment>('comments',input.parentId);
-          need(parent?.scope===tripId&&!await blocked(parent.actor,signedIn.id),404,'Deze reactie is niet beschikbaar.');
+          need(parent?.scope===tripId&&parent.value.target===input.target&&parent.state!=='removed'&&!await blocked(parent.actor,signedIn.id),404,'Deze reactie is niet beschikbaar.');
           recipient=parent.actor;
         }
         const comment:Comment={...input,id:crypto.randomUUID(),authorId:signedIn.id,author:signedIn.name,createdAt:new Date().toISOString()};
         await create('comments',comment.id,comment,{scope:tripId,actor:signedIn.id,state:'visible'});
+        tripEvents.emit('comments',tripId);
         if(recipient)await notify(recipient,'reply-'+comment.id,{kind:'reply',tripId,sender:signedIn.id}).catch(()=>{});
+        for(const uid of new Set(mentions))if(uid!==recipient&&tripRole(before,uid)&&!await blocked(uid,signedIn.id)){
+          await notify(uid,'mention-'+comment.id,{kind:'mention',tripId,sender:signedIn.id}).catch(()=>{});
+        }
         return json(res,comment,201);
       }
       if(resource){
         const comment=await row<Comment>('comments',safeId(resource));
-        need(comment?.scope===tripId&&!await blocked(comment.actor,signedIn.id),404,'Deze reactie is niet beschikbaar.');
+        need(comment?.scope===tripId&&comment.state!=='removed'&&commentTarget(visible,comment.value.target)&&!await blocked(comment.actor,signedIn.id),404,'Deze reactie is niet beschikbaar.');
         if(tail==='like'&&['PUT','DELETE'].includes(method??'')){
           const key=keyFor(comment.$id,signedIn.id);
           if(method==='DELETE')await remove('likes',key);
-          else await put('likes',key,{tripId,commentId:comment.$id},{scope:comment.$id,actor:signedIn.id,state:'liked'});
+          else{
+            await put('likes',key,{tripId,commentId:comment.$id},{scope:comment.$id,actor:signedIn.id,state:'liked'});
+            await notify(comment.actor,'like-'+key,{kind:'like',tripId,sender:signedIn.id}).catch(()=>{});
+          }
+          tripEvents.emit('comments',tripId);
+          return json(res,{ok:true});
+        }
+        if(!tail&&method==='PATCH'){
+          need(comment.actor===signedIn.id,403,'Je kunt alleen je eigen reactie bewerken.');
+          const input=await body(req,z.object({body:z.string().trim().min(1).max(2000)}));
+          await atomic(async tx=>{
+            const current=await row<Comment>('comments',comment.$id,tx);
+            need(current?.state==='visible',409,'Deze reactie is intussen verwijderd.');
+            await update('comments',comment.$id,{...current.value,body:input.body,editedAt:new Date().toISOString()},{scope:tripId,actor:comment.actor,state:'visible'},tx);
+          });
+          tripEvents.emit('comments',tripId);
           return json(res,{ok:true});
         }
         if(!tail&&method==='DELETE'){
           need(comment.actor===signedIn.id||canManage(before,signedIn.id),403,'Je mag deze reactie niet verwijderen.');
           await update('comments',comment.$id,{...comment.value,body:'Reactie verwijderd.'},{scope:tripId,actor:comment.actor,state:'removed'});
+          tripEvents.emit('comments',tripId);
           return json(res,{ok:true});
         }
         if(tail==='report'&&method==='POST'){
@@ -689,17 +861,20 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const entry=await row<History>('audit',keyFor(tripId,'revision',resource));
       need(entry?.scope===tripId,404,'Deze versie bestaat niet.');
       let restored=withoutGPS(entry.value.trip);
+      const currentItems=new Set(before.days.flatMap(day=>[day.id,...day.routes.map(route=>route.id),...day.activities.flatMap(activity=>[activity.id,...activity.media.map(asset=>asset.id)])]));
+      const withoutMovedMedia=(activity:Trip['days'][number]['activities'][number])=>({...activity,media:activity.media.filter(asset=>!currentItems.has(asset.id))});
       if(input.target==='day'){
         const day=restored.days.find(day=>day.id===input.id);
         need(day&&!before.days.some(item=>item.id===day.id),409,'Deze dag bestaat al of ontbreekt in de versie.');
-        restored={...before,days:[...before.days,{...day,published:false,scheduledAt:undefined}]};
+        const draft={...day,published:false,scheduledAt:undefined,routes:day.routes.filter(route=>!currentItems.has(route.id)),activities:day.activities.filter(activity=>!currentItems.has(activity.id)).map(withoutMovedMedia)};
+        restored={...before,days:[...before.days,draft].sort((a,b)=>a.date.localeCompare(b.date))};
       }
       if(input.target==='activity'){
         const activity=restored.days.flatMap(day=>day.activities).find(activity=>activity.id===input.id);
         need(activity&&before.days.some(day=>day.id===input.dayId)&&!before.days.some(day=>day.activities.some(item=>item.id===activity.id)),409,'Kies een bestaande doeldag en een verwijderde activiteit.');
-        restored={...before,days:before.days.map(day=>day.id===input.dayId?{...day,activities:[...day.activities,activity]}:day)};
+        restored={...before,days:before.days.map(day=>day.id===input.dayId?{...day,revision:day.revision+1,activities:[...day.activities,{...withoutMovedMedia(activity),published:false}]}:day)};
       }
-      const next=tripSchema.parse({...restored,id:before.id,ownerId:before.ownerId,members:before.members,published:false,scheduledAt:undefined,
+      const next=tripSchema.parse({...restored,id:before.id,ownerId:before.ownerId,members:before.members,published:input.target==='trip'?false:before.published,scheduledAt:input.target==='trip'?undefined:before.scheduledAt,
         revision:before.revision+1,updatedAt:new Date().toISOString()});
       await mutate(before,next,undefined,signedIn.id);return json(res,await decorate(next));
     }
@@ -770,13 +945,6 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         for(const alias of awaitAlias)await create('uploads',alias.id,alias.value,{scope:tripId,actor:alias.value.owner,state:alias.value.state},tx);
         for(const dayId of autoGPS)await put('gps',gpsSettingsKey(tripId,dayId),defaultGPS,{scope:tripId,actor:before.ownerId,state:'settings'},tx);
       },signedIn.id);
-      if(next.published&&next.days.some(day=>day.published&&(!before.published||!previous.get(day.id)?.published))){
-        const followers=await list('relationships',{scope:next.ownerId,state:'follow'}).catch(()=>[]);
-        await Promise.allSettled(followers.map(async follower=>{
-          if(!await blocked(next.ownerId,follower.actor)&&await canSee(next,follower.actor))
-            await notify(follower.actor,'day-'+next.id+'-'+next.revision,{kind:'day',tripId:next.id,sender:signedIn.id});
-        }));
-      }
       return json(res,await decorate(next));
     }
     if(action==='uploads'&&resource&&method==='PUT')return json(res,await receive(req,tripId,safeId(resource),signedIn.id));
@@ -822,7 +990,14 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const next=tripSchema.parse({...before,ownerId,members,revision:before.revision+1,updatedAt:new Date().toISOString()});
       await mutate(before,next);return json(res,next);
     }
-    if(action==='export'&&(method==='GET'||method==='HEAD'))return streamExport(req,res,before,signedIn,url.searchParams.get('revision'));
+    if(action==='export'&&resource==='prepare'&&method&&['GET','POST','DELETE'].includes(method))return json(res,await exportPreparation(method,before,signedIn,url.searchParams.get('revision')));
+    if(action==='export'&&resource==='movie'&&method==='GET'){
+      const raw=url.searchParams.get('yaw');
+      const yaw=raw===null?undefined:Number(raw);
+      need(yaw===undefined||Number.isFinite(yaw)&&yaw>=-180&&yaw<=180,400,'Kies een kijkrichting tussen -180 en 180 graden.');
+      return exportMovie(res,before,signedIn,yaw);
+    }
+    if(action==='export'&&!resource&&(method==='GET'||method==='HEAD'))return streamExport(req,res,before,signedIn,url.searchParams.get('revision'));
   }
   throw new HttpError(404,'Deze functie is niet beschikbaar.');
 }
@@ -856,4 +1031,13 @@ const maintenance=setInterval(()=>void (async()=>{
   finally{maintenanceRunning=false;}
 })(),5000);
 maintenance.unref();
+let delivering=false;
+const dayDelivery=setInterval(()=>void (async()=>{
+  if(!available||delivering)return;
+  delivering=true;
+  try{await drainDayNotifications();}
+  catch{console.error('Reisdagmeldingen worden later opnieuw verwerkt.');}
+  finally{delivering=false;}
+})(),5000);
+dayDelivery.unref();
 

@@ -3,6 +3,7 @@ import {trip as schema,type Trip} from '../packages/domain.ts';
 import {isGPSRoute} from '../packages/gps.ts';
 import {tripLinkName} from '../packages/links.ts';
 import {atomic,create,HttpError,keyFor,listAll,row,update} from './appwrite.ts';
+import {queuePublishedDays} from './day-notifications.ts';
 export const tripEvents=new EventEmitter();
 tripEvents.setMaxListeners(0);
 export const asKeys=(trip:Trip)=>({scope:trip.id,actor:trip.ownerId,state:trip.published?trip.privacy:'draft'});
@@ -43,6 +44,7 @@ export async function mutate(previous:Trip,next:Trip,extra?:(transactionId:strin
       await create<History>('audit',keyFor(previous.id,'revision',String(previous.revision)),{trip:withoutGPS(previous),at:new Date().toISOString(),by},
         {scope:previous.id,actor:by,state:'history'},tx);
       await update('trips',previous.id,updated,{...asKeys(updated),...(state?{state}:{})},tx);
+      await queuePublishedDays(previous,updated,tx);
       await extra?.(tx);
       return updated;
     });

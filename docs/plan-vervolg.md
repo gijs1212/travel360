@@ -1,6 +1,6 @@
 # Vervolgplan Travel360
 
-Status: 15 december 2026. Werkmap: `E:\chatgpt\travel360`. Eerst de website afronden en accepteren; daarna pas native Android. De bestaande gelijknamige site en het beoogde productieproject blijven buiten de ontwikkel- en testwerkzaamheden.
+Stand op 15 december 2026 in `E:\chatgpt\travel360`. De webacceptatie bepaalt wanneer Travel360 naar Netlify kan. De Android-preview kan intussen lokaal worden getest.
 
 ## Volgorde en opleverpunten
 
@@ -18,23 +18,19 @@ De actuele resultaten staan in de [functiestatus](functiestatus.md). De resteren
 
 ## Nog bouwen voor de webkern
 
-- **Accounts en beheer.** Externe verificatie- en herstelmail, uitgebreider gebruikersbeheer, profielrapportages, moderatiebeleid, opslagstatistieken, inzicht in transcode- en exporttaken, foutdiagnostiek, auditweergave en beheer van bewaartermijnen.
-- **Samenwerken.** Complexer herstel van dagen en activiteiten, verdere conflictgevallen tussen meerdere reisgenoten en uitgebreidere live updates. Appwrite Realtime en push zijn nog open.
-- **Sociaal en zoeken.** Reacties op afzonderlijke dagen, activiteiten en media, inclusief een reactiepaneel in de speler. Eigen reacties wijzigen, grotere gesprekken pagineren, vermeldingen, meldingsvoorkeuren, stille uren en optionele likemeldingen. Favorieten, bookmarks, recent bekeken en zoeken op datum en tags.
-- **Media.** Mapimport, herkenning of omzetting van aanvullende formaten zoals HEIC en RAW, opsporen van duplicaten, voorstellen voor dag en activiteit op basis van opnametijd en GPS, eigen alt-tekst, tags, coveruitsnede, videoposter, trimmen en roteren. Instelbare startkijkrichting voor 360°. 180°-media en gyroscoopbediening zijn optioneel.
-- **Speler en kijkvoortgang.** Springen naar een specifieke activiteit, een dag handmatig als gezien markeren, geschatte totale speelduur en verdere controle van hervatten tussen apparaten. Uitbreiding van het vooruitladen naar volgende reizen en kaarten, met instellingen voor cachegrootte en wissen.
-- **Kaarten.** Gelicentieerde productietegels en kaartstijl, dekkend weg- en spoornet voor andere regio’s, markers die naar een activiteit springen, KML-import, GPX-export, segmenten samenvoegen, stops en een hoogte-, afstands-, snelheids- en tijdsoverzicht. Satelliet- en terreinlagen waar de tegelprovider ze aanbiedt.
-- **Offline en exports.** Verdergaande synchronisatie op de achtergrond waar het platform dat ondersteunt, downloadbare kaartlagen met geschikte licentie en een scherm voor voortgang en annuleren van cloudexports. Optioneel een reactie- en likesnapshot, wachtwoordversleuteling en archiefupdates op verzoek.
+- **Accounts en beheer.** Configureer externe verificatie- en herstelmail en test accountblokkades met de afzonderlijke beheersleutel. Werk bewaartermijnen en moderatiebeleid uit.
+- **Samenwerken en meldingen.** Test meer herstel- en conflictgevallen tussen reisgenoten. Appwrite Realtime en push staan open.
+- **Media.** Test HEIC-import via de fotokiezer op een echte iPhone. RAW-conversie en ordeningsvoorstellen op basis van opnametijd en GPS staan open. Onderzoek 180° en gyroscoopbediening.
+- **Speler en kijkvoortgang.** Verifieer hervatten tussen apparaten. Breid het vooruitladen uit naar volgende reizen en kaarten, met instelbare cachegrenzen en wissen.
+- **Kaarten.** Configureer gelicentieerde productietegels, weg- en spoorgegevens voor meerdere regio’s, hoogte- en snelheidsoverzichten en optionele terreinlagen.
+- **Offline en exports.** Test achtergronduploads wanneer het tabblad gesloten is. Werk downloadbare kaartlagen, versleutelde archieven, updates en optionele reactiesnapshots uit.
 
 ## Nog bouwen na de webkern
 
-- **Reisplanning.** Kalender en kaart met bestemmingen, verblijf, vervoer en activiteiten. Taken, paklijsten, voorstellen, stemmen, gezamenlijke notities, afgeschermde boekingsdocumenten, gepland tegenover werkelijk en het omzetten van een geplande activiteit naar het dagboek. Optioneel weer via een gekozen bron.
-- **Budget.** Begroting en uitgaven, bonnen, meerdere valuta met bron en koersdatum, kostenaandelen per deelnemer en verrekening.
-- **Slim dagboek en optionele AI.** Spraaknotities en transcriptie, tekstverbetering, samenvattingen, tags, slimme zoekfunctie en vertaling op verzoek. De gebruiker beoordeelt voorstellen en kiest welke inhoud naar een provider gaat.
-- **Uitgebreide speler.** Hoogtepunten, trailers, eigen afspeellijsten, favoriete momenten, herinneringen en jaaroverzichten. TV-, cast- en presentatiemodus, muziek met gebruiksrechten, automatische verlaging van muziek tijdens video, ondertitels, audiobeschrijving en gesynchroniseerd samen kijken.
-- **Reisprofiel.** Wereldkaart met bezochte landen en steden, statistieken over reizen, dagen, afstand, vervoer en media. Reizen vergelijken en de zichtbaarheid van statistieken instellen.
-- **Andere exportformaten.** PDF-reisboek, gewone MP4 met gekozen kijkrichting voor 360° en een zelfstandige offline HTML-viewer.
-- **Android en iOS.** Na webacceptatie volgen de native Android-app, lokale bibliotheek en 360°-speler, GPS-foregroundservice, offline batchsync, toestemmings- en batterijgedrag, inzage en verwijderen van ruwe GPS-punten, toesteltests, debug-APK en getekende releasebundel. Daarna volgt iOS-voorbereiding.
+- **Uitgebreide speler.** Trailers, herinneringen, cast, muziek met gebruiksrechten en audiobeschrijving. Test de WebVTT-ondertitels op fysieke telefoons. De eerste versie van samen kijken laat gasten de dia’s van de host volgen.
+- **Reisprofiel.** Voeg bezochte landen en steden en vergelijkingen tussen reizen toe aan de wereldkaart en jaarstatistieken.
+- **Andere exportformaten.** Breid de MP4 met daghoofdstukken uit met teksten en routekaarten. Interactieve 360° in een onafhankelijk HTML-bestand blijft open.
+- **Android en iOS.** Test de Android-preview op een echt toestel, vooral GPS met scherm uit, offline herstel en toestemmingswijzigingen. Voeg beheer van ruwe GPS-punten en externe releasesigning toe. Voor iOS is de PWA beschikbaar en staat de native port open.
 
 ## Nog verifiëren en configureren
 

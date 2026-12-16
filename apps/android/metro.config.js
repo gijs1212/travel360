@@ -10,7 +10,13 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
 const config = {
   watchFolders: [root],
-  resolver: {nodeModulesPaths: [path.join(__dirname, 'node_modules'), path.join(root, 'node_modules')]},
+  resolver: {
+    nodeModulesPaths: [path.join(__dirname, 'node_modules'), path.join(root, 'node_modules')],
+    resolveRequest(context, moduleName, platform) {
+      const request = moduleName === 'zod' ? require.resolve('zod', {paths: [root]}) : moduleName;
+      return context.resolveRequest(context, request, platform);
+    },
+  },
 };
 
 module.exports = mergeConfig(getDefaultConfig(__dirname), config);

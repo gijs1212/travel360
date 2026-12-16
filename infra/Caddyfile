@@ -1,0 +1,14 @@
+{$TRAVEL360_SITE_ADDRESS} {
+	handle /api/v1/* {
+		reverse_proxy {$TRAVEL360_API_UPSTREAM:127.0.0.1:8787} {
+			header_up X-Travel360-Client-IP {remote_host}
+		}
+	}
+
+	handle {
+		reverse_proxy {$TRAVEL360_NETLIFY_UPSTREAM} {
+			header_up -Cookie
+			header_up -Authorization
+		}
+	}
+}

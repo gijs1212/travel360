@@ -3,7 +3,7 @@ import {connection,uploadAllowed,type UploadPolicy} from './network.ts';
 import {queued,removeJob,runJob,stagedFiles,storeJob,type UploadJob} from './outbox.ts';
 import {UploadControl,type UploadStatus} from './uploads.ts';
 
-export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:string;policy:UploadPolicy;completed:()=>void;visible:boolean;edit:(job:UploadJob,files:Map<string,File>)=>void;compare:(job:UploadJob,files:Map<string,File>)=>Promise<void>}){
+export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:string;policy:UploadPolicy;completed:(job:UploadJob)=>void;visible:boolean;edit:(job:UploadJob,files:Map<string,File>)=>void;compare:(job:UploadJob,files:Map<string,File>)=>Promise<void>}){
   const [jobs,setJobs]=useState<UploadJob[]>([]);
   const [active,setActive]=useState('');
   const [progress,setProgress]=useState<UploadStatus>();
@@ -38,7 +38,7 @@ export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:str
             await runJob(latest,task);
             completed=!(await queued(uid)).some(item=>item.id===job.id);
           });
-          if(alive&&completed)callback.current();
+          if(alive&&completed)callback.current(job);
         }finally{
           running=false;
           if(alive){
@@ -51,11 +51,13 @@ export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:str
     }
     wake.current=manual=>void check(manual);
     const refresh=()=>void check();
+    const foreground=()=>{if(!document.hidden)refresh();};
     const network=()=>{control.current?.cancel();void check();};
     void check();
     window.addEventListener('travel360-outbox',refresh);
     window.addEventListener('online',network);
     window.addEventListener('offline',network);
+    document.addEventListener('visibilitychange',foreground);
     const info=connection();
     info?.addEventListener('change',network);
     const interval=setInterval(refresh,20000);
@@ -64,6 +66,7 @@ export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:str
       window.removeEventListener('travel360-outbox',refresh);
       window.removeEventListener('online',network);
       window.removeEventListener('offline',network);
+      document.removeEventListener('visibilitychange',foreground);
       info?.removeEventListener('change',network);
       clearInterval(interval);
     };
@@ -75,12 +78,14 @@ export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:str
     await storeJob({...job,state:job.state==='paused'?'waiting':'paused',error:undefined});
   }
   return <section className="surface upload-queue"><h2>Klaargezette uploads</h2>
-    <p>Bestanden blijven op dit apparaat staan totdat de upload is afgerond. Houd Travel360 geopend om automatisch te uploaden.</p>
-    {policy==='wifi'&&!allowed&&<p>{navigator.onLine?'Wacht op wifi. Deze browser kan de verbinding mogelijk niet herkennen.':'Wacht op een internetverbinding en wifi.'}</p>}
+    <p>Bestanden blijven op dit apparaat staan totdat de upload is afgerond. Bij wifi-only moet Travel360 open zijn. Ondersteunde browsers kunnen met je toestemming ook op de achtergrond uploaden.</p>
+    {!navigator.onLine&&<p>{policy==='wifi'?'Wacht op een internetverbinding en wifi.':'De upload start zodra internet terug is en Travel360 open is.'}</p>}
+    {policy==='wifi'&&!allowed&&navigator.onLine&&<p>Wacht op wifi. Als deze browser wifi niet kan herkennen, kun je de upload zelf starten of wifi en mobiele data toestaan.</p>}
     {error&&<p className="error" role="alert">{error}</p>}
     {!jobs.length&&<p>Er staan geen uploads klaar.</p>}
     <ul>{jobs.map(job=><li key={job.id}><div>
       <strong>{job.trip.title}</strong><p>{job.trip.published?'Publiceren na upload':'Concept'} · {job.fileIDs.length} bestanden · {active===job.id?'Bezig met uploaden':job.state==='paused'?'Gepauzeerd':job.state==='conflict'?'Wijziging controleren':job.state==='error'?'Opnieuw proberen':'Klaargezet'}</p>
+      {job.dayIDs?.length?<p>{job.trip.days.filter(day=>job.dayIDs?.includes(day.id)).map(day=>day.title).join(' · ')}</p>:null}
       {job.error&&<p className="error">{job.error}</p>}
       {active===job.id&&progress&&<><span>{progress.name}</span><progress aria-label="Uploadvoortgang" value={progress.sent} max={progress.total}/></>}
     </div><div className="inline">

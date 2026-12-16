@@ -1,9 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
 
-export function Sphere({url,video,phase,element,interaction}:{url:string;video:boolean;phase:number;element?:HTMLVideoElement;interaction:(active:boolean)=>void}){
+export function Sphere({url,video,phase,element,interaction,onReady,yaw=0}:{url:string;video:boolean;phase:number;element?:HTMLVideoElement;interaction?:(active:boolean)=>void;onReady?:(ready:boolean)=>void;yaw?:number}){
   const host=useRef<HTMLDivElement>(null);
-  const target=useRef({yaw:0,pitch:0,fov:72,phase,drag:null as {x:number;y:number}|null});
+  const target=useRef({yaw:yaw*Math.PI/180,pitch:0,fov:72,phase,drag:null as {x:number;y:number}|null});
   const [failed,setFailed]=useState(false);
   target.current.phase=phase;
   useEffect(()=>{
@@ -14,7 +14,9 @@ export function Sphere({url,video,phase,element,interaction}:{url:string;video:b
     const scene=new THREE.Scene();
     const camera=new THREE.PerspectiveCamera(72,1,.1,110);
     const geometry=new THREE.SphereGeometry(50,56,30).scale(-1,1,1);
-    const texture=video&&element?new THREE.VideoTexture(element):new THREE.TextureLoader().load(url,undefined,undefined,()=>setFailed(true));
+    let loaded=false;
+    let announced=false;
+    const texture=video&&element?new THREE.VideoTexture(element):new THREE.TextureLoader().load(url,()=>{loaded=true;},undefined,()=>setFailed(true));
     texture.colorSpace=THREE.SRGBColorSpace;
     const material=new THREE.MeshBasicMaterial({map:texture});
     scene.add(new THREE.Mesh(geometry,material));
@@ -35,11 +37,15 @@ export function Sphere({url,video,phase,element,interaction}:{url:string;video:b
       camera.rotation.set(pitch,-angle,0);
       camera.updateProjectionMatrix();
       renderer.render(scene,camera);
+      if(loaded&&!announced&&container.clientWidth>0){
+        announced=true;
+        onReady?.(true);
+      }
     });
     return ()=>{observer.disconnect();renderer.setAnimationLoop(null);texture.dispose();geometry.dispose();material.dispose();renderer.dispose();renderer.domElement.remove();};
-  },[url,video,element]);
+  },[url,video,element,onReady]);
   return <div className="sphere" ref={host} tabIndex={0} role="group" aria-label="360 graden. Gebruik WASD om rond te kijken."
-    onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);target.current.drag={x:event.clientX,y:event.clientY};interaction(true);}}
+    onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);target.current.drag={x:event.clientX,y:event.clientY};interaction?.(true);}}
     onPointerMove={event=>{
       const state=target.current;
       if(!state.drag) return;
@@ -47,8 +53,8 @@ export function Sphere({url,video,phase,element,interaction}:{url:string;video:b
       state.pitch=Math.max(-1.48,Math.min(1.48,state.pitch+(event.clientY-state.drag.y)*.006));
       state.drag={x:event.clientX,y:event.clientY};
     }}
-    onLostPointerCapture={()=>{target.current.drag=null;interaction(false);}}
-    onPointerUp={()=>{target.current.drag=null;interaction(false);}}
+    onLostPointerCapture={()=>{target.current.drag=null;interaction?.(false);}}
+    onPointerUp={()=>{target.current.drag=null;interaction?.(false);}}
     onWheel={event=>{target.current.fov=Math.max(35,Math.min(100,target.current.fov+Math.sign(event.deltaY)*4));}}
     onKeyDown={event=>{
       const commands:Record<string,[number,number]>={a:[-.15,0],d:[.15,0],w:[0,.12],s:[0,-.12]};

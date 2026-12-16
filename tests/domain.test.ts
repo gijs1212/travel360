@@ -55,7 +55,10 @@ test('timer volgt fotoduur, paginering, taal en werkelijk video-einde',()=>{
   const video=story(journey()).find(slide=>slide.kind==='asset'&&slide.asset.type==='video360');
   ok(video);equal(duration(video,defaults),undefined);
   const sphere=story(journey()).find(slide=>slide.kind==='asset'&&slide.asset.type==='photo360');
-  ok(sphere);equal(duration(sphere,{...defaults,photoSeconds:11}),11000);
+  ok(sphere);equal(duration(sphere,{...defaults,photoSeconds:11}),30000);
+  equal(duration(sphere,{...defaults,photoSeconds:2,rotationDegreesPerSecond:72}),5000);
+  equal(duration(sphere,{...defaults,rotationDegreesPerSecond:0}),undefined);
+  equal(duration(sphere,{...defaults,photoSeconds:11},true),11000);
   equal(duration(sphere,{...defaults,autoplay:false}),undefined);
   deepEqual(paginate('De kust is mooi',8),['De kust','is mooi']);
 });

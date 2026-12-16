@@ -47,6 +47,53 @@ async function upload(trip:Trip,owner:StandIn,mime:string,path:string){
   return mediaId;
 }
 
+test('alleen volgers met reistoegang krijgen een melding bij directe en geplande publicatie', {skip:!allowed,timeout:65000},async()=>{
+  const ready=await result<{isolatedDevelopment:boolean}>('/health');
+  equal(ready.isolatedDevelopment,true);
+  const owner=await register('day-owner'),reader=await register('day-reader'),blocked=await register('day-blocked'),quiet=await register('day-quiet');
+  for(const viewer of [reader,blocked,quiet])await result('/relationships/'+owner.id+'/follow','PUT',undefined,viewer);
+  await result('/relationships/'+blocked.id+'/block','PUT',undefined,owner);
+  const preferences='/notifications/preferences';
+  equal((await result<{dayEmail:boolean}>(preferences,'GET',undefined,reader)).dayEmail,true);
+  equal((await result<{dayEmail:boolean}>(preferences,'PUT',{dayEmail:false},reader)).dayEmail,false);
+  equal((await result<{dayEmail:boolean}>(preferences,'PUT',{reply:false},reader)).dayEmail,false);
+  await result(preferences,'PUT',{day:false},quiet);
+  const newDay=(name:string)=>({id:crypto.randomUUID(),title:name,date:'2026-03-20',published:false,description:'Een testdag.',revision:1,routes:[],activities:[]});
+  const [privateDay,directDay,scheduledDay]=['Privé','Direct','Gepland'].map(newDay);
+  let trip=await result<Trip>('/trips','POST',tripSchema.parse({
+    id:crypto.randomUUID(),title:'Meldingen '+nameSuffix,ownerId:owner.id,description:'',location:'',timeZone:'Europe/Amsterdam',
+    status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),
+    members:[{uid:owner.id,name:'Dezelfde reiziger',role:'owner'}],days:[],
+  }),owner,201);
+  const path='/trips/'+trip.id;
+  const notices=async(viewer:StandIn)=>(await result<{tripId?:string}[]>('/notifications','GET',undefined,viewer)).filter(item=>item.tripId===trip.id);
+  const {keyFor,row}=await import('../backend/appwrite.ts');
+  async function waitForPublication(revision:number){
+    for(let i=0;i<36;i++){
+      if((await row('settings',keyFor('day-publication',trip.id,String(revision))))?.state==='day-done')return;
+      await idle(500);
+    }
+    throw new Error('Publicatiemelding is niet verwerkt.');
+  }
+  trip=await result<Trip>(path,'PUT',{...trip,published:true,days:[{...privateDay,published:true},directDay,scheduledDay]},owner);
+  await waitForPublication(trip.revision);
+  equal((await notices(reader)).length,0);
+  trip=await result<Trip>(path,'PUT',{...trip,privacy:'public',days:[trip.days[0],{...directDay,published:true},scheduledDay]},owner);
+  await waitForPublication(trip.revision);
+  equal((await notices(reader)).length,1);
+  equal((await notices(blocked)).length,0);
+  equal((await notices(quiet)).length,0);
+  trip=await result<Trip>(path,'PUT',{...trip,days:[...trip.days.slice(0,2),{...scheduledDay,scheduledAt:new Date(Date.now()+2200).toISOString()}]},owner);
+  await waitForPublication(trip.revision+1);
+  equal((await notices(reader)).length,2);
+  trip=await result<Trip>(path,'GET',undefined,owner);
+  trip=await result<Trip>(path,'PUT',{...trip,days:trip.days.map(day=>day.id===directDay.id?{...day,published:false}:day)},owner);
+  equal((await notices(reader)).length,1);
+  trip=await result<Trip>(path,'PUT',{...trip,days:trip.days.map(day=>day.id===directDay.id?{...day,published:true}:day)},owner);
+  await waitForPublication(trip.revision);
+  equal((await notices(reader)).length,2);
+});
+
 test('geïsoleerde Appwrite-website bewaakt rechten en levert media, stream en archief', {skip:!allowed,timeout:140000},async()=>{
   const ready=await result<{appwriteConfigured:boolean;isolatedDevelopment:boolean}>('/health');
   equal(ready.appwriteConfigured,true);
@@ -575,11 +622,17 @@ test('beheerder handelt privacyverzoeken en meldingen af', {skip:!allowed||!proc
     body:JSON.stringify({labels:['travel360admin']})});
   equal(labelled.status,200,'Adminlabel instellen in het geïsoleerde project.');
   equal((await result<{admin:boolean}>('/account','GET',undefined,admin)).admin,true);
+  equal((await send('/admin/users','GET',undefined,member)).status,403);
+  const users=await result<{manage:boolean;users:{id:string;enabled:boolean|null;email?:string}[]}>('/admin/users?q='+encodeURIComponent(member.id), 'GET',undefined,admin);
+  ok(users.users.some(user=>user.id===member.id&&user.enabled!==false&&user.email===undefined));
+  await result('/admin/users/'+admin.id,'PATCH',{enabled:false,reason:'Zelftest'},admin,403);
+  await result('/profiles/'+member.id+'/report','POST',{reason:'Proefmelding profiel'},admin);
   const request=await result<{id:string}>('/account/privacy-request','POST',{type:'export',message:'Graag hulp bij export.'},member,201);
   equal((await send('/admin/reports','GET',undefined,member)).status,403);
   equal((await send('/admin/reports/'+request.id+'/resolve','POST',{resolution:'Afgehandeld.'},member)).status,403);
   const reports=await result<{id:string;kind:string;status:string}[]>('/admin/reports','GET',undefined,admin);
   ok(reports.some(report=>report.id===request.id&&report.kind==='privacy'&&report.status==='privacy'));
+  ok(reports.some(report=>report.kind==='profile'));
   await result('/admin/reports/'+request.id+'/resolve','POST',{resolution:'Export uitgelegd.'},admin);
   equal((await send('/admin/reports/'+request.id+'/resolve','POST',{resolution:'Tweede keer.'},admin)).status,409);
   const requests=await result<{id:string;status:string;resolution:string}[]>('/account/privacy-requests','GET',undefined,member);
@@ -598,6 +651,29 @@ test('beheerder handelt privacyverzoeken en meldingen af', {skip:!allowed||!proc
   await result('/admin/reports/'+item.id+'/resolve','POST',{resolution:'Reactie verborgen.',hideComment:true},admin);
   const comments=await result<{body:string}[]>('/trips/'+created.id+'/comments','GET',undefined,member);
   equal(comments.find(item=>item.body==='Reactie verwijderd.')?.body,'Reactie verwijderd.');
+  const tripPath='/trips/'+created.id;
+  const current=await result<Trip>(tripPath,'GET',undefined,member);
+  const dayId=crypto.randomUUID();
+  await result(tripPath,'PUT',{...current,tags:['Texel'],days:[{id:dayId,title:'Verborgen datum',date:'2026-07-04',description:'',published:false,revision:1,routes:[],activities:[]}]},member);
+  equal((await send(tripPath+'/comments?paged=1&target='+dayId)).status,404);
+  const scoped=await result<{id:string}>(tripPath+'/comments','POST',{body:'Conceptreactie',target:dayId},member,201);
+  await result(tripPath+'/comments/'+scoped.id,'PATCH',{body:'Aangepaste conceptreactie'},member);
+  const byDay=await result<{comments:{body:string;editedAt:string}[]}>(tripPath+'/comments?paged=1&target='+dayId,'GET',undefined,member);
+  equal(byDay.comments[0].body,'Aangepaste conceptreactie');
+  ok(byDay.comments[0].editedAt);
+  const publicSearch=await result<{trips:Trip[]}>('/search?tag=Texel&date=2026-07-04');
+  ok(!publicSearch.trips.some(trip=>trip.id===created.id));
+  await result('/saved/'+created.id,'PUT',undefined,admin);
+  ok((await result<{favorites:Trip[]}>('/saved','GET',undefined,admin)).favorites.some(trip=>trip.id===created.id));
+  const latest=await result<Trip>(tripPath,'GET',undefined,member);
+  await result(tripPath,'PUT',{...latest,privacy:'private'},member);
+  equal((await result<{favorites:Trip[]}>('/saved','GET',undefined,admin)).favorites.some(trip=>trip.id===created.id),false);
+  if(users.manage){
+    const disabled=await result<{enabled:boolean}>('/admin/users/'+member.id,'PATCH',{enabled:false,reason:'Tijdelijk uitschakelen in de geïsoleerde proef.'},admin);
+    equal(disabled.enabled,false);
+    equal((await send('/account','GET',undefined,member)).status,401);
+    await result('/admin/users/'+member.id,'PATCH',{enabled:true,reason:'Proef afgerond.'},admin);
+  }else await result('/admin/users/'+member.id,'PATCH',{enabled:false,reason:'Tijdelijk uitschakelen in de geïsoleerde proef.'},admin,503);
 
   const retiring=await register('delete-check');
   equal((await send('/profiles/'+retiring.id)).status,200);

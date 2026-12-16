@@ -13,7 +13,11 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
-  if (request.mode === 'navigate') {
+  if (request.mode === 'navigate' || request.destination === 'document') {
+    if (/^\/bibliotheek(?:\/|$)/.test(url.pathname)) {
+      event.respondWith(caches.open(cacheName).then(cache => cache.match('/')).then(shell => shell || fetch(request)));
+      return;
+    }
     event.respondWith(fetch(request).catch(() => caches.match('/')));
     return;
   }
@@ -22,7 +26,8 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (!/^\/assets\/[\w.-]+$/.test(url.pathname)) return;
-  event.respondWith(caches.match(request).then(async hit => {
+  // Build assets have one response per hashed URL. Module requests can differ in their Origin header.
+  event.respondWith(caches.match(request, {ignoreVary:true}).then(async hit => {
     if (hit) return hit;
     const response = await fetch(request);
     if (response.ok) await (await caches.open(cacheName)).put(request, response.clone());
