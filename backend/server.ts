@@ -23,6 +23,7 @@ import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,typ
 import {tripSlug} from '../packages/links.ts';
 import {batchDates,batchInput,dayGPSSettings,dayTracks,gpsSettingsKey,planGPS,publishDelayedGPS,saveGPS,sharedDayRoutes,tripBatches,type Batch} from './gps.ts';
 import {getRoadNetwork} from './road-matching.ts';
+import {readiness} from './readiness.ts';
 
 configure({useWebWorkers:false});
 const origin=new URL(process.env.WEB_ORIGIN||'http://localhost:5173').origin;
@@ -153,7 +154,13 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   const [,api,version,group,second,action,resource,tail]=url.pathname.split('/');
   need(api==='api'&&version==='v1',404,'Deze pagina bestaat niet.');
   const method=req.method;
-  if(group==='health'&&method==='GET')return json(res,{ok:true,appwriteConfigured:available,isolatedDevelopment});
+  if(group==='health'&&method==='GET'){
+    if(second==='ready'){
+      const state=await readiness();
+      return json(res,{ok:state==='ready',state,isolatedDevelopment},state==='ready'?200:503);
+    }
+    if(!second)return json(res,{ok:true,appwriteConfigured:available,isolatedDevelopment});
+  }
   if(group==='feed'&&!available&&method==='GET')return json(res,{trips:[],progress:{},configured:false});
   need(available,503,'Er is nog geen geïsoleerd Appwrite-project aangesloten.');
   rate(req);
@@ -418,6 +425,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   }
 
   if(group==='feed'&&method==='GET'){
+    if(!account&&await readiness()!=='ready')throw new HttpError(503,'De Travel360-database is tijdelijk niet beschikbaar.');
     const trips=await discover(account);
     const mapStyle=process.env.MAP_STYLE_URL;
     return json(res,{trips,progress:account?await progress(account.id,trips):{},mapStyle:mapStyle?.startsWith('https://')?mapStyle:undefined,configured:true});

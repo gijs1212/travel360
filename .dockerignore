@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!backend/
+!backend/**
+!packages/
+!packages/**
+!data/
+!data/texel-roads.osm.json

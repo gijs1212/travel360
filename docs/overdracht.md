@@ -64,11 +64,21 @@ Open de webapp op de iPhone zodra de verbinding terug is. Met **Wifi en mobiele 
 
 ## Uitrol en herstel
 
+Maak op de API-host een `.env` op basis van `.env.example` met de servergeheimen en de exacte publieke `WEB_ORIGIN`. Gebruik eerst een geïsoleerd Appwrite-project met het ingerichte schema. Start de API en mediaworker vanaf de hoofdmap van het project.
+
+```sh
+docker compose -f infra/compose.yml build api
+docker compose -f infra/compose.yml up -d
+curl --fail http://127.0.0.1:8787/api/v1/health/ready
+```
+
+Zodra Netlify en de reverse proxy zijn gekoppeld, controleer je de publieke HTTPS-URL met `npm run check:deployment -- https://voorbeeld.nl`. De homepage, de directe link naar de bibliotheek en de API moeten alle drie slagen. De API-controle probeert maximaal één rij uit de Appwrite-reistabel te lezen en geeft `503` terug bij een ontbrekende configuratie of een storing. Bekijk bij een fout de servicestatus en logs met `docker compose -f infra/compose.yml ps` en `docker compose -f infra/compose.yml logs --tail 100 api worker`.
+
 Netlify bouwt de PWA met `npm run build` en publiceert `dist/web` via HTTPS. `netlify.toml` regelt directe links naar pagina’s, reizen, profielen en lokale bibliotheekitems, plus de cache voor de serviceworker en gehashte bestanden. De Node-API en FFmpeg-worker draaien als aparte processen. Stel `WEB_ORIGIN` in op de exacte publieke website-origin en gebruik aparte Appwrite-projecten, sleutels en Storage-buckets per omgeving.
 
 Routeer op het publieke domein `/api/v1/*` naar de Node-API en de webpaden naar Netlify. Geef cookies, `Origin`, `Range` en `If-Range` door en laat server-events doorstromen. Netlify-proxyrewrites hebben een timeout van 26 seconden. Gebruik voor ongewijzigde lange exports en server-events een reverse proxy op het publieke domein die die verzoeken rechtstreeks naar de Node-API routeert. Valideer vóór publicatie via het publieke domein de sessiecookie, HLS, een grote upload, een hervatte export en server-events. [Netlify rewrites en proxybeperkingen](https://docs.netlify.com/manage/routing/redirects/rewrites-proxies/#limitations)
 
-De [Caddy-configuratie](../infra/Caddyfile) serveert beide onderdelen onder één adres. Gebruik Caddy 2.11 of hoger. Zet `TRAVEL360_SITE_ADDRESS` op de publieke hostnaam en `TRAVEL360_NETLIFY_UPSTREAM` op het HTTPS-adres van de Netlify-site, bijvoorbeeld `https://voorbeeld.netlify.app`. Zet `TRAVEL360_API_UPSTREAM` op het interne adres van de Travel360 API of gebruik standaard `127.0.0.1:8787`. Zet `WEB_ORIGIN` op het bijbehorende publieke HTTPS-adres. Draait Caddy op dezelfde host en is de API alleen lokaal bereikbaar, zet dan `TRAVEL360_TRUST_LOCAL_PROXY=1` om verzoeklimieten per bezoeker toe te passen. Laat de publieke DNS naar Caddy wijzen na goedkeuring. Caddy geeft sessiecookies alleen door aan de API. [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+De [Caddy-configuratie](../infra/Caddyfile) serveert beide onderdelen onder één adres. Gebruik Caddy 2.11 of hoger. Zet `TRAVEL360_SITE_ADDRESS` op de publieke hostnaam en `TRAVEL360_NETLIFY_UPSTREAM` op het HTTPS-adres van de Netlify-site, bijvoorbeeld `https://voorbeeld.netlify.app`. Zet `TRAVEL360_API_UPSTREAM` op het interne adres van de Travel360 API of gebruik standaard `127.0.0.1:8787`. Zet `WEB_ORIGIN` op het bijbehorende publieke HTTPS-adres. Bij een Node-proces dat de reverse proxy rechtstreeks via loopback bereikt, ondersteunt `TRAVEL360_TRUST_LOCAL_PROXY=1` verzoeklimieten per bezoeker. Laat de publieke DNS naar Caddy wijzen na goedkeuring. Caddy geeft sessiecookies alleen door aan de API. [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
 
 Maak voor schema-aanpassingen een database- en bucketback-up volgens de Appwrite-procedure. Versleutel back-ups en bewaar sleutels apart. Test herstel op een afzonderlijk project met een private reis, een publieke reis, de bijbehorende media en een geëxporteerd reisbestand. Voor een applicatierollback behoud je de vorige webbuild en serverversie en zet je de proxy terug. Plan databaserollbacks afzonderlijk op basis van de gemaakte back-up en geïnspecteerde wijzigingen.
 

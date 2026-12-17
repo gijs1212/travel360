@@ -118,6 +118,18 @@ test('beheerder kan een verzoek in het beheerscherm afhandelen',async({page})=>{
   await expect(page.getByText('Geen verzoeken om te beoordelen.')).toBeVisible();
 });
 
+test('instellingen herstelt de cloudstatus nadat een tijdelijke API-fout verdwijnt',async({page})=>{
+  let available=false;
+  await page.route('**/api/v1/account',route=>route.fulfill({status:401,json:{message:'Log eerst in.'}}));
+  await page.route('**/api/v1/feed',route=>available
+    ?route.fulfill({json:{configured:true,trips:[],progress:{}}})
+    :route.fulfill({status:404,contentType:'text/html',body:'<h1>Page not found</h1>'}));
+  await page.goto('/instellingen');
+  await expect(page.getByText('Cloud niet bereikbaar',{exact:true})).toBeVisible();
+  available=true;
+  await expect(page.getByText('Verbonden',{exact:true})).toBeVisible();
+});
+
 test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief offline af',async({page,context})=>{
   await mockLocalAccount(page);
   await page.goto('/');
@@ -141,7 +153,16 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(page.getByText('3 punten · Handmatig')).toBeVisible();
   await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
   await page.getByLabel('Naam activiteit').fill('Wandelen');
-  await page.getByLabel('Media toevoegen').setInputFiles(resolve('apps/web/public/icon-192.png'));
+  const portrait=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=120;
+    canvas.height=600;
+    const drawing=canvas.getContext('2d')!;
+    drawing.fillStyle='#567c8d';
+    drawing.fillRect(0,0,120,600);
+    return canvas.toDataURL('image/png').split(',')[1]!;
+  });
+  await page.getByLabel('Media toevoegen').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:Buffer.from(portrait,'base64')});
   await page.getByLabel('Bijschrift').fill('De eerste halte');
   await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Reis langs de Wadden'})).toBeVisible();
@@ -185,7 +206,12 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
   await expect(page.getByText('Na de overtocht volgden we het pad achter de dijk.').last()).toBeVisible();
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
-  await expect(page.getByRole('dialog').getByRole('img',{name:'De eerste halte'})).toBeVisible();
+  await page.setViewportSize({width:390,height:667});
+  const photo=page.getByRole('dialog').getByRole('img',{name:'De eerste halte'});
+  await expect(photo).toBeVisible();
+  await expect(photo).toHaveCSS('border-bottom-left-radius','16px');
+  await expect(photo).toHaveCSS('border-bottom-right-radius','16px');
+  await expect.poll(()=>photo.evaluate(image=>image.getBoundingClientRect().bottom<=image.closest('.photo-zoom')!.getBoundingClientRect().bottom+1)).toBe(true);
   expect(requests).toEqual([]);
 });
 

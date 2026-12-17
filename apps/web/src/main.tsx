@@ -1,6 +1,6 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Archive,ArrowDownToLine,ArrowLeft,ArrowRight,Bell,BookOpen,Check,Compass,FolderOpen,House,MapPin,MoreHorizontal,Play,Plus,Search,Settings,Share2,UserRound,X} from 'lucide-react';
+import {Archive,ArrowDownToLine,ArrowLeft,ArrowRight,Bell,BookOpen,Check,Compass,FolderOpen,House,MapPin,Monitor,MoreHorizontal,Play,Plus,Search,Settings,Share2,Upload,UserRound,Wifi,WifiOff,X} from 'lucide-react';
 import {canManage,forViewer,permitted,type Asset,type Trip} from '../../../packages/domain.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
 import {conflictLabel,conflictValue} from './conflict-copy.ts';
@@ -132,6 +132,7 @@ function App(){
   const [connectionKind,setConnectionKind]=useState<ConnectionKind>();
   const [connectionError,setConnectionError]=useState('');
   const [online,setOnline]=useState(true);
+  const [cloudIssue,setCloudIssue]=useState<string>();
   const offlinePreparing=offline||!online;
   const queueUID=account?.id??(offlinePreparing?draftOwner??undefined:undefined);
   const [active,setActive]=useState<Item>();
@@ -180,18 +181,38 @@ function App(){
   const preferenceWrites=useRef(Promise.resolve());
   const currentUID=useRef(account?.id);
   currentUID.current=account?.id;
+  const sessionVersion=useRef(0);
+  const connecting=useRef<Promise<void>|undefined>(undefined);
+  const feedRequest=useRef(0);
   const refreshLocal=useCallback(async()=>setLibrary((await listLocal()).sort((a,b)=>b.savedAt.localeCompare(a.savedAt))),[]);
   const refreshCloud=useCallback(async()=>{
-    try{const response=await api<Feed>('/feed');setFeed(response);setOnline(response.configured!==false);}catch{setOnline(false);}
+    const request=++feedRequest.current;
+    try{
+      const response=await api<Feed>('/feed');
+      if(request!==feedRequest.current)return;
+      if(!Array.isArray(response?.trips)||!response.progress)throw new Error('De API gaf een onverwacht antwoord. Probeer de verbinding opnieuw.');
+      setFeed(response);setOnline(response.configured!==false);
+      setCloudIssue(response.configured===false?'De API heeft nog geen Appwrite-configuratie.':'');
+    }catch(error){
+      if(request!==feedRequest.current)return;
+      setOnline(false);
+      setCloudIssue(error instanceof Error?error.message:'');
+    }
   },[]);
+  const reconnect=useCallback(()=>{
+    if(!navigator.onLine)return Promise.resolve();
+    const version=sessionVersion.current;
+    return connecting.current??=Promise.allSettled([
+      refreshCloud(),api<AccountData>('/account').then(user=>{if(version===sessionVersion.current&&!currentUID.current)setAccount(user);}),
+    ]).then(()=>{}).finally(()=>{connecting.current=undefined;});
+  },[refreshCloud]);
   useEffect(()=>{
     void refreshLocal().catch(()=>setProblem('Lokale opslag is niet beschikbaar.'));
-    void refreshCloud();
-    void api<AccountData>('/account').then(setAccount).catch(()=>{});
+    void reconnect();
     const action=args.get('action'), userId=args.get('userId'), secret=args.get('secret');
     if(action&&userId&&secret)history.replaceState(history.state,'',location.pathname);
     if(action==='verify'&&userId&&secret) void api('/account/verify/confirm','POST',{userId,secret}).then(()=>{setNotice('E-mailadres bevestigd.');return api<AccountData>('/account');}).then(setAccount).catch(error=>setProblem(error.message));
-  },[refreshCloud,refreshLocal]);
+  },[reconnect,refreshLocal]);
   useEffect(()=>{
     if(!account)return;
     setDraftOwner(account.id);persist('draft-owner',account.id);
@@ -199,15 +220,27 @@ function App(){
   },[account?.id,account?.name]);
   useEffect(()=>{
     const disconnected=()=>setOffline(true);
-    const connected=()=>{
-      setOffline(false);
-      void api<AccountData>('/account').then(setAccount).catch(()=>{});
-      void refreshCloud();
-    };
+    const connected=()=>{setOffline(false);void reconnect();};
     window.addEventListener('offline',disconnected);
     window.addEventListener('online',connected);
     return ()=>{window.removeEventListener('offline',disconnected);window.removeEventListener('online',connected);};
-  },[refreshCloud]);
+  },[reconnect]);
+  useEffect(()=>{
+    if(offline||online)return;
+    let active=true;
+    let delay=2000;
+    let timer:number;
+    function schedule(){
+      timer=window.setTimeout(async()=>{
+        if(!document.hidden)await reconnect();
+        if(active){delay=Math.min(delay*2,30000);schedule();}
+      },delay);
+    }
+    const foreground=()=>{if(!document.hidden)void reconnect();};
+    document.addEventListener('visibilitychange',foreground);
+    schedule();
+    return ()=>{active=false;window.clearTimeout(timer);document.removeEventListener('visibilitychange',foreground);};
+  },[offline,online,reconnect]);
   useEffect(()=>{
     const worker=navigator.serviceWorker;
     if(!worker)return;
@@ -642,6 +675,7 @@ function App(){
     localClock>=noticeConfig.quietStart&&localClock<noticeConfig.quietEnd:localClock>=noticeConfig.quietStart||localClock<noticeConfig.quietEnd);
   const unread=inbox.filter(item=>item.unread).length;
   function signedOut(){
+    sessionVersion.current++;
     if(account)void setBackgroundUpload(account.id,false).catch(()=>{});
     closeStory();const current=readLocation();if(current.detail||current.profile)navigate(current.page,true);setActive(undefined);setEditing(undefined);setAccount(undefined);setConnectionKind(undefined);
     setFeed({trips:[],progress:{}});setThread(undefined);setInbox([]);setInboxOpen(false);
@@ -871,28 +905,40 @@ function App(){
             {(!!query.trim()||!!searchDate||!!searchTag)&&(searchResults.length?<div className="cards">{searchResults.map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div>:<Empty type="search"/>)}
             {!!people.length&&<div className="surface"><h2>Reizigers</h2>{people.map(person=><div className="person" key={person.uid}><UserRound size={19}/><button className="button flat" onClick={()=>openProfile(person.uid)}>{person.name}</button><small>{person.uid}</small>{account&&person.uid!==account.id&&<><button className="button outline small" onClick={()=>void api('/relationships/'+person.uid+'/follow',person.following?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,following:!item.following}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.following?'Ontvolgen':'Volgen'}</button><button className="button flat small" onClick={()=>void api('/relationships/'+person.uid+'/block',person.blocked?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,blocked:!item.blocked}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.blocked?'Deblokkeren':'Blokkeren'}</button></>}</div>)}</div>}
           </>}
-          {page==='settings'&&<><section className="welcome"><div><h1>Instellingen</h1><p>Beheer je account en voorkeuren op dit apparaat.</p></div></section>
-            <div className="surface preferences"><h2>Weergave</h2><label>Thema<select value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></select></label>
+          {page==='settings'&&<section className="settings-page" aria-labelledby="settings-heading">
+            <header className="welcome settings-heading"><div><h1 id="settings-heading">Instellingen</h1></div>
+              <span className="settings-connection" data-connected={online&&!offline&&cloudIssue===''} role="status">
+                {online&&!offline?<Wifi size={16} aria-hidden="true"/>:<WifiOff size={16} aria-hidden="true"/>}
+                {offline?'Offline':cloudIssue===undefined?'Verbinding controleren':online?'Verbonden':'Cloud niet bereikbaar'}
+              </span>
+            </header>
+            <div className="settings-grid">
+            <section className="surface preferences"><h2><Monitor aria-hidden="true"/> Weergave</h2><label>Thema<select value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></select></label>
               <label className="switch"><input type="checkbox" checked={prefs.prefetch} onChange={event=>setPrefs({...prefs,prefetch:event.target.checked})}/> Foto’s in het verhaal vooruit laden</label>
-            </div>
-            <section className="surface preferences"><h2>Uploaden</h2>
+            </section>
+            <section className="surface preferences"><h2><Upload aria-hidden="true"/> Uploaden</h2>
               <label>Toegestane verbinding<select value={prefs.uploadPolicy} onChange={event=>setPrefs({...prefs,uploadPolicy:event.target.value as UploadPolicy})}>
                 <option value="wifi">Alleen wifi</option><option value="all">Wifi en mobiele data</option>
               </select></label>
               <p>Bij alleen wifi worden ook vaste netwerkverbindingen gebruikt. Als je browser het verbindingstype niet herkent, kun je een klaargezette upload zelf starten.</p>
               {account&&'SyncManager' in window&&<label className="switch"><input type="checkbox" checked={prefs.backgroundUploads&&prefs.uploadPolicy==='all'} disabled={prefs.uploadPolicy!=='all'} onChange={event=>setPrefs({...prefs,backgroundUploads:event.target.checked})}/> Klaargezette uploads ook met gesloten website proberen</label>}
             </section>
-            <div className="surface preferences"><h2>Account</h2>
-              {!online&&<p>De cloudverbinding is niet beschikbaar. Je lokale bibliotheek werkt op dit apparaat.</p>}
+            <section className="surface preferences"><h2><UserRound aria-hidden="true"/> Account</h2>
+              {(!online||offline)&&<div className="settings-connection-detail">
+                <p>De cloudverbinding is niet beschikbaar. Je lokale bibliotheek werkt op dit apparaat.</p>
+                {!offline&&cloudIssue&&<p>{cloudIssue}</p>}
+                {!offline&&<button className="button outline small" onClick={()=>void reconnect()}>Verbinding opnieuw proberen</button>}
+              </div>}
               {account?<><p>{account.email}</p>{account.admin&&<small>Beheerder</small>}
                 <button className="button outline small" onClick={()=>openProfile(account.id)}>Mijn profiel bekijken</button>
                 {!account.verified&&<button className="button outline small" onClick={()=>void api('/account/verify','POST',{}).then(()=>setNotice('Verificatiemail verstuurd.')).catch(error=>setProblem(error.message))}>Verificatiemail versturen</button>}
                 <button className="button outline small" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}>Uitloggen</button></>:<button className="button outline small" onClick={()=>setAuth(true)}>Inloggen of registreren</button>}
+            </section>
+            {account&&<NotificationPreferences changed={setNoticeConfig}/>}
             </div>
-            {account&&<><NotificationPreferences changed={setNoticeConfig}/><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/><IncomingInvitations accepted={refreshCloud}/><Trash changed={refreshCloud}/></>}
+            {account&&<div className="settings-account-details"><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/><IncomingInvitations accepted={refreshCloud}/><Trash changed={refreshCloud}/><Sessions signedOut={signedOut}/></div>}
             {account?.admin&&<AdminPanel/>}
-            {account&&<Sessions signedOut={signedOut}/>}
-          </>}
+          </section>}
         </>}
       </div>
     </main>

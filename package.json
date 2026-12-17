@@ -8,6 +8,7 @@
     "build": "vite build --config apps/web/vite.config.ts",
     "preview": "vite preview --config apps/web/vite.config.ts",
     "check": "tsc --noEmit",
+    "check:deployment": "node --experimental-strip-types infra/check-deployment.ts",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:browser": "playwright test",
     "test:appwrite": "node --env-file-if-exists=.env --experimental-strip-types --test tests/appwrite.integration.ts",
