@@ -1,5 +1,5 @@
 import {test,expect,request,devices,type Page} from '@playwright/test';
-import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipWriter} from '@zip.js/zip.js';
+import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipReader,ZipWriter} from '@zip.js/zip.js';
 import {createHash} from 'node:crypto';
 import type {Trip} from '../packages/domain.ts';
 import {resolve} from 'node:path';
@@ -128,6 +128,59 @@ test('instellingen herstelt de cloudstatus nadat een tijdelijke API-fout verdwij
   await expect(page.getByText('Cloud niet bereikbaar',{exact:true})).toBeVisible();
   available=true;
   await expect(page.getByText('Verbonden',{exact:true})).toBeVisible();
+});
+
+test('ordent fotometadata offline in een ZIP en volgt een bocht in het lokale wegennet',async({page,context})=>{
+  function tiff(name:string,longitudeSeconds:number,minutes:number){
+    const data=Buffer.alloc(270);
+    data.write('II');data.writeUInt16LE(42,2);data.writeUInt32LE(8,4);
+    function entry(address:number,tag:number,type:number,count:number,value:number){
+      data.writeUInt16LE(tag,address);data.writeUInt16LE(type,address+2);
+      data.writeUInt32LE(count,address+4);data.writeUInt32LE(value,address+8);
+    }
+    function rational(address:number,...values:number[]){
+      values.forEach((value,index)=>{data.writeUInt32LE(value,address+8*index);data.writeUInt32LE(1,address+8*index+4);});
+    }
+    data.writeUInt16LE(2,8);
+    entry(10,0x8769,4,1,38);entry(22,0x8825,4,1,68);
+    data.writeUInt16LE(2,38);
+    entry(40,0x9003,2,20,147);entry(52,0x9011,2,7,167);
+    data.writeUInt16LE(6,68);
+    entry(70,1,2,2,78);entry(82,2,5,3,185);
+    entry(94,3,2,2,69);entry(106,4,5,3,209);
+    entry(118,7,5,3,233);entry(130,29,2,11,174);
+    data.write('2015:05:01 11:00:00\0+00:00\0'+'2025:05:01\0',147);
+    rational(185,52,0,0);rational(209,4,0,longitudeSeconds);rational(233,11,minutes,0);
+    return {name,mimeType:'image/tiff',buffer:data};
+  }
+  await page.goto('/bibliotheek');
+  await expect(page.getByRole('heading',{name:'Foto’s ordenen en route maken'})).toBeVisible();
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
+  await context.setOffline(true);
+  await page.getByLabel('Foto’s kiezen').setInputFiles([tiff('b.tif',10,10),tiff('a.tif',0,0)]);
+  await expect(page.getByText('2 foto’s · 1 map · 2 met gps.',{exact:false})).toBeVisible();
+  await page.getByText('Wegen en kaarttegels',{exact:true}).click();
+  const coordinates=[{lon:4,lat:52},{lon:4.0014,lat:52.0005},{lon:4+10/3600,lat:52}];
+  await page.getByLabel('Regionaal wegennet kiezen').setInputFiles({name:'route.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({elements:[
+    {type:'way',nodes:[1,2,3],tags:{highway:'residential'},geometry:coordinates},
+  ]}))});
+  await expect(page.getByText('Volgt wegen en paden')).toBeVisible();
+  const gpxPromise=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Fotoroute als GPX downloaden'}).click();
+  const gpx=await readFile((await (await gpxPromise).path())!,'utf8');
+  expect(Number(gpx.match(/lat="52\.0005" lon="([^"]+)"/u)?.[1])).toBeCloseTo(4.0014,6);
+  const zipPromise=page.waitForEvent('download');
+  await page.getByRole('button',{name:'ZIP downloaden'}).click();
+  const zip=new ZipReader(new Uint8ArrayReader(await readFile((await (await zipPromise).path())!)));
+  try{expect((await zip.getEntries()).map(entry=>entry.filename)).toEqual(['2025-05-01/plek-1/0001-a.tif','2025-05-01/plek-1/0002-b.tif']);}
+  finally{await zip.close();}
+  await page.getByText('ZIP per dag en plek',{exact:true}).click();
+  const groupZip=page.waitForEvent('download');
+  await page.getByRole('button',{name:'ZIP downloaden voor 2025-05-01, plek-1'}).click();
+  const savedGroup=await groupZip;
+  expect(savedGroup.suggestedFilename()).toBe('2025-05-01-plek-1.zip');
+  expect(await savedGroup.path()).toBeTruthy();
+  await context.setOffline(false);
 });
 
 test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief offline af',async({page,context})=>{

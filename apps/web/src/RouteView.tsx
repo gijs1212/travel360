@@ -34,10 +34,10 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
   useEffect(()=>{
     if(!ready||!map.current||!stops?.length)return;
     const markers=stops.map(stop=>{
-      const button=document.createElement('button');
-      button.type='button';button.className='map-stop';button.setAttribute('aria-label',stop.title);button.title=stop.title;
-      button.addEventListener('click',()=>openStop?.(stop.id));
-      return new Marker({element:button}).setLngLat(stop.point).addTo(map.current!);
+      const marker=openStop?document.createElement('button'):document.createElement('span');
+      if(marker instanceof HTMLButtonElement){marker.type='button';marker.addEventListener('click',()=>openStop?.(stop.id));}
+      marker.className='map-stop';marker.setAttribute('aria-label',stop.title);marker.title=stop.title;
+      return new Marker({element:marker}).setLngLat(stop.point).addTo(map.current!);
     });
     return ()=>markers.forEach(marker=>marker.remove());
   },[ready,stops,openStop]);
@@ -125,6 +125,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
     {(!showMap||!ready)&&<div className="route-fallback">
       <svg viewBox="0 0 1000 560" role="img" aria-label="Route zonder kaarttegels">
         {displayed.map((points,index)=><polyline key={index} points={points.map(project).join(' ')} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>)}
+        {!openStop&&stops?.map(stop=>{const [cx,cy]=project([nearLongitude(stop.point[0],prepared[0].points[0][0]),stop.point[1]]);return <circle key={stop.id} cx={cx} cy={cy} r="6" fill="currentColor" stroke="white" strokeWidth="2"><title>{stop.title}</title></circle>;})}
         <circle cx={x} cy={y} r="11" fill="currentColor"/>
       </svg>
       <MapPin size={20}/><strong>{showMap?'Kaart laden…':'Route zonder kaarttegels'}</strong>

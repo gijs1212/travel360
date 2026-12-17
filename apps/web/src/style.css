@@ -109,6 +109,11 @@ img{display:block;max-width:100%}
 .settings-connection-detail{width:100%;padding:12px;background:var(--subtle);border-radius:10px;display:grid;gap:7px;justify-items:start}
 .settings-account-details{margin-top:16px}
 .settings-account-details>.surface{margin-block:12px}
+.photo-tools{margin-bottom:20px}
+.photo-tools>.upload-label,.photo-tools details,.photo-tools-controls,.photo-tools>.timeline-map{margin-block:10px}
+.photo-tools-controls{flex-wrap:wrap;align-items:end}
+.photo-tools-controls>label{min-width:min(100%,150px)}
+.photo-tools details>ul{max-height:14rem;overflow:auto;padding-inline-start:24px}
 @media(max-width:700px){.settings-grid{grid-template-columns:1fr}}
 .sessions{max-width:760px}
 .sessions ul{list-style:none;padding:0;margin:0 0 12px}

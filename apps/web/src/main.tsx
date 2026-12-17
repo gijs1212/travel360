@@ -61,6 +61,7 @@ function saveDownload(blob:Blob,name:string){
 function downloadName(value:string){return value.replace(/[^\p{L}\p{N}\s-]/gu,'').trim()||'Travel360';}
 const StoryMount=lazy(()=>import('./Story.tsx').then(module=>({default:module.Story})));
 const TimelineMap=lazy(()=>import('./RouteView.tsx').then(module=>({default:module.RouteView})));
+const PhotoTools=lazy(()=>import('./PhotoTools.tsx').then(module=>({default:module.PhotoTools})));
 function stored<T>(key:string,fallback:T):T{
   try{return JSON.parse(localStorage.getItem('travel360:'+key)??'null')??fallback;}catch{return fallback;}
 }
@@ -891,6 +892,7 @@ function App(){
             {filtered.length?<div className="cards">{filtered.map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div>:<Empty type="trips" action={openNew}/>}
           </>}
           {page==='local'&&<><section className="welcome"><div><h1>Lokale bibliotheek</h1><p>{importHelp}</p></div><button className="button outline" onClick={chooseArchive}><FolderOpen size={17}/> Reisbestand openen</button></section>
+            <Suspense fallback={<p>Fotogereedschap laden…</p>}><PhotoTools save={saveDownload} styleURL={feed.mapStyle}/></Suspense>
             {appleMobile&&<details className="surface" open={offline||undefined}>
               <summary>Travel360 offline op iPhone of iPad</summary>
               {!homeScreen()&&<p>Open Travel360 in Safari en kies Deel → Zet op beginscherm → Open als webapp. Open daarna Travel360 één keer online vanaf je beginscherm.</p>}
