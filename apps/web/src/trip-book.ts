@@ -1,4 +1,4 @@
-import type {Asset,Trip} from '../../../packages/domain.ts';
+import {photoPlaces,type Asset,type Trip} from '../../../packages/domain.ts';
 import {prepareRoute} from '../../../packages/route.ts';
 
 const escape=(value:string)=>value.replace(/[&<>"']/gu,character=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]!));
@@ -14,16 +14,20 @@ function dataURL(blob:Blob):Promise<string>{
 
 function routeDrawing(day:Trip['days'][number]){
   const sections=day.routes.map(route=>prepareRoute(route).points);
-  if(!sections.length)return '';
+  const places=photoPlaces(day).map(place=>[...place.point]);
+  if(!sections.length&&!places.length)return '';
   let west=Infinity,east=-Infinity,north=-Infinity,south=Infinity,last:number|undefined;
-  for(const section of sections)for(const point of section){
+  for(const section of [...sections,places])for(const point of section){
     if(last!==undefined)point[0]+=360*Math.round((last-point[0])/360);
     last=point[0];west=Math.min(west,point[0]);east=Math.max(east,point[0]);south=Math.min(south,point[1]);north=Math.max(north,point[1]);
   }
   const longitudeScale=Math.max(.01,Math.cos((south+north)*Math.PI/360));
   const scale=Math.min(560/Math.max(.00001,(east-west)*longitudeScale),230/Math.max(.00001,north-south));
-  const lines=sections.map(section=>`<polyline points="${section.map(([x,y])=>`${(310+(x-(west+east)/2)*scale*longitudeScale).toFixed(1)},${(140+((north+south)/2-y)*scale).toFixed(1)}`).join(' ')}"/>`).join('');
-  return `<figure><svg viewBox="0 0 620 280" role="img" aria-label="Route van ${escape(day.title)}"><g fill="none" stroke="#1c625a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${lines}</g></svg><figcaption>Route uit het reisdagboek</figcaption></figure>`;
+  const project=([x,y]:number[])=>[(310+(x-(west+east)/2)*scale*longitudeScale).toFixed(1),(140+((north+south)/2-y)*scale).toFixed(1)];
+  const lines=sections.map(section=>`<polyline points="${section.map(project).join(' ')}"/>`).join('');
+  const dots=places.map(point=>{const [cx,cy]=project(point);return `<circle cx="${cx}" cy="${cy}" r="7" fill="#1c625a"/>`;}).join('');
+  const label=places.length?'Fotoplekken':'Route uit het reisdagboek';
+  return `<figure><svg viewBox="0 0 620 280" role="img" aria-label="${label} · ${escape(day.title)}"><g fill="none" stroke="#1c625a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${lines}${dots}</g></svg><figcaption>${label}</figcaption></figure>`;
 }
 
 export async function makeTripBook(trip:Trip,source:(asset:Asset)=>Promise<Blob>,mode:'html'|'print'){

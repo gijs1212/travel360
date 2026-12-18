@@ -1,0 +1,14 @@
+*
+!package.json
+!package-lock.json
+!apps/
+!apps/web/
+!apps/web/**
+apps/web/**/.env*
+apps/web/node_modules/
+!packages/
+!packages/**
+!data/
+!data/texel-roads.osm.json
+!infra/
+!infra/web-nginx.conf

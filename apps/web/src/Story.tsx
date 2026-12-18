@@ -6,6 +6,7 @@ import {api,ApiError} from './api.ts';
 import {connection} from './network.ts';
 import {bufferedLoader,videoMaster,warmVideo,type BufferedSegment} from './video-prefetch.ts';
 const RouteView=lazy(()=>import('./RouteView.tsx').then(module=>({default:module.RouteView})));
+const PhotoPlaces=lazy(()=>import('./PhotoPlaces.tsx').then(module=>({default:module.PhotoPlaces})));
 const Sphere=lazy(()=>import('./Sphere.tsx').then(module=>({default:module.Sphere})));
 
 type MediaSource = (tripId:string,id:string)=>Promise<string|undefined>;
@@ -425,6 +426,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         {active&&slide.kind==='cover'&&<div className="slide-cover" style={url?{backgroundImage:'linear-gradient(0deg,#101614cf,#10161414),url("'+url+'")',backgroundPosition:slide.position}:{}}><h1>{slide.title}</h1><p>{slide.subtitle}</p></div>}
         {active&&slide.kind==='text'&&<article className="slide-copy"><h2>{slide.title}</h2><p>{slide.text}</p></article>}
         {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} styleURL={mapStyle} online={online} fraction={reduce||!settings.autoplay?1:fraction}/></Suspense>}
+        {active&&slide.kind==='places'&&<Suspense fallback={null}><PhotoPlaces key={slide.id} places={slide.places} styleURL={mapStyle} online={online}/></Suspense>}
         {active&&slide.kind==='asset'&&url&&<div className={'slide-media'+(zoom?' zoom':'')} key={slide.id}>
           {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&settings.autoplay)void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
           {slide.asset.type==='photo'&&<button className="photo-zoom" type="button" aria-label={zoom?'Foto verkleinen':'Foto vergroten'} onClick={()=>setZoom(!zoom)}><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></button>}

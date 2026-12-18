@@ -64,6 +64,10 @@ Open de webapp op de iPhone zodra de verbinding terug is. Met **Wifi en mobiele 
 
 ## Uitrol en herstel
 
+De webbuild kan ook op dezelfde Docker-host als de API worden geserveerd. De webcontainer bouwt met npm en dient de SPA en `/api/v1` via hetzelfde adres op. Stel in `.env` `TRAVEL360_WEB_BIND_HOST` in op het LAN-adres van de server en `TRAVEL360_WEB_PORT` op `8788` of een andere vrije poort. Start de webcontainer met `docker compose --env-file .env -f infra/compose.yml build web` en `docker compose --env-file .env -f infra/compose.yml up -d --no-deps web`. In Nginx Proxy Manager verwijs je het publieke HTTPS-domein naar deze interne HTTP-host en poort. Controleer dat de publieke homepage, de bibliotheekroute en de API-readiness werken met `npm run check:deployment -- https://travel360.gijsoverweel.nl`.
+
+Op een server met weinig geheugen bouw je dezelfde Git-versie met `npm ci` en `npm run build` op een andere machine. Kopieer de complete map `dist/web` naar de server, zet `TRAVEL360_WEB_DOCKERFILE=infra/Web-prebuilt.Dockerfile` in de serverconfiguratie en bouw en herstart de webcontainer. Bij iedere volgende webupdate moet ook die webbuild worden vervangen.
+
 Maak op de API-host een `.env` op basis van `.env.example` met de servergeheimen en de exacte publieke `WEB_ORIGIN`. Gebruik eerst een geïsoleerd Appwrite-project met het ingerichte schema. Start de API en mediaworker vanaf de hoofdmap van het project.
 
 ```sh
@@ -82,7 +86,7 @@ De [Caddy-configuratie](../infra/Caddyfile) serveert beide onderdelen onder éé
 
 Maak voor schema-aanpassingen een database- en bucketback-up volgens de Appwrite-procedure. Versleutel back-ups en bewaar sleutels apart. Test herstel op een afzonderlijk project met een private reis, een publieke reis, de bijbehorende media en een geëxporteerd reisbestand. Voor een applicatierollback behoud je de vorige webbuild en serverversie en zet je de proxy terug. Plan databaserollbacks afzonderlijk op basis van de gemaakte back-up en geïnspecteerde wijzigingen.
 
-De lokale PostgreSQL-proef is reproduceerbaar met `node --env-file=work/appwrite-dev/travel360.env --experimental-strip-types infra/rehearse-development-backup.ts`. Die moet uitsluitend draaien tegen het lokale Docker-project `travel360dev`. Het script herstelt zijn eigen databasekopie in een tijdelijk doel en controleert het aantal tabellen en de aanwezigheid van de Texel-testreis. De proef controleert databaseherstel. Een volledige staged restore omvat ook de Storage-volumes, configuratie en login in een aparte Appwrite-installatie. [Appwrite-back-uphandleiding](https://appwrite.io/docs/advanced/self-hosting/production/backups)
+De lokale herstelproef is reproduceerbaar met `node --env-file=work/appwrite-dev/travel360.env --experimental-strip-types infra/rehearse-development-backup.ts`. Gebruik hiervoor uitsluitend het lokale Docker-project `travel360dev`. Het script herstelt PostgreSQL naar een tijdelijke database en vergelijkt het aantal tabellen. Het herstelt ook het uploadvolume naar een tijdelijk volume en vergelijkt de SHA-256-controlesommen van de bestanden. Voor acceptatie op staging blijft een herstelproef nodig waarbij Appwrite met de teruggezette database, Storage en configuratie opstart en een sessie en mediabestand levert. [Appwrite-back-uphandleiding](https://appwrite.io/docs/advanced/self-hosting/production/backups)
 
 Vóór productie: bevestig het webdomein en de uitroltoestemming, stel HTTPS en proxy/routering in, vervang de eerder gedeelde sleutel, configureer externe mail en een toegestane kaartstijl, en voer acceptatietests tegen staging uit. Controleer daar ook private bestanden en HLS na toegangsintrekking, één echte verificatiemail, één wachtwoordherstel en een teruggezette reis met media.
 

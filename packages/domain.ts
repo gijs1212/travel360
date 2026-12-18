@@ -26,6 +26,7 @@ export const route = z.object({
 export const asset = z.object({
   id,sourceId:id.optional(), type:mediaType, caption:z.string().max(800), mime:z.enum(['image/jpeg','image/png','image/webp','video/mp4']),
   alt:z.string().trim().max(250).optional(),tags,
+  photoLocation:point.optional(),
   coverPosition:coverPosition.optional(),
   posterId:id.optional(),
   captionsVtt:z.string().max(16000).regex(/^WEBVTT(?:[ \t][^\r\n]*)?\r?\n/u).optional(),
@@ -48,10 +49,20 @@ export const trip = z.object({
   highlights:z.array(id).max(100).optional(),
   linkSlug:tripSlug.optional(),creatorName:title.optional(),
   status:z.enum(['planned','active','complete']),privacy,published:z.boolean(),
+  startDate:date.optional(),endDate:date.optional(),gpsMode:z.enum(['none','photos']).optional(),
   revision:z.number().int().positive(),updatedAt:z.iso.datetime(),
   scheduledAt:z.iso.datetime().optional(),members:z.array(z.object({uid:id,name:title,role,permissions:memberPermissions.optional()})).max(100),coverId:id.optional(),
   days:z.array(day).max(365),
 }).superRefine((trip,ctx)=>{
+  if(trip.gpsMode&&trip.status!=='complete'&&!trip.startDate)
+    ctx.addIssue({code:'custom',path:['startDate'],message:'Kies een startdatum.'});
+  if(trip.startDate&&trip.endDate&&trip.endDate<trip.startDate)
+    ctx.addIssue({code:'custom',path:['endDate'],message:'De einddatum valt vóór de startdatum.'});
+  if(trip.gpsMode&&trip.days.some(day=>day.routes.length))
+    ctx.addIssue({code:'custom',path:['days'],message:'Deze reis gebruikt geen GPS-route.'});
+  if(trip.days.some(day=>day.activities.some(activity=>activity.media.some(asset=>asset.photoLocation&&
+    (trip.gpsMode!=='photos'||!asset.type.startsWith('photo'))))))
+    ctx.addIssue({code:'custom',path:['days'],message:'Fotolocaties horen bij foto’s in een reis met GPS uit foto’s.'});
   const ids = new Set<string>();
   const check = (key:string)=>{if(ids.has(key)) ctx.addIssue({code:'custom',message:'Dubbel reisitem-ID'}); ids.add(key);};
   for(const day of trip.days){check(day.id); for(const route of day.routes) check(route.id);
@@ -63,6 +74,16 @@ export const trip = z.object({
     ctx.addIssue({code:'custom',message:'Ongeldig reislidmaatschap'});
 });
 export type Trip = z.infer<typeof trip>;
+export function photoPlaces(day:Day){
+  const places=new Map<string,{id:string;title:string;point:z.infer<typeof point>}>();
+  for(const activity of day.activities)for(const asset of activity.media){
+    if(asset.photoLocation&&asset.status==='ready'){
+      const location=asset.photoLocation.join(',');
+      if(!places.has(location))places.set(location,{id:asset.id,title:asset.caption||activity.title,point:asset.photoLocation});
+    }
+  }
+  return [...places.values()];
+}
 export type Day = z.infer<typeof day>;
 export type Route = z.infer<typeof route>;
 export type Asset = z.infer<typeof asset>;

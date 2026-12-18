@@ -777,6 +777,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     need(await canSee(before,signedIn.id),404,'Deze reis is niet beschikbaar.');
     if(action==='gps'&&!resource&&method==='POST'){
       need(tripRole(before,signedIn.id),403,'Je bent geen lid van deze reis.');
+      need(!before.gpsMode,409,'Deze reis neemt geen GPS-route op.');
       const {batchId,...input}=await body(req,batchInput);
       const key=keyFor(tripId,signedIn.id,batchId);
       if(!await row('gps',key))await create<Batch>('gps',key,input,{scope:tripId,actor:signedIn.id,state:'raw'}).catch(error=>{if(!(error instanceof HttpError)||error.status!==409)throw error;});
@@ -819,6 +820,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     const host=canManage(before,signedIn.id);
     if(action==='gps'&&resource&&(['GET','PUT'].includes(method??'')||(method==='POST'&&url.searchParams.get('preview')==='1'))){
       need(host,403,'Alleen hosts en de eigenaar beheren gezamenlijke GPS-routes.');
+      need(!before.gpsMode,409,'Deze reis gebruikt geen gezamenlijke GPS-route.');
       const day=before.days.find(day=>day.id===safeId(resource));
       need(day,404,'Deze reisdag bestaat niet.');
       const tracks=await dayTracks(before,day);
@@ -890,6 +892,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const draft=await body(req,tripSchema);
       if(draft.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd. Open de reis opnieuw.',revision:before.revision},409);
       const input=companion?companionEdits(before,draft,signedIn.id):draft;
+      need(input.gpsMode===before.gpsMode,400,'De GPS-keuze van de reis kan na aanmaak niet worden gewijzigd.');
       const previous=new Map(before.days.map(day=>[day.id,day]));
       const authors=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.authorId] as const)));
       const contributorMedia=new Set(before.days.flatMap(day=>day.activities.filter(activity=>activity.authorId===signedIn.id).flatMap(activity=>activity.media.map(asset=>asset.id))));

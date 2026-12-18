@@ -1,8 +1,9 @@
-import type {Asset, Day, Route, Trip} from './domain.ts';
+import {photoPlaces,type Asset,type Day,type Route,type Trip} from './domain.ts';
 
 export type Slide = {id:string,tripId:string,dayId?:string,activityId?:string,title:string} & (
   {kind:'cover',image?:string,position?:Asset['coverPosition'],subtitle:string} |
   {kind:'route',routes:Route[]} |
+  {kind:'places',places:ReturnType<typeof photoPlaces>} |
   {kind:'text',text:string} |
   {kind:'asset',asset:Asset}
 );
@@ -37,6 +38,10 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   const items=day.activities.flatMap(activity=>activity.media);
   const slides:Slide[]=[{...base,id:day.id+':cover',kind:'cover',title:'Dag '+dayNumber,subtitle:day.title,...cover(items,day.coverId)}];
   if(day.routes.length) slides.push({...base,id:day.id+':route',kind:'route',title:day.title,routes:day.routes});
+  if(trip.gpsMode==='photos'){
+    const places=photoPlaces(day);
+    if(places.length)slides.push({...base,id:day.id+':places',kind:'places',title:'Fotoplekken',places});
+  }
   function addText(key:string,title:string,text:string,activityId?:string){
     paginate(text,budget).forEach((page,index)=>slides.push({...base,id:key+':text:'+index,kind:'text',title,text:page,activityId}));
   }
@@ -81,6 +86,7 @@ export function duration(slide:Slide,settings:Settings,reducedMotion=false):numb
     return Math.max(2,Math.min(60,settings.photoSeconds))*1000;
   }
   if(slide.kind==='cover') return 4500;
+  if(slide.kind==='places') return 5000;
   if(slide.kind==='route') return Math.min(16000,7500+(slide.routes.length-1)*2500);
   if(settings.reading==='manual') return;
   const visible=slide.title+' '+slide.text;

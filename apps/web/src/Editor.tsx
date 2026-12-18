@@ -11,10 +11,14 @@ import {readRouteFile} from './route-files.ts';
 
 export function makeTrip(uid:string,name:string):Trip {
   return {id:crypto.randomUUID(),ownerId:uid,title:'',description:'',location:'',timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Amsterdam',
-    status:'planned',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid,name,role:'owner'}],days:[]};
+    status:'active',startDate:localDay(),gpsMode:'none',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid,name,role:'owner'}],days:[]};
 }
-const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
-export function makeDay(published=false,date=today()):Day{
+function localDay(offset=0){
+  const day=new Date();
+  day.setDate(day.getDate()+offset);
+  return new Date(day.getTime()-day.getTimezoneOffset()*60000).toISOString().slice(0,10);
+}
+export function makeDay(published=false,date=localDay()):Day{
   return {id:crypto.randomUUID(),date,title:'',description:'',published,revision:1,routes:[],activities:[]};
 }
 function reorder<T>(items:T[],index:number,delta:number){
@@ -36,6 +40,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
   const [bulkTarget,setBulkTarget]=useState('');
   const [drag,setDrag]=useState<{kind:'day'|'activity'|'media';id:string}>();
   const control=useRef<UploadControl|undefined>(undefined);
+  const photoOriginals=useRef(new Map<string,File>());
   useEffect(()=>()=>control.current?.cancel(),[]);
   const patch=(update:Partial<Trip>)=>setTrip(value=>({...value,...update}));
   const changeDay=(id:string,fn:(day:Trip['days'][number])=>Trip['days'][number])=>setTrip(value=>({...value,days:value.days.map(day=>day.id===id?fn(day):day)}));
@@ -110,6 +115,28 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     const date=new Date(value);
     return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
+  async function changeGPS(gpsMode:Trip['gpsMode']){
+    setSelectingFiles(true);
+    try{
+      const read=gpsMode==='photos'?(await import('./photo-metadata.ts')).readPhotoLocation:undefined;
+      const days=[];
+      for(const day of trip.days){
+        const activities=[];
+        for(const activity of day.activities){
+          const media=[];
+          for(const asset of activity.media){
+            const source=asset.sourceId??asset.id;
+            const file=photoOriginals.current.get(source)??files.get(asset.id)??files.get(source);
+            media.push({...asset,photoLocation:read&&file&&asset.type.startsWith('photo')?await read(file):undefined});
+          }
+          activities.push({...activity,media});
+        }
+        days.push({...day,activities});
+      }
+      patch({gpsMode,days});
+    }catch{setError('De GPS-keuze kon niet worden toegepast. Probeer het opnieuw.');}
+    finally{setSelectingFiles(false);}
+  }
   async function addMedia(dayId:string,activityId:string,selected:FileList|null,folder=false){
     if(!selected||!selected.length||selectingFiles)return;
     setError('');setMediaNotice('');setSelectingFiles(true);
@@ -147,7 +174,9 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         if(duplicate){duplicates++;continue;}
         const id=crypto.randomUUID();
         items.set(id,file);
-        assets.push({id,mime,type:mime==='video/mp4'?'video':'photo',caption:'',status:'ready'});
+        if(original!==file)photoOriginals.current.set(id,original);
+        const photoLocation=trip.gpsMode==='photos'&&mime!=='video/mp4'?await (await import('./photo-metadata.ts')).readPhotoLocation(original):undefined;
+        assets.push({id,mime,type:mime==='video/mp4'?'video':'photo',caption:'',status:'ready',photoLocation});
       }
       setFiles(old=>new Map([...old,...items]));
       changeActivity(dayId,activityId,activity=>({...activity,media:[...activity.media,...assets]}));
@@ -205,7 +234,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
     const parsed=schema.safeParse(trip);
-    if(!parsed.success){setError('Controleer de titels, datums en tijdzone.');return;}
+    if(!parsed.success){setError(parsed.error.issues.find(issue=>issue.path[0]==='startDate'||issue.path[0]==='endDate')?.message??'Controleer de titels, datums en tijdzone.');return;}
     setBusy(true);
     const task=new UploadControl(setUpload);
     control.current=task;
@@ -219,22 +248,40 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     <header className="dialog-heading"><div><h2>{dayOnly?'Nieuwe reisdag':contributor?'Activiteiten bijwerken':initial.title?'Reis bewerken':'Nieuwe reis'}</h2><p>{dayOnly||contributor?trip.title:local?'Lokaal concept op dit apparaat':'Gedeelde reis in je account'}</p></div><button type="button" className="icon-btn" disabled={busy} onClick={close} aria-label="Sluiten"><X/></button></header>
     <fieldset className="editor-fields" disabled={busy||selectingFiles}>
     {undo.length>0&&<button type="button" className="button outline small" onClick={()=>{setTrip(undo.at(-1)!);setUndo(items=>items.slice(0,-1));}}>Laatste verwijdering of verplaatsing herstellen</button>}
-    {!dayOnly&&<div className="inline"><button type="button" className="button outline small" aria-pressed={!showMedia} onClick={()=>setShowMedia(false)}>Reisgegevens</button><button type="button" className="button outline small" aria-pressed={showMedia} onClick={()=>setShowMedia(true)}>Mediaoverzicht</button></div>}
+    {!dayOnly&&(initial.title||trip.days.length>0)&&<div className="inline"><button type="button" className="button outline small" aria-pressed={!showMedia} onClick={()=>setShowMedia(false)}>Reisgegevens</button><button type="button" className="button outline small" aria-pressed={showMedia} onClick={()=>setShowMedia(true)}>Mediaoverzicht</button></div>}
     {showMedia?<TripMedia trip={trip} selection={{ids:selected,canEdit:canEditActivity,toggle:(id,checked)=>setSelected(items=>checked?[...items,id]:items.filter(item=>item!==id))}}/>:<>
-    {!dayOnly&&<label>Zoek in deze editor<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Dag, activiteit of bijschrift"/></label>}
+    {!dayOnly&&(initial.title||trip.days.length>0)&&<label>Zoek in deze editor<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Dag, activiteit of bijschrift"/></label>}
     {!dayOnly&&!contributor&&<div className="form-grid">
-      <label>Reisnaam<input autoFocus required maxLength={160} value={trip.title} onChange={event=>patch({title:event.target.value})} placeholder="Waar ging de reis naartoe?"/></label>
+      <div className="span-all trip-form-heading"><h3>Reisgegevens</h3><p>Geef je reis een naam. De bestemming en beschrijving zijn optioneel.</p></div>
+      <label>Reisnaam<input autoFocus required maxLength={160} value={trip.title} onChange={event=>patch({title:event.target.value})} placeholder="Bijvoorbeeld Zomervakantie Italië"/></label>
       <label>Bestemming<input maxLength={160} value={trip.location} onChange={event=>patch({location:event.target.value})} placeholder="Stad, regio of land"/></label>
-      <label>Reistags<input defaultValue={trip.tags?.join(', ')} maxLength={380} onChange={event=>patch({tags:[...new Set(event.target.value.split(',').map(tag=>tag.trim().slice(0,30)).filter(Boolean))].slice(0,12)})} placeholder="Wandelen, weekend"/></label>
-      <label>Status<select value={trip.status} onChange={event=>patch({status:event.target.value as Trip['status']})}>{Object.entries(nl.status).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
-      <label>Tijdzone<input required value={trip.timeZone} onChange={event=>patch({timeZone:event.target.value})}/></label>
-      {!local&&<><label>Wie mag meekijken?<select value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
+      <label className="span-all">Beschrijving<textarea rows={3} value={trip.description} onChange={event=>patch({description:event.target.value})} placeholder="Waar gaat deze reis over?"/></label>
+      <div className="span-all trip-form-heading"><h3>Wanneer ga je op reis?</h3></div>
+      <label>{initial.title?'Status':'Soort reis'}<select value={trip.status} onChange={event=>{
+        const status=event.target.value as Trip['status'];
+        patch({status,...(!initial.title?{startDate:status==='active'?localDay():undefined,endDate:undefined}:{})});
+      }}>{Object.entries(initial.title?nl.status:{planned:'Toekomstige reis',active:'Huidige reis',complete:'Reis uit het verleden'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+      <p className="trip-field-help">{trip.status==='planned'?'De reis begint later. Een startdatum is verplicht.':trip.status==='active'?'Je reis is begonnen. Voor een nieuwe reis wordt vandaag ingevuld als startdatum.':'Je reis is al geweest. Voeg de datums toe als je ze weet.'}</p>
+      {trip.gpsMode&&<>
+        <label>Startdatum{trip.status==='complete'?' (optioneel)':''}<input type="date" required={trip.status!=='complete'} disabled={!initial.title&&trip.status==='active'}
+          min={!initial.title&&trip.status==='planned'?localDay(1):undefined} max={!initial.title&&trip.status==='complete'?localDay():undefined}
+          value={trip.startDate??''} onChange={event=>patch({startDate:event.target.value||undefined})}/></label>
+        <label>Einddatum (optioneel)<input type="date" min={trip.startDate} max={!initial.title&&trip.status==='complete'?localDay():undefined}
+          value={trip.endDate??''} onChange={event=>patch({endDate:event.target.value||undefined})}/></label>
+        <div className="span-all trip-form-heading"><h3>Locatie op de kaart</h3></div>
+        <label>GPS<select disabled={!!initial.title} value={trip.gpsMode} aria-describedby="photo-gps-help" onChange={event=>void changeGPS(event.target.value as Trip['gpsMode'])}><option value="none">Geen GPS</option><option value="photos">GPS uit foto’s halen</option></select></label>
+        <p id="photo-gps-help" className="trip-field-help">{trip.gpsMode==='photos'?'Je ziet alleen fotoplekken op de kaart. Deze reis krijgt geen routeanimatie. Iedereen met toegang tot de foto kan de fotolocatie zien.':'Er worden geen GPS-gegevens uit je foto’s toegevoegd aan de kaart.'}</p>
+      </>}
+      {!local&&<><div className="span-all trip-form-heading"><h3>Zichtbaarheid en publicatie</h3><p>Een gedeelde reis kan privé blijven. Publiceer de reis en de afzonderlijke dagen wanneer je ze zichtbaar wilt maken voor de gekozen groep.</p></div><label>Wie mag meekijken?<select value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
       <label className="switch"><input type="checkbox" checked={trip.published} onChange={event=>patch({published:event.target.checked})}/> Reis publiceren</label></>}
       {!local&&<label>Reis publiceren op (apparaat-tijdzone)<input type="datetime-local" value={localDate(trip.scheduledAt)} onChange={event=>patch({scheduledAt:schedule(event.target.value),published:false})}/></label>}
-      <label className="span-all">Beschrijving<textarea rows={3} value={trip.description} onChange={event=>patch({description:event.target.value})}/></label>
+      <div className="span-all trip-form-heading"><h3>Extra instellingen</h3><p>Je kunt deze later aanpassen.</p></div>
+      <label>Tijdzone<input required value={trip.timeZone} onChange={event=>patch({timeZone:event.target.value})}/></label>
+      <label>Reistags<input defaultValue={trip.tags?.join(', ')} maxLength={380} onChange={event=>patch({tags:[...new Set(event.target.value.split(',').map(tag=>tag.trim().slice(0,30)).filter(Boolean))].slice(0,12)})} placeholder="Wandelen, weekend"/></label>
       <label className="span-all">Reiscover<select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</select></label>
     </div>}
-    {!dayOnly&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(local,trip.days.at(-1)?.date)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
+    {!dayOnly&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(local,trip.days.at(-1)?.date??trip.startDate)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
+    {!dayOnly&&!contributor&&!trip.days.length&&<p className="muted">Je kunt de reis alvast opslaan. Voeg nu of later een reisdag toe met activiteiten, verhalen en foto’s.</p>}
     {trip.days.map((day,index)=>(!query||[day.title,day.description,...day.activities.flatMap(activity=>[activity.title,activity.description,...activity.media.map(media=>media.caption)])].join(' ').toLowerCase().includes(query.toLowerCase()))&&<fieldset className="edit-day" key={day.id}
       onDragOver={event=>event.preventDefault()} onDrop={event=>{
         event.preventDefault();
@@ -259,7 +306,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         {!local&&<label>Dag publiceren op (apparaat-tijdzone)<input type="datetime-local" value={localDate(day.scheduledAt)} onChange={event=>changeDay(day.id,value=>({...value,scheduledAt:schedule(event.target.value),published:false}))}/></label>}
       </div>
       </>}
-      {canRoute&&<>
+      {canRoute&&!trip.gpsMode&&<>
       {(day.routes.length>0)&&<div className="route-edit-list">{day.routes.map((route,index)=><div className="route-edit-row" key={route.id}>
         <div><strong>Route {index+1}</strong><small>{route.points.length} punten · {route.source==='recorded'?'Opgenomen':'Handmatig'}</small></div>
         {route.source==='recorded'&&!local?<span>{nl.modes[route.mode]} · Aanpassen via GPS beheren</span>:<>
@@ -307,6 +354,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
           </div>
           <label>Projectie<select value={asset.type} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,type:event.target.value as Asset['type']}:item)}))}>{Object.entries(nl.media).filter(([key])=>key.startsWith(asset.mime.startsWith('video')?'video':'photo')).map(([key,name])=><option value={key} key={key}>{name}</option>)}</select></label>
           <label>Bijschrift<input value={asset.caption} maxLength={800} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,caption:event.target.value}:item)}))}/></label>
+          {asset.photoLocation&&<button type="button" className="button flat small" onClick={()=>{remember();changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,photoLocation:undefined}:item)}));}}>Verberg op de kaart</button>}
           {asset.type==='photo'&&<label>Focus bij gebruik als cover<select value={asset.coverPosition??'center center'} onChange={event=>{
             const position=coverPosition.parse(event.target.value);
             changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,coverPosition:position}:item)}));
@@ -379,6 +427,13 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     {mediaNotice&&<p role="status">{mediaNotice}</p>}
     {dayOnly?<p className="muted">Zonder verbinding blijft deze dag op dit apparaat staan totdat je weer kunt uploaden.</p>:
       !local&&files.size>0&&<p className="muted">{trip.published?'Gepubliceerde dagen en activiteiten worden zichtbaar zodra de bestanden online zijn.':'Dit blijft een concept. Kies Reis publiceren en publiceer de bijbehorende dag om de foto’s zichtbaar te maken.'}</p>}
+    {!dayOnly&&!local&&!contributor&&<details className="trip-save-help">
+      <summary>Wat betekenen de opslagopties?</summary>
+      <p><strong>Reis opslaan</strong> bewaart de reis in je account met de gekozen zichtbaarheid, zodra je verbinding dat toelaat.</p>
+      <p><strong>Als concept opslaan</strong> houdt de reis ongepubliceerd.</p>
+      <p><strong>Uploads klaarzetten</strong> laat de upload automatisch starten zodra de toegestane verbinding beschikbaar is.</p>
+      <p><strong>Offline concept bewaren</strong> pauzeert de upload totdat je die zelf hervat.</p>
+    </details>}
     <footer className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={close}>Annuleren</button>
       {!dayOnly&&!local&&!contributor&&<button className="button outline" disabled={busy||selectingFiles} value="draft">Als concept opslaan</button>}
       {!dayOnly&&!local&&<button className="button outline" disabled={busy||selectingFiles} value="queue">Uploads klaarzetten</button>}

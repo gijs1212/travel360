@@ -1,0 +1,6 @@
+*
+!infra/
+!infra/web-nginx.conf
+!dist/
+!dist/web/
+!dist/web/**

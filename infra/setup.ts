@@ -2,6 +2,7 @@ import {call,database,endpoint,HttpError,tableNames} from '../backend/appwrite.t
 import {maxUpload,originalBucket,playbackBucket} from '../backend/media.ts';
 
 const apply=process.argv.includes('--apply');
+const allowProduction=process.argv.includes('--production');
 const objective=process.env.APPWRITE_PROJECT_ID;
 const production='6b1f0f530004e3c1b4c9';
 const productionHost='https://appwrite.gijsoverweel.nl/v1';
@@ -14,8 +15,11 @@ const plan=[
 if(!apply){
   console.log(JSON.stringify({mode:'dry-run',resources:plan},null,2));
 }else{
-  if(!endpoint||!objective||!key)throw new Error('Gebruik APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID en APPWRITE_SETUP_KEY voor een geïsoleerd project.');
-  if(objective===production||endpoint===productionHost)throw new Error('Dit setup-script past alleen een geïsoleerde ontwikkelomgeving aan.');
+  if(!endpoint||!objective||!key)throw new Error('Gebruik APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID en APPWRITE_SETUP_KEY.');
+  const isProduction=objective===production&&endpoint===productionHost;
+  if((objective===production||endpoint===productionHost)&&(!isProduction||!allowProduction))
+    throw new Error('Gebruik --production uitsluitend voor het exacte Travel360-productieproject en endpoint.');
+  if(allowProduction&&!isProduction)throw new Error('De productieconfiguratie komt niet overeen.');
   const auth={key};
   async function ensure(path:string,collection:string,data:unknown){
     try{await call(path,'GET',undefined,auth);}
@@ -35,7 +39,7 @@ if(!apply){
     throw new Error('Schema is nog niet beschikbaar: '+path);
   }
   const databasePath='/tablesdb/'+database;
-  await ensure(databasePath,'/tablesdb',{databaseId:database,name:'Travel360 development',enabled:true});
+  await ensure(databasePath,'/tablesdb',{databaseId:database,name:isProduction?'Travel360':'Travel360 development',enabled:true});
   for(const name of tableNames){
     const base=databasePath+'/tables';
     const item=base+'/'+name;
@@ -62,6 +66,6 @@ if(!apply){
     const config=await call<{fileSecurity:boolean;$permissions:string[]}>('/storage/buckets/'+bucketId,'GET',undefined,auth);
     if(!config.fileSecurity||config.$permissions.length)throw new Error('Opslagbucket heeft onveilige rechten: '+bucketId);
   }
-  console.log('Travel360-ontwikkelschema is beschikbaar.');
+  console.log('Travel360-schema is beschikbaar.');
 }
 

@@ -6,6 +6,14 @@ x-runtime: &runtime
   restart: unless-stopped
 
 services:
+  web:
+    image: travel360-web:local
+    build:
+      context: ..
+      dockerfile: ${TRAVEL360_WEB_DOCKERFILE:-infra/Web.Dockerfile}
+    restart: unless-stopped
+    ports:
+      - "${TRAVEL360_WEB_BIND_HOST:-127.0.0.1}:${TRAVEL360_WEB_PORT:-8788}:8080"
   api:
     <<: *runtime
     build:

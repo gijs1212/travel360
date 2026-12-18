@@ -1,6 +1,6 @@
 import {deepEqual,equal,ok} from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
-import {test} from 'node:test';
+import {after,test} from 'node:test';
 import {BlobReader,BlobWriter,configure,ZipReader} from '@zip.js/zip.js';
 import {trip as tripSchema,type Trip,type Route} from '../packages/domain.ts';
 import type {GPSRoutePart} from '../packages/gps.ts';
@@ -12,6 +12,8 @@ const nameSuffix=Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const origin=process.env.WEB_ORIGIN||'http://localhost:5173';
 const idle=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 type StandIn={id:string;cookie:string;email?:string;password?:string};
+const fixtures=new Map<string,StandIn>();
+const createdTrips=new Set<string>();
 
 async function send(path:string,method='GET',data?:unknown,user?:StandIn,extra?:Record<string,string>){
   return fetch(endpoint+path,{
@@ -24,6 +26,7 @@ async function result<T>(path:string,method='GET',data?:unknown,user?:StandIn,st
   const res=await send(path,method,data,user);
   const payload=await res.json();
   equal(res.status,status,[method,path,payload?.error??''].join(' '));
+  if(path==='/trips'&&method==='POST'&&status===201)createdTrips.add(payload.id);
   return payload as T;
 }
 async function register(who:string):Promise<StandIn>{
@@ -34,8 +37,31 @@ async function register(who:string):Promise<StandIn>{
   equal(response.status,200,'Account aanmaken '+(data.error??''));
   const cookie=response.headers.getSetCookie().find(value=>value.startsWith('travel360_session='));
   ok(cookie);
-  return {id:data.id,cookie:cookie.split(';')[0],email,password};
+  const account={id:data.id,cookie:cookie.split(';')[0],email,password};
+  fixtures.set(account.id,account);
+  return account;
 }
+after(async()=>{
+  if(!allowed||!createdTrips.size)return;
+  const {isolatedDevelopment,row}=await import('../backend/appwrite.ts');
+  equal(isolatedDevelopment,true);
+  async function erase(path:string,data:unknown,owner:StandIn){
+    for(let attempt=0;attempt<24;attempt++){
+      const response=await send(path,'DELETE',data,owner);
+      if(response.status!==429){equal(response.status,200,'Ruim testreis op '+path);return;}
+      await idle(3000);
+    }
+    throw new Error('Verzoeklimiet bij opruimen van testreis '+path);
+  }
+  for(const id of createdTrips){
+    const entry=await row<Trip>('trips',id);
+    if(!entry)continue;
+    const owner=fixtures.get(entry.value.ownerId);
+    ok(owner,'Ruim alleen reizen van accounts uit deze testuitvoering op.');
+    if(entry.state!=='deleted')await erase('/trips/'+id,undefined,owner);
+    await erase('/trash/'+id,{confirmation:entry.value.title},owner);
+  }
+});
 async function upload(trip:Trip,owner:StandIn,mime:string,path:string){
   const data=Uint8Array.from(await readFile(path));
   const mediaId=crypto.randomUUID();
@@ -46,6 +72,38 @@ async function upload(trip:Trip,owner:StandIn,mime:string,path:string){
   equal(payload.received,data.length);
   return mediaId;
 }
+
+test('fotoplekken volgen publicatie en rechten en accepteren geen route', {skip:!allowed,timeout:45000},async()=>{
+  equal((await result<{isolatedDevelopment:boolean}>('/health')).isolatedDevelopment,true);
+  const owner=await register('photos-owner'),viewer=await register('photos-viewer');
+  const shell={id:crypto.randomUUID(),title:'Fotoplekken '+nameSuffix,ownerId:owner.id,description:'',location:'',
+    timeZone:'Europe/Amsterdam',status:'planned' as const,gpsMode:'photos' as const,startDate:'2070-06-01',privacy:'public' as const,published:false,
+    revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:'Reiziger',role:'owner'}],days:[]};
+  equal((await send('/trips','POST',{...shell,startDate:undefined},owner)).status,400);
+  let trip=await result<Trip>('/trips','POST',shell,owner,201);
+  const path='/trips/'+trip.id;
+  equal(trip.startDate,shell.startDate);
+  equal(trip.gpsMode,'photos');
+  equal((await send(path+'/gps','POST',{},owner)).status,409);
+  const photo=await upload(trip,owner,'image/jpeg','tests/fixtures/texel/harbour.jpg');
+  const day={id:crypto.randomUUID(),title:'Kaart',date:shell.startDate,published:false,description:'',revision:1,routes:[],activities:[{
+    id:crypto.randomUUID(),title:'Foto',description:'',authorId:owner.id,media:[{id:photo,mime:'image/jpeg',type:'photo',caption:'',status:'ready',photoLocation:[4.8,53]}],
+  }]};
+  trip=await result<Trip>(path,'PUT',{...trip,published:true,days:[day]},owner);
+  const visible=await result<Trip>(path,'GET',undefined,viewer);
+  equal(visible.days.length,0);
+  trip=await result<Trip>(path,'PUT',{...trip,days:[{...trip.days[0],published:true}]},owner);
+  let published:Trip|undefined;
+  for(let attempt=0;attempt<24;attempt++){
+    published=await result<Trip>(path,'GET',undefined,viewer);
+    if(published.days[0]?.activities[0]?.media.length)break;
+    await idle(500);
+  }
+  deepEqual(published?.days[0]?.activities[0]?.media[0]?.photoLocation,[4.8,53]);
+  trip=await result<Trip>(path,'GET',undefined,owner);
+  await result<Trip>(path,'PUT',{...trip,privacy:'private'},owner);
+  equal((await send(path,'GET',undefined,viewer)).status,404);
+});
 
 test('alleen volgers met reistoegang krijgen een melding bij directe en geplande publicatie', {skip:!allowed,timeout:65000},async()=>{
   const ready=await result<{isolatedDevelopment:boolean}>('/health');

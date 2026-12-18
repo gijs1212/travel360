@@ -98,10 +98,12 @@ export async function purgeAccount(uid:string){
     await remove('uploads',file.$id);
   }
   if(person?.value.avatarId)await upstream('/storage/buckets/'+playbackBucket+'/files/'+person.value.avatarId,{method:'DELETE'}).catch(error=>{if((error as {status:number}).status!==404)throw error;});
+  const mediaIDs=new Set(files.map(entry=>entry.value.mediaId));
   for(const entry of await listAll<{trip?:Trip;by?:string}>('audit',{state:'history'})){
     const snapshot=entry.value.trip;
     if(!snapshot)continue;
-    const mediaIDs=new Set(files.map(entry=>entry.value.mediaId));
+    if(entry.actor!==uid&&entry.value.by!==uid&&snapshot.ownerId!==uid&&!snapshot.members.some(member=>member.uid===uid)&&
+      !snapshot.days.some(day=>day.activities.some(activity=>activity.authorId===uid||activity.media.some(media=>mediaIDs.has(media.id)))))continue;
     const cleaned={...snapshot,members:snapshot.members.filter(member=>member.uid!==uid),days:snapshot.days.map(day=>({...day,activities:day.activities.map(activity=>({
       ...activity,authorId:activity.authorId===uid?'deleted-user':activity.authorId,media:activity.media.filter(media=>!mediaIDs.has(media.id)),
     }))}))};

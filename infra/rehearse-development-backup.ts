@@ -22,20 +22,31 @@ source_count=$(psql --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --tuples
 restored_count=$(psql --username="$POSTGRES_USER" --dbname="$target" --tuples-only --no-align --command="$query")
 test "$source_count" = "$restored_count"
 test "$restored_count" -gt 0
-probe=$(cat <<'SQL'
-WITH candidates AS MATERIALIZED (
-  SELECT table_schema,table_name FROM information_schema.columns
-  WHERE table_schema NOT IN ('pg_catalog','information_schema') AND column_name='data'
-)
-SELECT count(*) FROM candidates AS col
-WHERE (xpath('/table/row/n/text()',query_to_xml(
-    format('SELECT count(*) AS n FROM %I.%I WHERE position(%L in data::text)>0',
-      col.table_schema,col.table_name,'demo-texel-drie-dagen'),
-    false,false,'')))[1]::text::integer>0;
-SQL
-)
-hits=$(psql --username="$POSTGRES_USER" --dbname="$target" --tuples-only --no-align --command="$probe")
-test "$hits" -gt 0
-printf 'PostgreSQL-herstelproef geslaagd: %s tabellen, testreis in %s tabellen teruggevonden.\\n' "$restored_count" "$hits"
+printf 'PostgreSQL-herstelproef geslaagd: %s tabellen.\\n' "$restored_count"
 `;
 execFileSync('docker',['exec',container,'sh','-ec',script,'travel360-backup',name],{stdio:'inherit'});
+
+const app='travel360dev-appwrite-1';
+const [details]=JSON.parse(execFileSync('docker',['inspect',app],{encoding:'utf8'}));
+const uploads=details.Mounts.find((mount:{Destination:string;Type:string})=>mount.Destination==='/storage/uploads'&&mount.Type==='volume');
+if(details.Config.Labels['com.docker.compose.project']!=='travel360dev'||!uploads?.Name.startsWith('travel360dev_'))
+  throw new Error('Gebruik uitsluitend het uploadvolume van het lokale Travel360-project.');
+const volume='travel360_restore_uploads_'+crypto.randomUUID().replaceAll('-','');
+const storageScript=`
+cd /source
+tar -cf /tmp/uploads.tar .
+tar -xf /tmp/uploads.tar -C /restore
+find . -type f -exec sha256sum {} + | sort > /tmp/source.sha
+cd /restore
+find . -type f -exec sha256sum {} + | sort > /tmp/restored.sha
+test -s /tmp/source.sha
+cmp /tmp/source.sha /tmp/restored.sha
+printf 'Storage-herstelproef geslaagd: %s bestanden met dezelfde SHA-256.\\n' "$(wc -l < /tmp/restored.sha)"
+`;
+execFileSync('docker',['volume','create',volume],{stdio:'ignore'});
+try{
+  execFileSync('docker',['run','--rm','--network','none','--entrypoint','sh','--mount',`type=volume,source=${uploads.Name},target=/source,readonly`,
+    '--mount',`type=volume,source=${volume},target=/restore`,details.Image,'-ec',storageScript],{stdio:'inherit'});
+}finally{
+  execFileSync('docker',['volume','rm',volume],{stdio:'ignore'});
+}

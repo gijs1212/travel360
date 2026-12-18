@@ -78,7 +78,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
   }
   useEffect(()=>{
     if(!finished&&slide)progress(slide,false);
-    if(!finished&&(slide.kind==='route'||slide.kind==='text'||(slide.kind==='cover'&&!coverUrl)))setReady(true);
+    if(!finished&&(slide.kind==='route'||slide.kind==='places'||slide.kind==='text'||(slide.kind==='cover'&&!coverUrl)))setReady(true);
   },[index]);
   useEffect(()=>{
     const subscription=AppState.addEventListener('change',state=>setAwake(state==='active'));
@@ -123,6 +123,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
           {slide.kind==='cover'&&<>{coverUrl&&<Image source={{uri:coverUrl,headers}} resizeMode="cover" style={styles.cover} onLoad={()=>setReady(true)} onError={()=>setReady(true)}/>}
             <Text style={styles.coverTitle}>{slide.title}</Text><Text style={styles.secondary}>{slide.subtitle}</Text></>}
           {slide.kind==='text'&&<View style={styles.textCard}><Text style={styles.title}>{slide.title}</Text><Text style={styles.text}>{slide.text}</Text></View>}
+          {slide.kind==='places'&&<View style={styles.textCard}><Text style={styles.title}>{slide.title}</Text><Text style={styles.text}>{slide.places.length} op de webkaart</Text></View>}
           {slide.kind==='route'&&<RouteMap routes={slide.routes} mapStyle={mapStyle} fraction={reduce||!settings.autoplay?1:fraction}/>}
           {slide.kind==='asset'&&assetUrl&&<>{slide.asset.type==='photo'?<Image accessibilityLabel={slide.asset.caption||slide.title} source={{uri:assetUrl,headers}} resizeMode="contain" style={styles.image} onLoad={()=>setReady(true)} onError={()=>setError(true)}/>:
             <Media mediaUrl={assetUrl} mediaType={slide.asset.type} sessionToken={headers?token:undefined} style={styles.image}

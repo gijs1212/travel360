@@ -110,10 +110,11 @@ img{display:block;max-width:100%}
 .settings-account-details{margin-top:16px}
 .settings-account-details>.surface{margin-block:12px}
 .photo-tools{margin-bottom:20px}
-.photo-tools>.upload-label,.photo-tools details,.photo-tools-controls,.photo-tools>.timeline-map{margin-block:10px}
-.photo-tools-controls{flex-wrap:wrap;align-items:end}
-.photo-tools-controls>label{min-width:min(100%,150px)}
-.photo-tools details>ul{max-height:14rem;overflow:auto;padding-inline-start:24px}
+.photo-tools>.upload-label,.photo-tools>.photo-places{margin-block:10px}
+.photo-tools>ul{max-height:14rem;overflow:auto;padding-inline-start:24px}
+.photo-places{width:min(100%,760px);margin-inline:auto;text-align:center}
+.photo-places>svg,.photo-places>.profile-map{display:block;width:100%;height:min(40svh,360px);border-radius:16px;background:var(--sage);color:var(--primary)}
+.photo-places>p{margin-top:5px}
 @media(max-width:700px){.settings-grid{grid-template-columns:1fr}}
 .sessions{max-width:760px}
 .sessions ul{list-style:none;padding:0;margin:0 0 12px}
@@ -187,6 +188,11 @@ img{display:block;max-width:100%}
 .modal::backdrop{background:#141c18aa}
 .modal.wide-modal{width:760px}
 .editor,.account-form{display:grid;gap:13px;padding:clamp(14px,3vw,26px)}
+.new-trip-picker .trip-choice{display:grid;grid-template-columns:42px minmax(0,1fr) 17px;align-items:center;text-align:left;gap:12px;padding:14px;border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--text);cursor:pointer;transition:background .15s,border-color .15s}
+.new-trip-picker .trip-choice:hover,.new-trip-picker .trip-choice:focus-visible{background:var(--subtle);border-color:var(--primary)}
+.trip-choice-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:var(--subtle);color:var(--primary)}
+.trip-choice strong{display:block;font-size:15px;margin-bottom:3px}
+.trip-choice small{display:block;color:var(--muted);font-size:13px;line-height:1.5;font-weight:400}
 .editor-fields{display:grid;gap:13px;padding:0;border:0;margin:0;min-width:0}
 .upload-progress{display:grid;gap:7px;padding:12px 0;border-top:1px solid var(--border);font-size:13px}
 .upload-progress progress{width:100%;accent-color:var(--primary)}
@@ -194,6 +200,14 @@ img{display:block;max-width:100%}
 .dialog-heading p{margin-top:4px;font-size:14px}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 13px}
 .span-all{grid-column:1/-1}
+.trip-form-heading{margin-top:13px;padding-top:13px;border-top:1px solid var(--border)}
+.trip-form-heading:first-child{margin-top:0;padding-top:0;border:0}
+.trip-form-heading h3{margin:0 0 3px;font-size:16px}
+.trip-form-heading p,.trip-field-help{font-size:13px;line-height:1.5;color:var(--muted);margin:0}
+.trip-field-help{align-self:end;padding-bottom:5px}
+.trip-save-help{border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:13px;color:var(--muted)}
+.trip-save-help summary{cursor:pointer;color:var(--text);font-weight:620}
+.trip-save-help p{margin:8px 0 0;font-size:13px;line-height:1.5}
 label{display:grid;gap:4px;font-size:13px;font-weight:620}
 input,select,textarea{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:2px;background:var(--surface);color:var(--text);min-height:39px}
 textarea{resize:vertical}
