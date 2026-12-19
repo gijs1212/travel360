@@ -12,8 +12,8 @@ import java.util.zip.ZipFile
 class LocalLibrary(private val context: Context) {
     private val directory = File(context.filesDir, "local-travel").apply { mkdirs() }
     private val safeKey = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,35}")
-    private val mediaPath = Regex("media/[A-Za-z0-9_-]{1,36}\\.(jpg|png|webp|mp4)")
-    private val originalPath = Regex("originals/[A-Za-z0-9_-]{1,36}\\.(jpg|png|webp|mp4)")
+    private val mediaPath = Regex("media/[A-Za-z0-9_-]{1,36}\\.(jpg|png|webp|mp4|mov|webm|mkv|avi|mpg)")
+    private val originalPath = Regex("originals/[A-Za-z0-9_-]{1,36}\\.(jpg|png|webp|mp4|mov|webm|mkv|avi|mpg)")
     private val maxTotal = 1024L * 1024 * 1024
     private val maxFile = 256L * 1024 * 1024
 
@@ -147,7 +147,7 @@ class LocalLibrary(private val context: Context) {
         return File(directory, key)
     }
 
-    private fun mime(ext: String): String? = mapOf("jpg" to "image/jpeg", "png" to "image/png", "webp" to "image/webp", "mp4" to "video/mp4")[ext]
+    private fun mime(ext: String): String? = mapOf("jpg" to "image/jpeg", "png" to "image/png", "webp" to "image/webp", "mp4" to "video/mp4", "mov" to "video/quicktime", "webm" to "video/webm", "mkv" to "video/x-matroska", "avi" to "video/x-msvideo", "mpg" to "video/mpeg")[ext]
 
     private fun validMedia(file: File, extension: String): Boolean {
         val header = ByteArray(16)
@@ -158,6 +158,10 @@ class LocalLibrary(private val context: Context) {
             "png" -> (header[0].toInt() and 255) == 137 && text.substring(1, 4) == "PNG"
             "webp" -> text.startsWith("RIFF") && text.substring(8, 12) == "WEBP"
             "mp4" -> text.substring(4, 8) == "ftyp"
+            "mov" -> text.substring(4, 8) in setOf("ftyp", "moov", "mdat", "wide", "free")
+            "webm", "mkv" -> header.take(4).map { it.toInt() and 255 } == listOf(0x1a,0x45,0xdf,0xa3)
+            "avi" -> text.startsWith("RIFF") && text.substring(8,12) == "AVI "
+            "mpg" -> header[0] == 0.toByte() && header[1] == 0.toByte() && header[2] == 1.toByte() && (header[3].toInt() and 255) in setOf(0xba,0xb3)
             else -> false
         }
     }

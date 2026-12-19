@@ -1,5 +1,5 @@
 import type {Profile,Upload} from './access.ts';
-import {atomic,call,create,HttpError,list,listAll,need,row,update} from './appwrite.ts';
+import {atomic,call,create,HttpError,list,listAll,need,row,update,database,type Table} from './appwrite.ts';
 
 type User={$id:string;name:string;status:boolean;emailVerification:boolean;labels?:string[]};
 const formatUser=(user:User)=>({id:user.$id,name:user.name,enabled:user.status,verified:user.emailVerification,admin:user.labels?.includes('travel360admin')??false});
@@ -56,7 +56,7 @@ export async function retryUpload(id:string,actor:string){
   await atomic(async tx=>{
     const prior=await row<Upload>('uploads',id,tx);
     need(prior?.state==='failed'&&prior.value.received===prior.value.total,409,'Alleen een volledige upload met mislukte verwerking kan opnieuw worden verwerkt.');
-    await update('uploads',id,{...prior.value,state:'queued',updatedAt:new Date().toISOString()},{scope:prior.scope,actor:prior.actor,state:'queued'},tx);
+    await update('uploads',id,{...prior.value,state:'queued',processingAttempts:undefined,processingRetryAt:undefined,updatedAt:new Date().toISOString()},{scope:prior.scope,actor:prior.actor,state:'queued'},tx);
     await create('audit',crypto.randomUUID(),{action:'retry-upload',at:new Date().toISOString()},{scope:id,actor,state:'admin-action'},tx);
   });
 }
@@ -64,4 +64,18 @@ export async function retryUpload(id:string,actor:string){
 export async function adminAudit(cursor?:string){
   const entries=await list<{action:string;at:string;reason?:string}>('audit',{state:'admin-action'},26,cursor,'newest');
   return {entries:entries.slice(0,25).map(item=>({id:item.$id,actor:item.actor,target:item.scope,...item.value})),next:entries.length>25?entries[24].$id:undefined};
+}
+
+export async function adminSummary(){
+  async function count(table:Table,state?:string){
+    const query=new URLSearchParams();
+    query.append('queries[]',JSON.stringify({method:'limit',values:[1]}));
+    if(state)query.append('queries[]',JSON.stringify({method:'equal',attribute:'state',values:[state]}));
+    const result=await call<{total:number}>('/tablesdb/'+database+'/tables/'+table+'/rows?'+query);
+    return result.total;
+  }
+  const pendingReports=await count('reports','open'),privacyRequests=await count('reports','privacy');
+  const users=await count('profiles','active'),publicTrips=await count('trips','public'),privateTrips=await count('trips','private'),friendsTrips=await count('trips','friends'),draftTrips=await count('trips','draft');
+  const waiting=await count('uploads','receiving'),queued=await count('uploads','queued'),processing=await count('uploads','processing'),failed=await count('uploads','failed'),ready=await count('uploads','ready'),adaptive=await count('uploads','adaptive');
+  return {pendingReports,privacyRequests,users,publicTrips,privateTrips,friendsTrips,draftTrips,waiting,queued,processing,failed,ready,adaptive,uptimeSeconds:Math.floor(process.uptime()),memoryBytes:process.memoryUsage().rss,checkedAt:new Date().toISOString()};
 }

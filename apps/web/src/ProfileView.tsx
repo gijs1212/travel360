@@ -1,12 +1,12 @@
 import {useEffect,useState,type ReactNode} from 'react';
-import {Copy,QrCode} from 'lucide-react';
+import {Copy,QrCode,Pencil} from 'lucide-react';
 import {api} from './api.ts';
 import {QRCode} from './QRCode.tsx';
 import {profilePath} from './navigation.ts';
 import type {UserProfile} from '../../../packages/profile.ts';
 import type {Trip} from '../../../packages/domain.ts';
 import {ProfileStats} from './ProfileStats.tsx';
-export function ProfileView({uid,viewer,open,styleURL,renderTrip}:{uid:string;viewer?:string;open:(trip:Trip)=>void;styleURL?:string;renderTrip:(trip:Trip)=>ReactNode}){
+export function ProfileView({uid,viewer,open,styleURL,renderTrip,edit}:{uid:string;viewer?:string;open:(trip:Trip)=>void;styleURL?:string;renderTrip:(trip:Trip)=>ReactNode;edit?:()=>void}){
   const [data,setData]=useState<{profile:UserProfile;trips:Trip[]}>();
   const [people,setPeople]=useState<UserProfile[]>([]);
   const [tab,setTab]=useState<'trips'|'followers'|'following'|'friends'>('trips');
@@ -16,14 +16,20 @@ export function ProfileView({uid,viewer,open,styleURL,renderTrip}:{uid:string;vi
   const [reported,setReported]=useState(false);
   const [stats,setStats]=useState(false);
   const url=location.origin+profilePath(uid);
-  useEffect(()=>{setError('');void api<typeof data>('/profiles/'+uid).then(setData).catch(error=>setError(error.message));},[uid]);
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    let current=true;setError('');setData(undefined);
+    void api<{profile:UserProfile;trips:Trip[]}>('/profiles/'+uid).then(value=>{if(current)setData(value);}).catch(error=>{if(current)setError(error.message);});
+    return()=>{current=false;};
+  },[uid,viewer,retry]);
   useEffect(()=>{
     setPeople([]);setError('');
     if(tab!=='trips')void api<UserProfile[]>('/profiles/'+uid+'/'+tab).then(setPeople).catch(error=>setError(error.message));
-  },[uid,tab]);
+  },[uid,tab,viewer]);
   return <section className="profile-page"><header className="profile-header">
     {data?.profile.avatarId&&<img className="profile-photo" src={'/api/v1/profiles/'+uid+'/avatar'} alt="Profielfoto"/>}
     <div><h1>{data?.profile.name??'Profiel'}</h1>{data?.profile.bio&&<p>{data.profile.bio}</p>}</div>
+    {uid===viewer&&edit&&<button className="button outline small" onClick={edit}><Pencil size={16}/> Profiel bewerken</button>}
     </header>
     {!data&&!error&&<div className="loading-cards" role="status" aria-label="Profiel laden"><span/></div>}
     {data&&viewer&&uid!==viewer&&<details><summary>Profiel melden</summary><form onSubmit={event=>{
@@ -41,7 +47,7 @@ export function ProfileView({uid,viewer,open,styleURL,renderTrip}:{uid:string;vi
     </div>}
     {data&&viewer&&<div className="filters">{(['trips','followers','following','friends'] as const).map(key=><button key={key} className={tab===key?'selected':''} onClick={()=>setTab(key)}>{{trips:'Reizen',followers:'Volgers',following:'Volgt',friends:'Vrienden'}[key]}</button>)}</div>}
     {data&&(viewer===uid||data.profile.showStats)&&<><button className="button outline small" aria-expanded={stats} onClick={()=>setStats(value=>!value)}>Wereldkaart en statistieken</button>{stats&&<ProfileStats trips={data.trips} styleURL={styleURL} open={open}/>}</>}
-    {error&&<p className="error" role="alert">{error}</p>}
+    {error&&<div className="inline"><p className="error" role="alert">{error}</p><button className="button outline small" onClick={()=>setRetry(value=>value+1)}>Opnieuw proberen</button></div>}
     {tab==='trips'?<div className="cards">{data?.trips.map(renderTrip)}</div>:<div className="surface">{people.map(person=><p className="person" key={person.uid}>{person.name}</p>)}</div>}
   </section>;
 }

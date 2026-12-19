@@ -1,3 +1,4 @@
+import {mediaExtension} from '../../packages/media';
 import React,{useEffect,useRef,useState} from 'react';
 import {Alert,AppState,NativeModules,PermissionsAndroid,Platform,Pressable,ScrollView,StatusBar,StyleSheet,Switch,Text,TextInput,View,useColorScheme} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -19,7 +20,7 @@ type Device={
   selectMedia:()=>Promise<{uri:string;mime:Asset['mime'];name:string}|null>;uploadMedia:(trip:string,asset:string,uri:string)=>Promise<void>;
 };
 const device=NativeModules.TravelDevice as Device|undefined;
-const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','video/mp4':'mp4'};
+const ext=mediaExtension;
 
 async function request<T>(base:string,path:string,session?:string|null,method='GET',body?:unknown):Promise<T>{
   const response=await fetch(base+path,{method,headers:{'X-Travel360-Native':'1',...(session?{Authorization:'Bearer '+session}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});

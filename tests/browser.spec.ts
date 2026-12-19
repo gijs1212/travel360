@@ -1,3 +1,4 @@
+import UTIF from 'utif';
 import {test,expect,request,devices,type APIRequestContext,type Page,type Locator} from '@playwright/test';
 import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipReader,ZipWriter} from '@zip.js/zip.js';
 import {createHash} from 'node:crypto';
@@ -112,6 +113,32 @@ test('het voorblad opent beide eigen volglijsten en een toegankelijk profiel',as
   await expect(page.getByRole('link',{name:/profiel\/viewer-home/})).toHaveAttribute('href',/\/profiel\/viewer-home$/);
 });
 
+test('eigen privéprofiel herstelt na sessieladen en kan rechtstreeks worden bewerkt',async({page})=>{
+  let signedIn=false;
+  let profile={uid:'profile-owner',name:'Reiziger',bio:'',language:'nl',visibility:'private',showStats:true};
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/v1/account'){await new Promise(resolve=>setTimeout(resolve,300));signedIn=true;return route.fulfill({json:{id:profile.uid,name:profile.name,email:'owner@example.test',verified:true}});}
+    if(path==='/api/v1/profiles/profile-owner')return signedIn?route.fulfill({json:{profile,trips:[]}}):route.fulfill({status:404,json:{error:'Dit profiel is niet beschikbaar.'}});
+    if(path==='/api/v1/account/profile'){
+      if(route.request().method()==='PUT')profile={...profile,...route.request().postDataJSON()};
+      return route.fulfill({json:profile});
+    }
+    if(path==='/api/v1/feed')return route.fulfill({json:{trips:[],progress:{}}});
+    return route.fulfill({json:[]});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/profiel/profile-owner');
+  await expect(page.getByRole('heading',{name:'Reiziger'})).toBeVisible();
+  await page.getByRole('button',{name:'Profiel bewerken',exact:true}).click();
+  await expect(page).toHaveURL(/\?bewerken=1$/);
+  await page.getByLabel('Weergavenaam').fill('Nieuwe naam');
+  await page.getByRole('button',{name:'Profiel opslaan'}).click();
+  await expect(page.getByText('Profiel opgeslagen.')).toBeVisible();
+  await page.getByRole('button',{name:'Profiel bekijken',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Nieuwe naam'})).toBeVisible();
+});
+
 test('beheerder kan een verzoek in het beheerscherm afhandelen',async({page})=>{
   let resolved=false;
   await page.route('**/api/v1/**',route=>{
@@ -130,6 +157,7 @@ test('beheerder kan een verzoek in het beheerscherm afhandelen',async({page})=>{
   await expect(page.getByRole('button',{name:'Mijn account'})).toBeVisible();
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
   await expect(page.getByRole('heading',{name:'Beheer',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Meldingen',exact:true}).last().click();
   await expect(page.getByRole('heading',{name:'Exportverzoek'})).toBeVisible();
   await page.getByLabel('Afhandeling').fill('Export is uitgelegd.');
   await page.getByRole('button',{name:'Afhandelen',exact:true}).click();
@@ -466,7 +494,9 @@ test('geselecteerde media zijn samen te kopiëren en te verplaatsen',async({page
   await page.getByLabel('Dagnaam').fill('Dag een');
   await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
   await page.getByLabel('Naam activiteit').fill('Eerste activiteit');
-  await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles(resolve('apps/web/public/icon-192.png'));
+  const tiffPhoto=Buffer.from(UTIF.encodeImage(new Uint8Array(16*16*4).fill(200),16,16));
+  await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles({name:'proef.tiff',mimeType:'image/tiff',buffer:tiffPhoto});
+  await expect(page.getByText('proef.jpg',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
   await page.getByLabel('Naam activiteit').nth(1).fill('Tweede activiteit');
   await page.getByRole('dialog').getByRole('button',{name:'Mediaoverzicht',exact:true}).click();
@@ -540,8 +570,12 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await expect(player.getByRole('heading',{name:'Dag 1'})).toBeVisible();
   await next.click();
   await expect(player.locator('img')).toHaveCount(1);
-  await next.click();
+  await player.getByRole('button',{name:'Op televisie bekijken'}).click();
+  await expect(player).toHaveClass(/presenting/);
+  await page.keyboard.press('ArrowRight');
   await expect(player.locator('video.regular-video')).toBeVisible();
+  await player.getByRole('button',{name:'TV-melding sluiten'}).click();
+  await player.getByRole('button',{name:'Presentatiemodus'}).click();
   await expect(player.locator('video.regular-video')).toHaveAttribute('poster',/^blob:/u);
   await expect.poll(()=>player.locator('video').evaluate(video=>(video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
   const failedVideo=await player.locator('video.regular-video').elementHandle();

@@ -79,7 +79,9 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
             require(connection.responseCode == 200) { "Log opnieuw in." }
             val account = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             vault.write(token)
-            account.getString("id")
+            val uid = account.getString("id")
+            GpsUploadJob.schedule(context, uid)
+            uid
         } finally { connection.disconnect() }
     }
 

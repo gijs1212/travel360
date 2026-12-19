@@ -582,3 +582,9 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
 .location-picker{min-width:0;display:grid;gap:6px}.location-picker input{flex:1;min-width:0}.location-results{display:grid;gap:4px;padding:8px;border:1px solid var(--border);border-radius:12px}.location-results button{display:flex;align-items:center;text-align:left;gap:8px;border:0;background:transparent;color:inherit;padding:8px;border-radius:8px}.location-results button:hover{background:var(--sage)}.publication-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.trip-countdown{font-size:1.15rem;font-weight:600}.trip-countdown strong{font-size:1.5rem}
 
 .live-trip-map{margin-block:16px;display:grid;gap:12px}.live-map{height:clamp(280px,48vh,480px);width:100%;border-radius:16px;overflow:hidden}.live-map-marker{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#416b54;color:white;border:2px solid white;font-weight:700;box-shadow:0 2px 6px #0005}
+
+.admin-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-block:14px}.admin-metrics .surface{display:grid;text-align:left;gap:4px;padding:14px}.admin-metrics strong{font-size:25px}.profile-header>button{margin-left:auto;white-space:normal}
+
+.tv-notice{position:absolute;bottom:84px;left:50%;transform:translateX(-50%);width:min(92%,560px);display:flex;align-items:center;gap:12px;padding:12px 16px;border-radius:14px;background:#1a1c1cf2;color:white;z-index:5}.tv-notice span{flex:1}.presenting button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+
+.privacy-page{display:grid;gap:14px;max-width:760px;margin:12px auto}.privacy-page p{line-height:1.55}.privacy-page form{display:grid;gap:12px}.privacy-page>button{justify-self:start}

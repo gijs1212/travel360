@@ -1,3 +1,4 @@
+import {mediaMimes,mediaExtension,validSignature} from '../packages/media.ts';
 import {Blob as NodeBlob} from 'node:buffer';
 import {createHash} from 'node:crypto';
 import type {IncomingMessage} from 'node:http';
@@ -14,8 +15,8 @@ export function partId(id:string,index:number){return keyFor(id,'storage-part-v1
 export function physicalIds(id:string,total:number,split?:boolean){
   return split?Array.from({length:Math.ceil(total/maxChunk)},(_,index)=>partId(id,index)):[id];
 }
-export const validMimes=['image/jpeg','image/png','image/webp','video/mp4'] as const;
-export const fileExt:Record<string,string>={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','video/mp4':'mp4','video/mp2t':'ts'};
+export const validMimes=mediaMimes;
+export const fileExt:Record<string,string>={...mediaExtension,'video/mp2t':'ts'};
 export const originalBucket='travel360-originals';
 export const playbackBucket='travel360-playback';
 
@@ -30,17 +31,10 @@ export async function bytes(request:IncomingMessage,max:number):Promise<Uint8Arr
   }
   return Uint8Array.from(Buffer.concat(chunks,size));
 }
-function signature(data:Uint8Array,mime:string){
-  const block=Buffer.from(data.subarray(0,16));
-  return mime==='image/jpeg'?block[0]===255&&block[1]===216&&block[2]===255
-    :mime==='image/png'?block[0]===137&&block.toString('ascii',1,4)==='PNG'
-    :mime==='image/webp'?block.toString('ascii',0,4)==='RIFF'&&block.toString('ascii',8,12)==='WEBP'
-    :mime==='video/mp4'?block.toString('ascii',4,8)==='ftyp':false;
-}
 export async function writeChunk(bucket:string,id:string,mime:string,data:Uint8Array<ArrayBuffer>,start:number,total:number){
   const form=new FormData();
   form.set('fileId',id);
-  form.append('file',new NodeBlob([data],{type:mime}) as Blob,id+'.'+fileExt[mime]);
+  form.append('file',new NodeBlob([data],{type:mime}) as Blob,id+'.'+(bucket===originalBucket&&mime.startsWith('video/')?'mp4':fileExt[mime]));
   const headers=new Headers({'Content-Range':'bytes '+start+'-'+(start+data.length-1)+'/'+total});
   if(start>0)headers.set('X-Appwrite-ID',id);
   await upstream('/storage/buckets/'+bucket+'/files',{method:'POST',headers,body:form,signal:AbortSignal.timeout(90000)});
@@ -139,7 +133,7 @@ export async function receive(request:IncomingMessage,tripId:string,mediaId:stri
     }else need(start===0,409,'Begin bij het eerste uploaddeel.');
     const data=await bytes(request,end-start+1);
     need(data.length===end-start+1,400,'Onvolledig uploaddeel.');
-    if(start===0)need(signature(data,mime),415,'Dit bestand komt niet overeen met het opgegeven mediatype.');
+    if(start===0)need(validSignature(data,mime),415,'Dit bestand komt niet overeen met het opgegeven mediatype.');
     const base:Upload=previous??{tripId,mediaId,owner:uid,mime,total,received:0,state:'receiving',originalId:id,originalSplit:needsSplit(total),updatedAt:new Date().toISOString()};
     if(!previous)await put('uploads',id,base,{scope:tripId,actor:uid,state:base.state});
     await writeLogicalChunk(originalBucket,base.originalId,mime,data,start,total,base.originalSplit);

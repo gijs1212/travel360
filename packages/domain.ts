@@ -1,3 +1,4 @@
+import {mediaMimes} from './media.ts';
 import {localTripDate} from './publication.ts';
 import {z} from 'zod';
 import {tripSlug} from './links.ts';
@@ -25,7 +26,7 @@ export const route = z.object({
   networkMatch:z.enum(['full','partial']).optional(),
 });
 export const asset = z.object({
-  id,sourceId:id.optional(), type:mediaType, caption:z.string().max(800), mime:z.enum(['image/jpeg','image/png','image/webp','video/mp4']),
+  id,sourceId:id.optional(), type:mediaType, caption:z.string().max(800), mime:z.enum(mediaMimes),
   alt:z.string().trim().max(250).optional(),tags,
   photoLocation:point.optional(),
   coverPosition:coverPosition.optional(),

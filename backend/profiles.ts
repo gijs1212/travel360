@@ -4,14 +4,20 @@ import {blocked,link,type Account,type Upload} from './access.ts';
 import type {Trip} from '../packages/domain.ts';
 import {originalBucket,playbackBucket,serve,deleteLogical} from './media.ts';
 
-export async function getProfile(uid:string,viewer?:string){
+export async function getProfile(uid:string,viewer?:string,ownName?:string){
   const record=await row<UserProfile>('profiles',uid);
+  if(!record&&uid===viewer&&ownName){
+    const restored=profile.parse({uid,name:ownName});
+    try{await create('profiles',uid,restored,{scope:'profiles',actor:uid,state:'active'});return restored;}
+    catch(error){if(!(error instanceof HttpError)||error.status!==409)throw error;return getProfile(uid,viewer);}
+  }
   need(record,404,'Dit profiel bestaat niet.');
   const result=profile.parse(record.value);
   const own=uid===viewer;
+  if(own)return result;
   const mutual=!!viewer&&await link(uid,viewer,'follow')&&await link(viewer,uid,'follow')&&!await blocked(uid,viewer);
   need(own||result.visibility==='public'||(result.visibility==='friends'&&mutual),404,'Dit profiel is niet beschikbaar.');
-  return own?result:{uid:result.uid,name:result.name,bio:result.bio,avatarId:result.avatarId,showStats:result.showStats};
+  return {uid:result.uid,name:result.name,bio:result.bio,avatarId:result.avatarId,showStats:result.showStats};
 }
 export async function relations(uid:string,kind:'followers'|'following'|'friends',viewer:string){
   await getProfile(uid,viewer);
@@ -33,7 +39,7 @@ export async function relations(uid:string,kind:'followers'|'following'|'friends
 export async function saveProfile(account:Account,input:unknown,session:string){
   const current=(await row('profiles',account.id))?.value??{uid:account.id,name:account.name};
   const next=profile.parse({...current as object,...input as object,uid:account.id});
-  await call('/account/name','PATCH',{name:next.name},{session});
+  if(next.name!==account.name)await call('/account/name','PATCH',{name:next.name},{session});
   await put('profiles',account.id,next,{scope:'profiles',actor:account.id,state:'active'});
   return next;
 }

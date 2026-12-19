@@ -1,7 +1,7 @@
 import {Select} from './Select.tsx';
 import {useEffect,useState} from 'react';
 import {api} from './api.ts';
-import {needsPhotoConversion,heicAsJpeg} from './photo-input.ts';
+import {heicAsJpeg} from './photo-input.ts';
 import type {UserProfile} from '../../../packages/profile.ts';
 type PrivacyRequest={id:string;type:'export'|'delete';status:string;createdAt:string;resolution?:string};
 export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void;signedOut:()=>void}){
@@ -9,14 +9,17 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
   const [requests,setRequests]=useState<PrivacyRequest[]>([]);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
+  const [privacyError,setPrivacyError]=useState('');
   const [busy,setBusy]=useState(false);
-  const refreshRequests=()=>api<PrivacyRequest[]>('/account/privacy-requests').then(setRequests).catch(error=>setError(error.message));
-  useEffect(()=>{void api<UserProfile>('/account/profile').then(setProfile).catch(error=>setError(error.message));void refreshRequests();},[]);
+  const refreshRequests=()=>api<PrivacyRequest[]>('/account/privacy-requests').then(value=>{setRequests(value);setPrivacyError('');}).catch(error=>setPrivacyError(error.message));
+  const [loading,setLoading]=useState(true);
+  async function loadProfile(){setLoading(true);setError('');try{setProfile(await api<UserProfile>('/account/profile'));}catch(error){setError((error as Error).message);}finally{setLoading(false);}}
+  useEffect(()=>{void loadProfile();void refreshRequests();},[]);
   async function photo(file?:File){
     if(!file)return;
     setBusy(true);setError('');
     try{
-      if(needsPhotoConversion(file))file=await heicAsJpeg(file);
+      file=await heicAsJpeg(file,1024);
       if(file.size>5*1024*1024)throw new Error('Gebruik een afbeelding van maximaal 5 MB.');
       const response=await fetch('/api/v1/account/avatar',{method:'PUT',body:file,headers:{'Content-Type':file.type}});
       const result=await response.json();
@@ -24,7 +27,7 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
       setProfile(result);setMessage('Profielfoto opgeslagen.');
     }catch(error){setError((error as Error).message);}finally{setBusy(false);}
   }
-  return <section className="surface profile-settings"><h2>Account bewerken</h2>
+  return <section className="surface profile-settings"><h2>Account bewerken</h2>{loading&&<p role="status">Profiel laden…</p>}{!loading&&!profile&&<button className="button outline" onClick={()=>void loadProfile()}>Profiel opnieuw laden</button>}
     {profile&&<form onSubmit={event=>{
       event.preventDefault();setBusy(true);setError('');
       void api<UserProfile>('/account/profile','PUT',profile).then(saved=>{setProfile(saved);updated(saved.name);setMessage('Profiel opgeslagen.');})
@@ -46,7 +49,7 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
       void api('/account/password','PATCH',{oldPassword:data.oldPassword,password:data.password}).then(()=>{form.reset();setMessage('Wachtwoord gewijzigd.');}).catch(error=>setError(error.message)).finally(()=>setBusy(false));
     }}><h3>Wachtwoord wijzigen</h3><label>Huidig wachtwoord<input name="oldPassword" type="password" autoComplete="current-password" required/></label><label>Nieuw wachtwoord<input name="password" type="password" minLength={8} autoComplete="new-password" required/></label><label>Herhaal nieuw wachtwoord<input name="confirmation" type="password" minLength={8} autoComplete="new-password" required/></label><button className="button outline" disabled={busy}>Wachtwoord wijzigen</button></form>
     {error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-    <details className="privacy-options"><summary>Mijn gegevens en privacy</summary>
+    <details className="privacy-options"><summary>Mijn gegevens en privacy</summary>{privacyError&&<p className="error" role="alert">{privacyError}</p>}
       <p>Download je accountgegevens. De download bevat verwijzingen naar je toegestane reisarchieven en eigen originele media.</p>
       <a className="button outline" href="/api/v1/account/export" download>Accountgegevens downloaden</a>
       <form onSubmit={event=>{

@@ -9,8 +9,8 @@ const item=z.object({
 export const manifest = z.object({
   schemaVersion:z.literal(1),
   trip,
-  files:z.array(item.extend({path:z.string().regex(/^media\/[A-Za-z0-9_-]{1,36}\.(jpg|png|webp|mp4)$/)})).max(2000),
-  originals:z.array(item.extend({path:z.string().regex(/^originals\/[A-Za-z0-9_-]{1,36}\.(jpg|png|webp|mp4)$/)})).max(2000).optional(),
+  files:z.array(item.extend({path:z.string().regex(/^media\/[A-Za-z0-9_-]{1,36}\.(jpg|png|webp|mp4|mov|webm|mkv|avi|mpg)$/)})).max(2000),
+  originals:z.array(item.extend({path:z.string().regex(/^originals\/[A-Za-z0-9_-]{1,36}\.(jpg|png|webp|mp4|mov|webm|mkv|avi|mpg)$/)})).max(2000).optional(),
 });
 export type Manifest = z.infer<typeof manifest>;
 

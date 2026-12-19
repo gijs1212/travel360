@@ -2,6 +2,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -17,6 +18,7 @@
       android:theme="@style/AppTheme"
       android:usesCleartextTraffic="${usesCleartextTraffic}"
       android:supportsRtl="true">
+      <service android:name=".GpsUploadJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
       <service android:name=".TrackingService" android:foregroundServiceType="location" android:exported="false" />
       <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
       <service android:name=".DayMessaging" android:exported="false">

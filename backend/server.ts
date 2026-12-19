@@ -16,7 +16,7 @@ import {atomic,available,call,create,HttpError,isolatedDevelopment,keyFor,list,l
 import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile,type Relationship,type Upload} from './access.ts';
 import {bytes,originalBucket,playbackBucket,receive,serve,serveLogical} from './media.ts';
 import {exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
-import {adminAudit,adminUploads,adminUsers,changeUserStatus,retryUpload} from './admin.ts';
+import {adminAudit,adminUploads,adminUsers,adminSummary,changeUserStatus,retryUpload} from './admin.ts';
 import {exportMovie} from './movie.ts';
 import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,privacyRequest,purgeAccount,relations,saveProfile} from './profiles.ts';
 import {makeAvatar} from './avatar.ts';
@@ -189,11 +189,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
     if(second==='audit'&&!action&&method==='GET')return json(res,await adminAudit(cursor));
     if(second==='exports'&&!action&&method==='GET')return json(res,await exportOverview());
-    if(second==='summary'&&method==='GET'){
-      const reports=await listAll('reports',{});
-      return json(res,{pendingReports:reports.filter(report=>report.state==='open').length,
-        privacyRequests:reports.filter(report=>report.state==='privacy').length});
-    }
+    if(second==='summary'&&method==='GET')return json(res,await adminSummary());
     if(second==='reports'&&!action&&method==='GET'){
       const reports=await listAll<Report>('reports',{});
       return json(res,reports.filter(report=>['open','privacy','resolved'].includes(report.state)).map(report=>({
@@ -240,7 +236,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       await pipeline(Readable.fromWeb(photo.body as NodeReadableStream<Uint8Array>),res);return;
     }
     if(action&&['followers','following','friends'].includes(action))return json(res,await relations(uid,action as 'followers'|'following'|'friends',actor(account).id));
-    const person=await getProfile(uid,account?.id);
+    const person=await getProfile(uid,account?.id,account?.name);
     const trips=(await listAll<Trip>('trips',{actor:uid})).filter(entry=>entry.state!=='deleted');
     const visible=[];
     for(const entry of trips)if(await canSee(entry.value,account?.id))visible.push(await readable(entry.$id,account?.id));
@@ -301,7 +297,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   if(group==='account'){
     if(second==='profile'){
       const signedIn=actor(account);
-      if(method==='GET')return json(res,await getProfile(signedIn.id,signedIn.id));
+      if(method==='GET')return json(res,await getProfile(signedIn.id,signedIn.id,signedIn.name));
       if(method==='PUT')return json(res,await saveProfile(signedIn,await body(req,z.object({
         name:title.max(128),bio:z.string().max(1200),language:z.enum(['nl','en']),visibility:z.enum(['public','friends','private']),showStats:z.boolean(),
       })),session!));

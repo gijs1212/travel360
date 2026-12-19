@@ -22,7 +22,7 @@ export async function importArchive(file:File,options:{signal?:AbortSignal;progr
     let total=0;
     for await(const entry of zip.getEntriesGenerator()){
       signal?.throwIfAborted();
-      if(entry.directory || entry.encrypted || !/^(?:manifest\.json|(?:media|originals)\/[\w-]{1,36}\.(?:jpg|png|webp|mp4))$/.test(entry.filename)
+      if(entry.directory || entry.encrypted || !/^(?:manifest\.json|(?:media|originals)\/[\w-]{1,36}\.(?:jpg|png|webp|mp4|mov|webm|mkv|avi|mpg))$/.test(entry.filename)
         || files.has(entry.filename) || entry.uncompressedSize>maxEntry || files.size>=4001)
         throw new Error('Onveilige of ongeldige archiefstructuur.');
       total+=entry.uncompressedSize;

@@ -11,13 +11,47 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
 
-class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.db", null, 1) {
+class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE points (id TEXT PRIMARY KEY, uid TEXT NOT NULL, trip TEXT NOT NULL, share INTEGER NOT NULL, time INTEGER NOT NULL, payload TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE points (id TEXT PRIMARY KEY, uid TEXT NOT NULL, trip TEXT NOT NULL, share INTEGER NOT NULL, time INTEGER NOT NULL, payload TEXT NOT NULL, batch TEXT)")
         db.execSQL("CREATE INDEX points_account_time ON points(uid, time)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE points ADD COLUMN batch TEXT")
+    }
+
+    data class Batch(val id: String, val trip: String, val share: Boolean, val ids: List<String>, val points: JSONArray)
+
+    fun nextBatch(uid: String): Batch? {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var trip = ""; var share = false; var batchId: String? = null
+            val ids = mutableListOf<String>(); val points = JSONArray()
+            db.query("points", arrayOf("trip", "share", "batch"), "uid = ?", arrayOf(uid), null, null, "time ASC, id ASC", "1").use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                trip = cursor.getString(0); share = cursor.getInt(1) != 0; batchId = cursor.getString(2)
+            }
+            val existing = batchId
+            val where = if (existing == null) "uid = ? AND trip = ? AND share = ? AND batch IS NULL" else "uid = ? AND batch = ?"
+            val args = if (existing == null) arrayOf(uid, trip, if (share) "1" else "0") else arrayOf(uid, existing)
+            db.query("points", arrayOf("id", "payload"), where, args, null, null, "time ASC, id ASC", "100").use { cursor ->
+                while (cursor.moveToNext()) { ids.add(cursor.getString(0)); points.put(JSONObject(cursor.getString(1))) }
+            }
+            if (ids.isEmpty()) return null
+            val id = existing ?: UUID.randomUUID().toString()
+            if (existing == null) {
+                val markers = ids.joinToString(",") { "?" }
+                db.update("points", ContentValues().apply { put("batch", id) }, "uid = ? AND id IN ($markers)", (listOf(uid) + ids).toTypedArray())
+            }
+            db.setTransactionSuccessful()
+            return Batch(id, trip, share, ids, points)
+        } finally { db.endTransaction() }
+    }
+
+    fun hasPending(uid: String): Boolean = readableDatabase.query("points", arrayOf("id"), "uid = ?", arrayOf(uid), null, null, null, "1").use { it.moveToFirst() }
+
 
     fun insert(uid: String, trip: String, share: Boolean, location: Location) {
         val id = UUID.randomUUID().toString()

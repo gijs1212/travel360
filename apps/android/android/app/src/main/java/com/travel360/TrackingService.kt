@@ -16,12 +16,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import androidx.core.app.NotificationCompat
@@ -38,11 +35,26 @@ class TrackingService : Service(), LocationListener {
     private val syncExecutor = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var lastSync = 0L
     @Volatile private var syncingUid: String? = null
+    @Volatile private var waitingForInternet = false
+    @Volatile private var retryAt = 0L
+    private lateinit var connectivity: ConnectivityManager
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) { waitingForInternet = true; retryAt = 0L }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                waitingForInternet = true; retryAt = 0L
+            } else if (waitingForInternet && !syncExecutor.isShutdown) {
+                runCatching { syncExecutor.execute { runCatching { syncPending() } } }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         manager = getSystemService(LocationManager::class.java)
         store = TrackStore(this)
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        connectivity.registerDefaultNetworkCallback(networkCallback)
         syncExecutor.scheduleWithFixedDelay({ runCatching { syncPending() } }, 10, 15, TimeUnit.SECONDS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -79,6 +91,8 @@ class TrackingService : Service(), LocationListener {
                 uid = newUid
                 syncingUid = newUid
                 lastSync = SystemClock.elapsedRealtime()
+                waitingForInternet = GpsUploadSync.network(this) == null || store.hasPending(newUid)
+                retryAt = 0L
                 trip = newTrip
                 share = intent.getBooleanExtra("share", false)
                 paused = false
@@ -149,55 +163,31 @@ class TrackingService : Service(), LocationListener {
             if (meters / seconds > 370) return
         }
         store.insert(activeUid, activeTrip, share, location)
+        if (GpsUploadSync.network(this) == null) {
+            waitingForInternet = true
+            GpsUploadJob.schedule(this, activeUid)
+        }
         lastWrite = location.time
         last = Location(location)
     }
 
     private fun syncPending() {
         val account = syncingUid ?: return
-        val token = SessionVault(this).read() ?: return
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val network = connectivity.activeNetwork ?: return
-        val capabilities = connectivity.getNetworkCapabilities(network) ?: return
-        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+        val capabilities = GpsUploadSync.network(this)
+        if (capabilities == null) {
+            waitingForInternet = true
+            GpsUploadJob.schedule(this, account)
+            return
+        }
         val interval = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 120000L else 900000L
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSync < interval) return
-        lastSync = now
-        TrackStore(this).use { database ->
-            // Fixed batches remain in SQLite until the server confirms the deterministic batch ID.
-            repeat(8) {
-                val samples = JSONArray(database.pending(account))
-                if (samples.length() == 0 || syncingUid != account) return
-                val first = samples.getJSONObject(0)
-                val tripId = first.getString("tripId")
-                val share = first.getBoolean("share")
-                val points = JSONArray()
-                val ids = mutableListOf<String>()
-                for (i in 0 until samples.length()) {
-                    val sample = samples.getJSONObject(i)
-                    if (sample.getString("tripId") != tripId || sample.getBoolean("share") != share) break
-                    val point = sample.getJSONObject("point")
-                    points.put(point); ids.add(point.getString("id"))
-                }
-                val batch = JSONObject().put("batchId", ids.first().take(16) + "-" + ids.last().takeLast(16))
-                    .put("trackId", "android").put("share", share).put("points", points)
-                val connection = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/trips/$tripId/gps").openConnection() as HttpURLConnection
-                try {
-                    connection.instanceFollowRedirects = false
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = 15000
-                    connection.readTimeout = 30000
-                    connection.doOutput = true
-                    connection.setRequestProperty("Authorization", "Bearer $token")
-                    connection.setRequestProperty("X-Travel360-Native", "1")
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.outputStream.use { it.write(batch.toString().toByteArray(Charsets.UTF_8)) }
-                    if (connection.responseCode != 200) return
-                    database.confirm(account, ids)
-                } finally { connection.disconnect() }
-            }
+        if (now < retryAt || (!waitingForInternet && now - lastSync < interval)) return
+        when (GpsUploadSync.flush(this, account) { syncingUid == account }) {
+            GpsUploadSync.Result.COMPLETE -> { lastSync = now; waitingForInternet = false; retryAt = 0L }
+            GpsUploadSync.Result.MORE -> { waitingForInternet = true; retryAt = 0L }
+            GpsUploadSync.Result.OFFLINE -> { waitingForInternet = true; retryAt = 0L; GpsUploadJob.schedule(this, account) }
+            GpsUploadSync.Result.RETRY -> { waitingForInternet = true; retryAt = now + 30000L; GpsUploadJob.schedule(this, account) }
+            GpsUploadSync.Result.AUTH -> { waitingForInternet = true; retryAt = now + 60000L }
         }
     }
 
@@ -207,8 +197,11 @@ class TrackingService : Service(), LocationListener {
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        val account = syncingUid
         syncingUid = null
+        connectivity.unregisterNetworkCallback(networkCallback)
         syncExecutor.shutdownNow()
+        if (account != null) GpsUploadJob.schedule(this, account)
         manager.removeUpdates(this)
         trip = null
         paused = false

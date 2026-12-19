@@ -15,7 +15,7 @@ export const gpsSettings=z.object({
 export type GPSSettings=z.infer<typeof gpsSettings>;
 export type GPSRouteEdit=z.infer<typeof routeEdit>;
 export type GPSRoutePart={segment:string;mode:Route['mode'];count:number;excursion:boolean};
-export type GPSPoint={coordinates:Coordinate;time:string;accuracy?:number};
+export type GPSPoint={coordinates:Coordinate;time:string;accuracy?:number;speed?:number;altitude?:number};
 export type GPSTrack={id:string;uid:string;mode:Route['mode'];points:GPSPoint[]};
 export const isGPSRoute=(route:Route)=>route.id.startsWith('gps-');
 
@@ -39,6 +39,26 @@ export function privateLeg(a:Coordinate,b:Coordinate,zones:GPSSettings['zones'],
   return zones.some(zone=>Math.min(distance(a,zone.center),distance(b,zone.center))<=zone.radius+halfLeg+accuracy);
 }
 
+// Estimate transport from a short window of accurate GPS speeds. Water versus road is ambiguous at similar speeds.
+export function detectTransport(points:GPSPoint[]):Route['mode']{
+  const speeds=points.flatMap((point,index)=>{
+    const previous=points[index-1];
+    if((point.accuracy??0)>80)return [];
+    if(point.speed!==undefined&&Number.isFinite(point.speed)&&point.speed>=0)return [point.speed];
+    if(!previous)return [];
+    const seconds=(Date.parse(point.time)-Date.parse(previous.time))/1000;
+    return seconds>0&&seconds<300?[distance(previous.coordinates,point.coordinates)/seconds]:[];
+  }).sort((a,b)=>a-b);
+  if(!speeds.length)return 'other';
+  const median=speeds[Math.floor(speeds.length/2)];
+  const altitudes=points.flatMap(point=>point.altitude===undefined?[]:[point.altitude]);
+  if(median>=70&&altitudes.some(altitude=>altitude>=1200))return 'plane';
+  if(median>=55)return 'train';
+  if(median>=9)return 'car';
+  if(median>=2.4)return 'bike';
+  return median>=.25?'walk':'other';
+}
+
 export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zones:GPSSettings['zones']){
   const primary=tracks.find(track=>track.id===primaryId)??tracks[0];
   if(!primary)return [];
@@ -48,7 +68,17 @@ export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zone
     let start=0;
     let section:GPSPoint[]=[];
     function finish(){
-      if(section.length>=2)segments.push({mode:track.mode,points:section.map(point=>point.coordinates),excursion:track.uid!==primary.uid,time:section[0].time});
+      if(section.length>=2){
+        const excursion=track.uid!==primary.uid;
+        let first=0,mode=track.mode==='other'?detectTransport(section.slice(0,5)):track.mode;
+        for(let index=5;track.mode==='other'&&index<section.length;index+=5){
+          const next=detectTransport(section.slice(index-1,index+5));
+          if(next===mode||next==='other')continue;
+          segments.push({mode,points:section.slice(first,index).map(point=>point.coordinates),excursion,time:section[first].time});
+          first=index-1;mode=next;
+        }
+        if(section.length-first>=2)segments.push({mode,points:section.slice(first).map(point=>point.coordinates),excursion,time:section[first].time});
+      }
       section=[];
     }
     for(const point of track.points){

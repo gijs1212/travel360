@@ -9,7 +9,7 @@ export class ApiError extends Error{
 }
 
 export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
-  const timedRead=method==='GET'&&(path==='/feed'||path==='/account');
+  const timedRead=method==='GET'&&(path==='/feed'||path==='/account'||path==='/account/profile'||path.startsWith('/profiles/'));
   let response:Response,data;
   try{
     response=await fetch('/api/v1'+path,{method,headers:body===undefined?undefined:{'Content-Type':'application/json'},

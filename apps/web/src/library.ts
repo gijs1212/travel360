@@ -1,7 +1,8 @@
+import {mediaExtension,validSignature} from '../../../packages/media.ts';
 import type {Asset,Trip} from '../../../packages/domain.ts';
 
 export type Entry = {key:string,trip:Trip,origin:'draft'|'archive'; savedAt:string; size?:number};
-export const extension:Record<Asset['mime'],string>={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','video/mp4':'mp4'};
+export const extension=mediaExtension;
 
 async function database():Promise<IDBDatabase>{
   return new Promise((resolve,reject)=>{
@@ -79,11 +80,7 @@ export async function removeLocal(key:string){
 
 export async function checkSignature(blob:Blob,mime:string){
   const bytes=new Uint8Array(await blob.slice(0,16).arrayBuffer());
-  const text=new TextDecoder().decode(bytes);
-  const known= mime==='image/jpeg'?bytes[0]===255&&bytes[1]===216&&bytes[2]===255
-    :mime==='image/png'?bytes[0]===137&&text.slice(1,4)==='PNG'
-    :mime==='image/webp'?text.startsWith('RIFF')&&text.slice(8,12)==='WEBP'
-    :mime==='video/mp4'?text.slice(4,8)==='ftyp':false;
+  const known=validSignature(bytes,mime);
   if(!known) throw new Error('Bestandsinhoud komt niet overeen met het mediatype.');
 }
 

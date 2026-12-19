@@ -1,7 +1,7 @@
 import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
-import {ArrowLeft,Bookmark,Captions,ChevronLeft,ChevronRight,Clock3,List,LoaderCircle,Maximize,MessageSquare,Monitor,Pause,Play,Volume2,VolumeX,X} from 'lucide-react';
+import {ArrowLeft,Bookmark,Cast,Captions,ChevronLeft,ChevronRight,Clock3,List,LoaderCircle,Maximize,MessageSquare,Monitor,Pause,Play,Volume2,VolumeX,X} from 'lucide-react';
 import {defaultRotationSpeed,defaultVideoPrefetchMiB,duration,prefetchWindow,rotationSpeeds,type Settings,type Slide,type WatchState} from '../../../packages/story.ts';
 import {api,ApiError} from './api.ts';
 import {connection} from './network.ts';
@@ -25,6 +25,7 @@ function imageLoaded(url:string){
 export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true,comments,moments,watch}:Props){
   const [index,setIndex]=useState(Math.max(0,Math.min(start,slides.length-1)));
   const [presenting,setPresenting]=useState(false);
+  const [tvNotice,setTvNotice]=useState('');
   const [savingMoment,setSavingMoment]=useState(false);
   const [discuss,setDiscuss]=useState(false);
   const [watchNotice,setWatchNotice]=useState('');
@@ -350,6 +351,15 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     if(document.fullscreenElement) void document.exitFullscreen();
     else void panel.current?.requestFullscreen?.().catch(()=>{});
   }
+  async function castToTv(){
+    const remote=videoElement?.remote;
+    if(slide.kind==='asset'&&slide.asset.type==='video'&&remote&&typeof remote.prompt==='function'){
+      try{await remote.prompt();setTvNotice('Kies je televisie of Chromecast om de video af te spelen.');return;}
+      catch(error){if((error as DOMException).name==='NotAllowedError')return;}
+    }
+    if(!document.fullscreenElement)fullscreen();setPresenting(true);
+    setTvNotice('Cast het browsertabblad via het menu van Chrome of Edge om het hele verhaal op de tv te tonen. Gebruik de pijltjes en OK op de afstandsbediening.');
+  }
   function retry(){
     setError('');
     if(pending!==null){
@@ -381,6 +391,15 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         if(event.shiftKey&&(document.activeElement===first||document.activeElement===panel.current)){event.preventDefault();last?.focus();}
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
         return;
+      }
+      if(presenting&&!menu&&!discuss&&!((event.target as HTMLElement).closest('input,select,textarea'))){
+        if(event.key==='ArrowRight'||event.key==='ArrowLeft'){event.preventDefault();go(index+(event.key==='ArrowRight'?1:-1),event.key==='ArrowRight');return;}
+        if(event.key==='ArrowUp'||event.key==='ArrowDown'){
+          event.preventDefault();const controls=[...panel.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[]].filter(control=>control.getClientRects().length>0);
+          const current=controls.indexOf(document.activeElement as HTMLButtonElement);
+          controls[Math.max(0,Math.min(controls.length-1,current+(event.key==='ArrowDown'?1:-1)))]?.focus();return;
+        }
+        if(event.key==='Enter'&&event.target===panel.current&&!following){event.preventDefault();setPaused(value=>!value);return;}
       }
       if((event.target as HTMLElement).closest('button,input,select,video,textarea')||menu||discuss) return;
       if(event.key==='ArrowRight') go(index+1,true);
@@ -442,7 +461,8 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         {error&&<div className="story-error" role="alert"><p>{error}</p><button className="button light" onClick={retry}>Opnieuw proberen</button><button className="button ghost" onClick={close}>Terug</button></div>}
       </div>}
     {discuss&&comments&&<section className="story-discussion" aria-label="Reacties bij deze dia"><h2>Reacties</h2>{comments(slide)}</section>}
-    {!finished&&!discuss&&<footer className="story-footer"><button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
+    {tvNotice&&<div className="tv-notice" role="status"><span>{tvNotice}</span><button className="icon-btn inverse" aria-label="TV-melding sluiten" onClick={()=>setTvNotice('')}><X size={16}/></button></div>}
+    {!finished&&!discuss&&<footer className="story-footer"><button className="icon-btn inverse" aria-label="Op televisie bekijken" title="Chromecast of televisie" onClick={()=>void castToTv()}><Cast aria-hidden="true"/></button><button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(presenting&&document.fullscreenElement||!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
       <button className="icon-btn inverse" disabled={following} onClick={()=>setPaused(!paused)} aria-label={paused?'Hervatten':'Pauzeren'}>{paused?<Play aria-hidden="true" size={20}/>:<Pause aria-hidden="true" size={20}/>}</button>
       <button className="icon-btn inverse" disabled={following} onClick={()=>go(index+1,true)} aria-label="Volgende dia"><ChevronRight aria-hidden="true"/></button>
       {watch?.leader&&<button type="button" className="button ghost small" onClick={()=>void api('/watch/'+watch.id,'DELETE').then(close).catch(()=>setWatchNotice('De kijksessie kon niet worden beëindigd.'))}>Sessie stoppen</button>}

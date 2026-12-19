@@ -1,3 +1,4 @@
+import {PrivacyPage,DeleteAccountPage} from './PrivacyPage.tsx';
 import {dateTimeInZone,daysUntilStart,publication,localTripDate} from '../../../packages/publication.ts';
 import {ActionMenu} from './ActionMenu.tsx';
 import {Select} from './Select.tsx';
@@ -202,6 +203,7 @@ function App(){
   const [invitationVersion,refreshInvitations]=useState(0);
   const [inviteHours,setInviteHours]=useState(24);
   const [profileUID,setProfileUID]=useState<string>();
+  const [profileEditing,setProfileEditing]=useState(false);
   const [historyOpen,setHistoryOpen]=useState(false);
   const [preview,setPreview]=useState<Trip>();
   const [conflict,setConflict]=useState<{base:Trip;mine:Trip;theirs:Trip;files:Map<string,File>;queued?:UploadJob;choices:Record<string,'mine'|'theirs'>}>();
@@ -378,7 +380,7 @@ function App(){
   const filtered=myTrips.filter(item=>(filter==='all'||item.trip.status===filter));
   const resetDetail=useCallback(()=>{
     setActive(undefined);setThread(undefined);setShowMedia(false);setShowWatch(false);setMembers(false);setRouteDay('');setGPSDay('');setCloudExport(undefined);
-    setInvite('');setProblem('');setHistoryOpen(false);setConnectionKind(undefined);setProfileUID(undefined);
+    setInvite('');setProblem('');setHistoryOpen(false);setConnectionKind(undefined);setProfileUID(undefined);setProfileEditing(false);
   },[]);
   const navigate=useCallback((next:Page,replace=false)=>{
     navigation.current++;
@@ -398,14 +400,14 @@ function App(){
     }
     resetDetail();setActive(item);
   }
-  function openProfile(uid:string){
+  function openProfile(uid:string,edit=false){
     navigation.current++;
-    const path=profilePath(uid);
-    if(location.pathname!==path){
+    const path=profilePath(uid)+(edit?'?bewerken=1':'');
+    if(location.pathname+location.search!==path){
       history.pushState({travel360From:readLocation().page},'',path);
       window.scrollTo(0,0);
     }
-    resetDetail();setProfileUID(uid);
+    resetDetail();setProfileUID(uid);setProfileEditing(edit);
   }
   function backToPage(){
     if(history.state?.travel360From)history.back();
@@ -603,7 +605,7 @@ function App(){
       const request=++navigation.current;
       const {page,detail,profile}=readLocation();
       resetDetail();setPage(page);
-      if(profile){setProfileUID(profile);return;}
+      if(profile){setProfileUID(profile);setProfileEditing(new URLSearchParams(location.search).has('bewerken'));return;}
       if(!detail)return;
       try{
         if(detail.local){
@@ -858,7 +860,7 @@ function App(){
           {account?<ActionMenu label="Mijn account" className="avatar" trigger={account.name.slice(0,1).toUpperCase()}>
             <div className="account-menu-name"><strong>{account.name}</strong></div>
             <button type="button" onClick={()=>openProfile(account.id)}><UserRound size={17}/> Mijn profiel</button>
-            <button type="button" onClick={()=>navigate('settings')}><Settings size={17}/> Account bewerken en instellingen</button>
+            <button type="button" onClick={()=>openProfile(account.id,true)}><Pencil size={17}/> Profiel bewerken</button><button type="button" onClick={()=>navigate('settings')}><Settings size={17}/> Instellingen</button>
             <div className="menu-group"><button type="button" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}><LogOut size={17}/> Uitloggen</button></div>
           </ActionMenu>:<button className="button flat login-action" onClick={()=>setAuth(true)}>Inloggen</button>}
           <button className="button primary new-trip-action" aria-label="Nieuwe reis" onClick={openNew}><Plus size={17} aria-hidden="true"/> <span>Nieuwe reis</span></button>
@@ -871,7 +873,7 @@ function App(){
         {busy&&<div className="banner"><span role="status">{busy}</span>{archiveImport&&
           <button className="button outline small" onClick={()=>archiveImport.abort()}>Import annuleren</button>}</div>}
         {profileUID?<><button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
-          <ProfileView key={profileUID} uid={profileUID} viewer={account?.id} styleURL={feed.mapStyle} open={trip=>open({key:trip.id,trip})} renderTrip={trip=><TripCard key={trip.id} item={{key:trip.id,trip}} unseen={unseenCount(trip.id)} open={()=>open({key:trip.id,trip})}/>}/>
+          {profileEditing&&account?.id===profileUID?<><button className="button outline small" onClick={()=>openProfile(profileUID)}>Profiel bekijken</button><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/></>:<ProfileView key={profileUID} uid={profileUID} viewer={account?.id} edit={account?.id===profileUID?()=>openProfile(profileUID,true):undefined} styleURL={feed.mapStyle} open={trip=>open({key:trip.id,trip})} renderTrip={trip=><TripCard key={trip.id} item={{key:trip.id,trip}} unseen={unseenCount(trip.id)} open={()=>open({key:trip.id,trip})}/>}/>}
         </>:active?<section>
           <button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
           <div className={'detail-head'+(photosFor(active).length?' has-cover':'')}>
@@ -1031,6 +1033,8 @@ function App(){
             {(!!query.trim()||!!searchDate||!!searchTag)&&(searchResults.length?<div className="cards">{searchResults.map(item=><TripCard key={item.key} item={item} unseen={unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:<Empty type="search"/>)}
             {!!people.length&&<div className="surface"><h2>Reizigers</h2>{people.map(person=><div className="person" key={person.uid}><UserRound size={19}/><button className="button flat" onClick={()=>openProfile(person.uid)}>{person.name}</button><small>{person.uid}</small>{account&&person.uid!==account.id&&<><button className="button outline small" onClick={()=>void api('/relationships/'+person.uid+'/follow',person.following?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,following:!item.following}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.following?'Ontvolgen':'Volgen'}</button><button className="button flat small" onClick={()=>void api('/relationships/'+person.uid+'/block',person.blocked?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,blocked:!item.blocked}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.blocked?'Deblokkeren':'Blokkeren'}</button></>}</div>)}</div>}
           </>}
+          {page==='privacy'&&<PrivacyPage deleteAccount={()=>navigate('deleteAccount')}/>}
+          {page==='deleteAccount'&&<DeleteAccountPage account={!!account} signIn={()=>setAuth(true)} signedOut={signedOut}/>}
           {page==='settings'&&<section className="settings-page" aria-labelledby="settings-heading">
             <header className="welcome settings-heading"><div><h1 id="settings-heading">Instellingen</h1></div>
               <span className="settings-connection" data-connected={online&&!offline&&cloudIssue===''} role="status">
@@ -1056,14 +1060,14 @@ function App(){
                 {!offline&&<button className="button outline small" onClick={()=>void reconnect()}>Verbinding opnieuw proberen</button>}
               </div>}
               {account?<><p>{account.email}</p>{account.admin&&<small>Beheerder</small>}
-                <button className="button outline small" onClick={()=>openProfile(account.id)}>Mijn profiel bekijken</button>
+                <button className="button outline small" onClick={()=>openProfile(account.id)}>Mijn profiel bekijken</button><button className="button outline small" onClick={()=>openProfile(account.id,true)}>Profiel bewerken</button>
                 {!account.verified&&<button className="button outline small" onClick={()=>void api('/account/verify','POST',{}).then(()=>setNotice('Verificatiemail verstuurd.')).catch(error=>setProblem(error.message))}>Verificatiemail versturen</button>}
                 <button className="button outline small" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}>Uitloggen</button></>:<button className="button outline small" onClick={()=>setAuth(true)}>Inloggen of registreren</button>}
             </section>
             {account&&<NotificationPreferences changed={setNoticeConfig}/>}
             </div>
             {account&&<div className="settings-account-details"><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/><IncomingInvitations accepted={refreshCloud}/><Trash changed={refreshCloud}/><Sessions signedOut={signedOut}/></div>}
-            {account?.admin&&<AdminPanel/>}
+            {account?.admin&&<AdminPanel/>}<div className="inline"><button className="button flat small" onClick={()=>navigate('privacy')}>Privacybeleid</button><button className="button flat small" onClick={()=>navigate('deleteAccount')}>Account verwijderen</button></div>
           </section>}
         </>}
       </div>

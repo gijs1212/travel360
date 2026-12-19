@@ -1,3 +1,4 @@
+import {mediaMimes,type MediaMime} from '../../../packages/media.ts';
 import {dateInTrip} from '../../../packages/publication.ts';
 import {LocationPicker} from './LocationPicker.tsx';
 import {Select} from './Select.tsx';
@@ -8,7 +9,7 @@ import {copyActivity,copyDay} from '../../../packages/editor.ts';
 import {checkSignature,checksum} from './library.ts';
 import {nl} from './nl.ts';
 import {UploadControl,type UploadStatus} from './uploads.ts';
-import {detectMedia,heicAsJpeg,needsPhotoConversion,isLivePhotoVideo} from './photo-input.ts';
+import {detectMedia,heicAsJpeg,needsPhotoConversion,isLivePhotoVideo,recognizeMedia} from './photo-input.ts';
 import {TripMedia} from './TripMedia.tsx';
 import {readRouteFile} from './route-files.ts';
 
@@ -160,14 +161,14 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
       for(const original of Array.from(selected)){
         if(target.media.length+assets.length>=100){overflow++;continue;}
         if(original.size>256*1024*1024)throw new Error('Een bestand mag maximaal 256 MB zijn.');
-        let file=original;
+        let file=await recognizeMedia(original);
         if(isLivePhotoVideo(original,Array.from(selected)))continue;
         if(needsPhotoConversion(original)){
           try{file=await heicAsJpeg(original);}
           catch(error){if(!folder)throw error;unsupported++;continue;}
         }
-        if(!['image/jpeg','image/png','image/webp','video/mp4'].includes(file.type)){
-          if(!folder)throw new Error(/\.(heic|heif|raw|dng|cr2|nef|arw)$/i.test(file.name)?'Zet HEIC- of RAW-foto’s vóór upload om naar JPEG of PNG.':'Gebruik JPEG, PNG, WebP of MP4.');
+        if(!mediaMimes.includes(file.type as MediaMime)){
+          if(!folder)throw new Error(/\.(heic|heif|raw|dng|cr2|nef|arw)$/i.test(file.name)?'Zet HEIC- of RAW-foto’s vóór upload om naar JPEG of PNG.':'Gebruik JPEG, PNG, WebP, MP4, MOV, WebM, MKV, AVI of MPEG.');
           unsupported++;continue;
         }
         const mime=file.type as Asset['mime'];
@@ -289,7 +290,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
       <div className="span-all trip-form-heading"><h3>Extra instellingen</h3><p>Je kunt deze later aanpassen.</p></div>
       <label>Tijdzone<input required value={trip.timeZone} onChange={event=>patch({timeZone:event.target.value})}/></label>
       <label>Reistags<input defaultValue={trip.tags?.join(', ')} maxLength={380} onChange={event=>patch({tags:[...new Set(event.target.value.split(',').map(tag=>tag.trim().slice(0,30)).filter(Boolean))].slice(0,12)})} placeholder="Wandelen, weekend"/></label>
-      <div className="span-all"><label className="button outline upload-label"><ImagePlus size={16}/> Reiscover uploaden<input type="file" accept="image/*,.heic,.heif" onChange={event=>void addCover(event.target.files?.[0])}/></label>
+      <div className="span-all"><label className="button outline upload-label"><ImagePlus size={16}/> Reiscover uploaden<input type="file" accept="image/*,.heic,.heif,.tif,.tiff,.dng,.cr2,.nef,.arw,.raf,.orf,.rw2" onChange={event=>void addCover(event.target.files?.[0])}/></label>
        {trip.coverAsset&&<div className="inline"><span>{files.get(trip.coverAsset.id)?.name??'Cover geselecteerd'}</span><button type="button" className="button flat small" onClick={()=>patch({coverAsset:undefined})}>Cover verwijderen</button></div>}</div>
        {initial.title&&!trip.coverAsset&&<label className="span-all">Reiscover<Select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</Select></label>}
     </div>}
@@ -321,7 +322,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
       </>}
       {canContribute&&<div className={dayOnly?'composer-media-add':'inline'}>
         {dayOnly&&<div className="composer-section-heading"><h3>Foto’s en video’s</h3><p>Voeg je herinneringen direct toe aan deze dag.</p></div>}
-        <label className={dayOnly?'composer-upload upload-label':'button outline small upload-label'}><ImagePlus size={dayOnly?28:16}/><span>Dagmedia toevoegen</span><input type="file" multiple accept="image/*,.heic,.heif,video/mp4,.mov" onChange={event=>pickMedia(day.id,undefined,event.currentTarget)}/></label>
+        <label className={dayOnly?'composer-upload upload-label':'button outline small upload-label'}><ImagePlus size={dayOnly?28:16}/><span>Dagmedia toevoegen</span><input type="file" multiple accept="image/*,.heic,.heif,.tif,.tiff,.dng,.cr2,.nef,.arw,.raf,.orf,.rw2,video/*,.mov,.mkv,.avi,.mpg,.mpeg,.m4v" onChange={event=>pickMedia(day.id,undefined,event.currentTarget)}/></label>
       </div>}
       {canRoute&&trip.gpsMode==='manual'&&<div className="form-grid"><div className="span-all"><h4>Bezochte plaatsen</h4>{day.manualRoute?.places.map((place,index)=><div className="inline" key={index}><span>{place}</span><button type="button" className="icon-btn" aria-label="Plaats verwijderen" onClick={()=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute!,places:value.manualRoute!.places.filter((_,i)=>i!==index),coordinates:value.manualRoute!.coordinates?.filter((_,i)=>i!==index)},routes:[]}))}><Trash2 size={16}/></button></div>)}{(day.manualRoute?.places.length??0)<12&&<LocationPicker key={day.manualRoute?.places.length??0} label="Plaats toevoegen" change={place=>{if(!place)return;changeDay(day.id,value=>({...value,manualRoute:{mode:value.manualRoute?.mode??'car',places:[...(value.manualRoute?.places??[]),place.name],coordinates:value.manualRoute?.places.length&&!value.manualRoute.coordinates?undefined:[...(value.manualRoute?.coordinates??[]),place.coordinates]},routes:[]}));}}/>}</div><label>Vervoer<Select value={day.manualRoute?.mode??'car'} onChange={event=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute,places:value.manualRoute?.places??[],mode:event.target.value as Route['mode']},routes:[]}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</Select></label><p>Voeg de plaatsen in reisvolgorde toe. Bij opslaan wordt een geschatte route berekend.</p></div>}
       {canRoute&&(!trip.gpsMode||trip.gpsMode==='android')&&<>
@@ -422,7 +423,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
           <label>Media verplaatsen naar<Select value={activity.id} onChange={event=>moveMedia(asset.id,event.target.value)}>{trip.days.flatMap(day=>day.activities.filter(canEditActivity).map(item=><option key={item.id} value={item.id}>{day.title} · {item.title}</option>))}</Select></label>
           </details>
         </div>)}</div>
-        {!(dayOnly&&activity.dayMedia)&&<label className="button outline small upload-label"><ImagePlus size={16}/> Media toevoegen<input type="file" multiple accept="image/*,.heic,.heif,video/mp4,.mov" onChange={event=>pickMedia(day.id,activity.id,event.currentTarget)}/></label>}
+        {!(dayOnly&&activity.dayMedia)&&<label className="button outline small upload-label"><ImagePlus size={16}/> Media toevoegen<input type="file" multiple accept="image/*,.heic,.heif,.tif,.tiff,.dng,.cr2,.nef,.arw,.raf,.orf,.rw2,video/*,.mov,.mkv,.avi,.mpg,.mpeg,.m4v" onChange={event=>pickMedia(day.id,activity.id,event.currentTarget)}/></label>}
         <label className="button outline small upload-label">Map importeren<input type="file" multiple {...{webkitdirectory:''}} onChange={event=>pickMedia(day.id,activity.id,event.currentTarget,true)}/></label>
       </div>)}
       {canContribute&&<button className="button outline small" type="button" onClick={()=>changeDay(day.id,value=>({...value,activities:[...value.activities,{id:crypto.randomUUID(),authorId:contributor??trip.ownerId,title:'',description:'',media:[]}]}))}><Plus size={15}/> Activiteit toevoegen</button>}

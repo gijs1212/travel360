@@ -1,4 +1,4 @@
-export const pagePaths={home:'/',trips:'/reizen',local:'/bibliotheek',search:'/zoeken',settings:'/instellingen'} as const;
+export const pagePaths={home:'/',trips:'/reizen',local:'/bibliotheek',search:'/zoeken',settings:'/instellingen',privacy:'/privacy',deleteAccount:'/account-verwijderen'} as const;
 export type Page=keyof typeof pagePaths;
 
 import {tripSlug} from '../../../packages/links.ts';
