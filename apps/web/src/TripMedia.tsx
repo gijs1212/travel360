@@ -29,7 +29,7 @@ export function TripMedia({trip,show,thumbnail,selection}:{
         <strong>{label}</strong><small>{day.title||day.date} · {activity.title} · {nl.media[asset.type]}</small>
         {show&&asset.status==='ready'&&<button type="button" className="button outline small" aria-label={'Bekijk '+label} onClick={()=>show(asset)}><Play size={14}/> Bekijk</button>}
         {show&&asset.status!=='ready'&&<span>{asset.status==='failed'?'Verwerking mislukt':'Wordt verwerkt'}</span>}
-        {selection?.canEdit(activity)&&<label className="switch"><input type="checkbox" aria-label={'Selecteer '+label} checked={selection.ids.includes(asset.id)} onChange={event=>selection.toggle(asset.id,event.target.checked)}/> Selecteren</label>}
+        {selection?.canEdit(activity)&&<label className="media-select"><input type="checkbox" aria-label={'Selecteer '+label} checked={selection.ids.includes(asset.id)} onChange={event=>selection.toggle(asset.id,event.target.checked)}/> Selecteren</label>}
       </li>;
     })}</ul>
   </section>;

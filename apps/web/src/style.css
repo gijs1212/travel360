@@ -576,3 +576,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
 
 .day-composer .composer-title input{font-size:20px;font-weight:650;min-height:52px}
 .day-composer .media-edit [aria-pressed=true]{background:var(--sage);border-color:var(--primary)}
+
+.media-select { display:flex; align-items:center; gap:8px; cursor:pointer; }
+.media-select input[type=checkbox] { appearance:auto; width:19px; height:19px; min-height:0; margin:0; padding:0; accent-color:var(--primary); cursor:pointer; }
+.bulk-actions { position:sticky; top:0; z-index:5; padding:10px; background:var(--surface); border-radius:12px; border:1px solid var(--border); }

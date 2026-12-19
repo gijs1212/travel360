@@ -22,6 +22,7 @@ import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
 import {tripSlug} from '../packages/links.ts';
 import {batchDates,batchInput,dayGPSSettings,dayTracks,gpsSettingsKey,planGPS,publishDelayedGPS,saveGPS,sharedDayRoutes,tripBatches,type Batch} from './gps.ts';
+import {estimateDayRoute} from './location-routing.ts';
 import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
 
@@ -374,6 +375,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         return json(res,{ok:true,current:true});
       }
     }
+    if(second==='password'&&method==='PATCH'){actor(account);const input=await body(req,z.object({oldPassword:z.string().min(1).max(256),password}));await call('/account/password','PATCH',input,{session});return json(res,{ok:true});}
     if(!second&&method==='GET')return json(res,actor(account));
     if(!second&&method==='PATCH'){
       const signedIn=actor(account);
@@ -792,7 +794,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         for(let attempt=0;;attempt++){
           const current=await loadTrip(tripId);
           const dates=batchDates(current,batch.points);
-          const affected=current.days.filter(day=>dates.has(day.date));
+          const baseDays=[...current.days];
+          for(const date of [...dates].sort())if(!baseDays.some(day=>day.date===date)&&(!current.startDate||date>=current.startDate)&&(!current.endDate||date<=current.endDate)&&baseDays.length<365){
+            baseDays.push({id:keyFor('gps-day',tripId,date),date,title:'Reisdag '+date,description:'',published:false,revision:1,routes:[],activities:[]});
+          }
+          const affected=[...dates].flatMap(date=>{const day=baseDays.find(day=>day.date===date);return day?[day]:[];});
           const enabled=await Promise.all(affected.map(async day=>{
             const settings=await dayGPSSettings(tripId,day.id);
             return {day,settings,prepareDraft:!settings&&(!current.published||!day.published)};
@@ -808,8 +814,8 @@ async function handle(req:IncomingMessage,res:ServerResponse){
             if(JSON.stringify(routes)!==JSON.stringify(day.routes))updates.set(day.id,{...day,routes,revision:day.revision+1});
             if((prepareDraft&&updates.has(day.id))||saved.nextAt!==settings?.nextAt)settingsUpdates.set(day.id,saved);
           }
-          if(!updates.size&&!settingsUpdates.size)break;
-          const next=tripSchema.parse({...current,days:current.days.map(day=>updates.get(day.id)??day),
+          if(!updates.size&&!settingsUpdates.size&&baseDays.length===current.days.length)break;
+          const next=tripSchema.parse({...current,days:baseDays.map(day=>updates.get(day.id)??day),
             revision:current.revision+1,updatedAt:updates.size?new Date().toISOString():current.updatedAt});
           try{
             await mutate(current,next,async tx=>{
@@ -937,7 +943,10 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         const recorded=new Map(old?.routes.filter(route=>route.source==='recorded').map(route=>[route.id,route]));
         const routes=day.routes.flatMap(route=>isGPSRoute(route)?[]:route.source==='estimated'?[route]:recorded.has(route.id)?[recorded.get(route.id)!]:
           before.days.some(day=>day.routes.some(source=>!isGPSRoute(source)&&source.source==='recorded'&&source.mode===route.mode&&JSON.stringify(source.points)===JSON.stringify(route.points)))?[route]:[]);
-        if(routes.some(route=>route.source==='estimated')){
+        if(input.gpsMode==='manual'){
+          const generated=day.manualRoute&&JSON.stringify(day.manualRoute)===JSON.stringify(old?.manualRoute)&&old?.routes.length?old.routes:await estimateDayRoute(day);
+          routes.splice(0,routes.length,...generated);
+        }else if(routes.some(route=>route.source==='estimated')){
           const geometry=await getRoadNetwork();
           const zones=(await dayGPSSettings(tripId,day.id))?.zones??[];
           for(const [index,route] of routes.entries()){

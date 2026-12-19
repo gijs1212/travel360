@@ -3,12 +3,24 @@ export function isHeic(file:File){
     ((!file.type||file.type==='application/octet-stream')&&/\.(?:heic|heif)$/iu.test(file.name));
 }
 
+export function needsPhotoConversion(file:File){
+  return isHeic(file)||(/^image\//i.test(file.type)&&!['image/jpeg','image/png','image/webp','image/svg+xml'].includes(file.type))||/\.(avif|bmp|gif|tiff?|heic|heif)$/i.test(file.name);
+}
+export function isLivePhotoVideo(file:File,files:File[]){
+  return /\.mov$/i.test(file.name)&&files.some(photo=>/\.(jpeg|jpg|heic|heif)$/i.test(photo.name)&&photo.name.replace(/\.[^.]+$/,'').toLowerCase()===file.name.replace(/\.[^.]+$/,'').toLowerCase());
+}
 export async function heicAsJpeg(file:File){
   const image=new Image();
   const source=URL.createObjectURL(file.type.startsWith('image/')?file:file.slice(0,file.size,'image/heic'));
   try{
     image.src=source;
-    await image.decode();
+    try{await image.decode();}
+    catch(error){
+      if(!isHeic(file))throw error;
+      const {heicTo}=await import('heic-to');
+      const jpeg=await heicTo({blob:file,type:'image/jpeg',quality:.92});
+      return new File([jpeg],file.name.replace(/\.[^.]+$/u,'')+'.jpg',{type:'image/jpeg',lastModified:file.lastModified});
+    }
     const canvas=document.createElement('canvas');
     const scale=Math.min(1,4096/Math.max(image.naturalWidth,image.naturalHeight));
     canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
@@ -22,7 +34,7 @@ export async function heicAsJpeg(file:File){
       return new File([jpeg],file.name.replace(/\.[^.]+$/u,'')+'.jpg',{type:jpeg.type,lastModified:file.lastModified});
     }finally{canvas.width=0;canvas.height=0;}
   }catch{
-    throw new Error('Deze browser kan deze HEIC-foto niet openen. Kies een JPEG-bestand of probeer Safari.');
+    throw new Error('Deze foto kan niet worden omgezet. Kies JPEG, PNG of WebP.');
   }finally{URL.revokeObjectURL(source);}
 }
 

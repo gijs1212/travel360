@@ -1,6 +1,7 @@
 import {Select} from './Select.tsx';
 import {useEffect,useState} from 'react';
 import {api} from './api.ts';
+import {needsPhotoConversion,heicAsJpeg} from './photo-input.ts';
 import type {UserProfile} from '../../../packages/profile.ts';
 type PrivacyRequest={id:string;type:'export'|'delete';status:string;createdAt:string;resolution?:string};
 export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void;signedOut:()=>void}){
@@ -15,6 +16,7 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
     if(!file)return;
     setBusy(true);setError('');
     try{
+      if(needsPhotoConversion(file))file=await heicAsJpeg(file);
       if(file.size>5*1024*1024)throw new Error('Gebruik een afbeelding van maximaal 5 MB.');
       const response=await fetch('/api/v1/account/avatar',{method:'PUT',body:file,headers:{'Content-Type':file.type}});
       const result=await response.json();
@@ -22,14 +24,14 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
       setProfile(result);setMessage('Profielfoto opgeslagen.');
     }catch(error){setError((error as Error).message);}finally{setBusy(false);}
   }
-  return <section className="surface profile-settings"><h2>Mijn profiel</h2>
+  return <section className="surface profile-settings"><h2>Account bewerken</h2>
     {profile&&<form onSubmit={event=>{
       event.preventDefault();setBusy(true);setError('');
       void api<UserProfile>('/account/profile','PUT',profile).then(saved=>{setProfile(saved);updated(saved.name);setMessage('Profiel opgeslagen.');})
         .catch(error=>setError(error.message)).finally(()=>setBusy(false));
     }}>
       {profile.avatarId&&<img className="profile-photo" src={'/api/v1/profiles/'+profile.uid+'/avatar?v='+profile.avatarId} alt="Mijn profielfoto"/>}
-      <label className="button outline upload-label">Profielfoto kiezen<input disabled={busy} type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>void photo(event.target.files?.[0])}/></label>
+      <label className="button outline upload-label">Profielfoto kiezen<input disabled={busy} type="file" accept="image/*,.heic,.heif" onChange={event=>void photo(event.target.files?.[0])}/></label>
       <label>Weergavenaam<input required maxLength={128} value={profile.name} onChange={event=>setProfile({...profile,name:event.target.value})}/></label>
       <label>Over mij<textarea maxLength={1200} rows={3} value={profile.bio} onChange={event=>setProfile({...profile,bio:event.target.value})}/></label>
       <label>Voorkeurstaal<Select value={profile.language} onChange={event=>setProfile({...profile,language:event.target.value as 'nl'|'en'})}><option value="nl">Nederlands</option><option value="en">English</option></Select></label>
@@ -37,6 +39,12 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
       <label className="switch"><input type="checkbox" checked={profile.showStats} onChange={event=>setProfile({...profile,showStats:event.target.checked})}/> Reisstatistieken op mijn profiel toestaan</label>
       <button className="button outline" disabled={busy}>Profiel opslaan</button>
     </form>}
+    <form onSubmit={event=>{
+      event.preventDefault(); const form=event.currentTarget; const data=Object.fromEntries(new FormData(form));
+      if(data.password!==data.confirmation){setError('De nieuwe wachtwoorden komen niet overeen.');return;}
+      setBusy(true);setError('');setMessage('');
+      void api('/account/password','PATCH',{oldPassword:data.oldPassword,password:data.password}).then(()=>{form.reset();setMessage('Wachtwoord gewijzigd.');}).catch(error=>setError(error.message)).finally(()=>setBusy(false));
+    }}><h3>Wachtwoord wijzigen</h3><label>Huidig wachtwoord<input name="oldPassword" type="password" autoComplete="current-password" required/></label><label>Nieuw wachtwoord<input name="password" type="password" minLength={8} autoComplete="new-password" required/></label><label>Herhaal nieuw wachtwoord<input name="confirmation" type="password" minLength={8} autoComplete="new-password" required/></label><button className="button outline" disabled={busy}>Wachtwoord wijzigen</button></form>
     {error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     <details className="privacy-options"><summary>Mijn gegevens en privacy</summary>
       <p>Download je accountgegevens. De download bevat verwijzingen naar je toegestane reisarchieven en eigen originele media.</p>

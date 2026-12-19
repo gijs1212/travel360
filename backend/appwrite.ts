@@ -31,7 +31,7 @@ export async function upstream(path:string,options:RequestInit={},auth:Auth={key
     headers.set('X-Appwrite-Key',secret);
   }
   let response:Response;
-  try{response=await fetch(endpoint+path,{...options,headers,signal:options.signal??AbortSignal.timeout(20000),redirect:'error'});}
+  try{response=await fetch((process.env.APPWRITE_INTERNAL_ENDPOINT?.replace(/\/+$/,'')||endpoint)+path,{...options,headers,signal:options.signal??AbortSignal.timeout(20000),redirect:'error'});}
   catch{throw new HttpError(503,'Appwrite is tijdelijk niet bereikbaar.');}
   if(!response.ok){
     let detail='';

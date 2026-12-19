@@ -842,7 +842,7 @@ function App(){
           {account?<ActionMenu label="Mijn account" className="avatar" trigger={account.name.slice(0,1).toUpperCase()}>
             <div className="account-menu-name"><strong>{account.name}</strong></div>
             <button type="button" onClick={()=>openProfile(account.id)}><UserRound size={17}/> Mijn profiel</button>
-            <button type="button" onClick={()=>navigate('settings')}><Settings size={17}/> Instellingen</button>
+            <button type="button" onClick={()=>navigate('settings')}><Settings size={17}/> Account bewerken en instellingen</button>
             <div className="menu-group"><button type="button" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}><LogOut size={17}/> Uitloggen</button></div>
           </ActionMenu>:<button className="button flat login-action" onClick={()=>setAuth(true)}>Inloggen</button>}
           <button className="button primary new-trip-action" aria-label="Nieuwe reis" onClick={openNew}><Plus size={17} aria-hidden="true"/> <span>Nieuwe reis</span></button>

@@ -1,0 +1,13 @@
+services:
+  api:
+    environment:
+      APPWRITE_INTERNAL_ENDPOINT: http://appwrite/v1
+    networks: [default, appwrite]
+  worker:
+    environment:
+      APPWRITE_INTERNAL_ENDPOINT: http://appwrite/v1
+    networks: [default, appwrite]
+networks:
+  appwrite:
+    external: true
+    name: appwrite
