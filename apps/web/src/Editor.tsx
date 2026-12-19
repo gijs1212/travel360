@@ -1,3 +1,5 @@
+import {dateInTrip} from '../../../packages/publication.ts';
+import {LocationPicker} from './LocationPicker.tsx';
 import {Select} from './Select.tsx';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowDown,ArrowUp,Copy,FolderInput,ImagePlus,Image as ImageIcon,Film,MapPin,Plus,Trash2,X} from 'lucide-react';
@@ -53,7 +55,6 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
   const [bulkTarget,setBulkTarget]=useState('');
   const [drag,setDrag]=useState<{kind:'day'|'activity'|'media';id:string}>();
   const control=useRef<UploadControl|undefined>(undefined);
-  const photoOriginals=useRef(new Map<string,File>());
   useEffect(()=>()=>control.current?.cancel(),[]);
   const patch=(update:Partial<Trip>)=>setTrip(value=>({...value,...update}));
   const changeDay=(id:string,fn:(day:Trip['days'][number])=>Trip['days'][number])=>setTrip(value=>({...value,days:value.days.map(day=>day.id===id?fn(day):day)}));
@@ -128,28 +129,6 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     const date=new Date(value);
     return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
-  async function changeGPS(gpsMode:Trip['gpsMode']){
-    setSelectingFiles(true);
-    try{
-      const read=gpsMode==='photos'?(await import('./photo-metadata.ts')).readPhotoLocation:undefined;
-      const days=[];
-      for(const day of trip.days){
-        const activities=[];
-        for(const activity of day.activities){
-          const media=[];
-          for(const asset of activity.media){
-            const source=asset.sourceId??asset.id;
-            const file=photoOriginals.current.get(source)??files.get(asset.id)??files.get(source);
-            media.push({...asset,photoLocation:read&&file&&asset.type.startsWith('photo')?await read(file):undefined});
-          }
-          activities.push({...activity,media});
-        }
-        days.push({...day,activities});
-      }
-      patch({gpsMode,days});
-    }catch{setError('De GPS-keuze kon niet worden toegepast. Probeer het opnieuw.');}
-    finally{setSelectingFiles(false);}
-  }
   async function addCover(file?:File){
     if(!file)return;
     setSelectingFiles(true);setError('');
@@ -202,9 +181,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         if(duplicate){duplicates++;continue;}
         const id=crypto.randomUUID();
         items.set(id,file);
-        if(original!==file)photoOriginals.current.set(id,original);
-        const photoLocation=trip.gpsMode==='photos'&&mime!=='video/mp4'?await (await import('./photo-metadata.ts')).readPhotoLocation(original):undefined;
-        assets.push({id,mime,type:await detectMedia(file),caption:'',status:'ready',photoLocation});
+        assets.push({id,mime,type:await detectMedia(file),caption:'',status:'ready'});
       }
       setFiles(old=>new Map([...old,...items]));
       if(assets.length)changeDay(dayId,day=>({...day,activities:day.activities.some(activity=>activity.id===target.id)?day.activities.map(activity=>activity.id===target.id?{...activity,media:[...activity.media,...assets]}:activity):[...day.activities,{...target,media:assets}]}));
@@ -261,6 +238,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
   }
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
+    if(!trip.days.every(day=>dateInTrip(trip,day.date))){setError('Kies een reisdag tussen de start- en einddatum.');return;}
     const parsed=schema.safeParse(trip);
     if(!parsed.success){setError(parsed.error.issues.find(issue=>issue.path[0]==='startDate'||issue.path[0]==='endDate')?.message??'Controleer de titels, datums en tijdzone.');return;}
     setBusy(true);
@@ -289,7 +267,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     {!dayOnly&&!contributor&&<div className="form-grid">
       <div className="span-all trip-form-heading"><h3>Reisgegevens</h3><p>Geef je reis een naam. De bestemming en beschrijving zijn optioneel.</p></div>
       <label>Reisnaam<input autoFocus required maxLength={160} value={trip.title} onChange={event=>patch({title:event.target.value})} placeholder="Bijvoorbeeld Zomervakantie Italië"/></label>
-      <label>Bestemming<input maxLength={160} value={trip.location} onChange={event=>patch({location:event.target.value})} placeholder="Stad, regio of land"/></label>
+      <LocationPicker label="Bestemming" value={trip.location} change={place=>patch({location:place?.name??''})}/>
       <label className="span-all">Beschrijving<textarea rows={3} value={trip.description} onChange={event=>patch({description:event.target.value})} placeholder="Waar gaat deze reis over?"/></label>
       <div className="span-all trip-form-heading"><h3>Wanneer ga je op reis?</h3></div>
       <label>{initial.title?'Status':'Soort reis'}<Select value={trip.status} onChange={event=>{
@@ -304,8 +282,8 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         <label>Einddatum{trip.status==='planned'?' (optioneel)':''}<input type="date" required={trip.status!=='planned'} min={trip.startDate} max={!initial.title&&trip.status==='complete'?localDay():undefined}
           value={trip.endDate??''} onChange={event=>patch({endDate:event.target.value||undefined})}/></label>
         <div className="span-all trip-form-heading"><h3>Locatie op de kaart</h3></div>
-        <label>GPS<Select variant="gps" disabled={!!initial.title} value={trip.gpsMode} aria-describedby="photo-gps-help" onChange={event=>void changeGPS(event.target.value as Trip['gpsMode'])}><option value="none">Geen GPS</option><option value="photos">GPS uit foto’s halen</option><option value="android">GPS met Android-app</option><option value="manual">Locaties handmatig invoeren</option></Select></label>
-        <p id="photo-gps-help" className="trip-field-help">{trip.gpsMode==='photos'?'Je ziet alleen fotoplekken op de kaart. Deze reis krijgt geen routeanimatie. Iedereen met toegang tot de foto kan de fotolocatie zien.':trip.gpsMode==='manual'?'Voer per dag de bezochte plaatsen in voor een geschatte route.':trip.gpsMode==='android'?'Leg je route vast met de Android-app zodra die beschikbaar is.':'Er worden geen GPS-gegevens uit je foto’s toegevoegd aan de kaart.'}</p>
+        <label>GPS<Select variant="gps" disabled={!!initial.title} value={trip.gpsMode} aria-describedby="photo-gps-help" onChange={event=>patch({gpsMode:event.target.value as Trip['gpsMode']})}><option value="none">Geen GPS</option>{trip.gpsMode==='photos'&&<option value="photos">Bestaande fotolocaties</option>}<option value="android">GPS met Android-app</option><option value="manual">Locaties handmatig invoeren</option></Select></label>
+        <p id="photo-gps-help" className="trip-field-help">{trip.gpsMode==='photos'?'Je ziet alleen fotoplekken op de kaart. Deze reis krijgt geen routeanimatie. Iedereen met toegang tot de foto kan de fotolocatie zien.':trip.gpsMode==='manual'?'Voer per dag de bezochte plaatsen in voor een geschatte route.':trip.gpsMode==='android'?'Leg je route vast met de Android-app.':'Er worden geen GPS-gegevens uit je foto’s toegevoegd aan de kaart.'}</p>
       </>}
        <div className="span-all trip-form-heading"><h3>Zichtbaarheid</h3></div><label>Wie mag meekijken?<Select privacy value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</Select></label>
       <div className="span-all trip-form-heading"><h3>Extra instellingen</h3><p>Je kunt deze later aanpassen.</p></div>
@@ -335,8 +313,8 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
       <div className="form-grid day-basics">
         {dayOnly&&<div className="span-all composer-section-heading"><h3>Waar en wanneer?</h3></div>}
         <label className={dayOnly?"span-all composer-title":undefined}>Dagnaam<input required placeholder="Geef je dag een naam" value={day.title} onChange={event=>changeDay(day.id,value=>({...value,title:event.target.value}))}/></label>
-        <label>Locatie<input maxLength={160} placeholder="Bijvoorbeeld Rome" value={day.location??''} onChange={event=>changeDay(day.id,value=>({...value,location:event.target.value||undefined}))}/></label>
-        <label>Datum<input required type="date" value={day.date} onChange={event=>{if(date.safeParse(event.target.value).success)changeDay(day.id,value=>({...value,date:event.target.value}));}}/></label>
+        <LocationPicker label="Locatie" value={day.location} change={place=>changeDay(day.id,value=>({...value,location:place?.name}))}/>
+        <label>Datum<input required type="date" min={trip.status==='planned'?trip.startDate:undefined} max={trip.status==='planned'?trip.endDate:undefined} value={day.date} onChange={event=>{if(date.safeParse(event.target.value).success)changeDay(day.id,value=>({...value,date:event.target.value}));}}/></label>
         <label className="span-all day-story-text">Dagtekst<textarea placeholder="Wat heb je vandaag meegemaakt?" rows={dayOnly?5:3} value={day.description} onChange={event=>changeDay(day.id,value=>({...value,description:event.target.value}))}/></label>
         {(!dayOnly||day.activities.some(activity=>activity.media.some(media=>media.type==='photo')))&&<label>Dagcover<Select value={day.coverId??''} onChange={event=>changeDay(day.id,value=>({...value,coverId:event.target.value||undefined}))}><option value="">Automatisch kiezen</option>{day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,photoIndex)=><option value={media.id} key={media.id}>{activity.title} · foto {photoIndex+1}</option>))}</Select></label>}
       </div>
@@ -345,7 +323,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         {dayOnly&&<div className="composer-section-heading"><h3>Foto’s en video’s</h3><p>Voeg je herinneringen direct toe aan deze dag.</p></div>}
         <label className={dayOnly?'composer-upload upload-label':'button outline small upload-label'}><ImagePlus size={dayOnly?28:16}/><span>Dagmedia toevoegen</span><input type="file" multiple accept="image/*,.heic,.heif,video/mp4,.mov" onChange={event=>pickMedia(day.id,undefined,event.currentTarget)}/></label>
       </div>}
-      {canRoute&&trip.gpsMode==='manual'&&<div className="form-grid"><label className="span-all">Bezochte plaatsen<textarea rows={4} placeholder={'Amsterdam, Nederland\nUtrecht, Nederland'} value={day.manualRoute?.places.join('\n')??''} onChange={event=>changeDay(day.id,value=>({...value,manualRoute:{places:event.target.value.split('\n'),mode:value.manualRoute?.mode??'car'},routes:[]}))}/></label><label>Vervoer<Select value={day.manualRoute?.mode??'car'} onChange={event=>changeDay(day.id,value=>({...value,manualRoute:{places:value.manualRoute?.places??[],mode:event.target.value as Route['mode']},routes:[]}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</Select></label><p>Voer iedere plaats op een aparte regel in. Bij opslaan wordt een geschatte route berekend via OpenStreetMap.</p></div>}
+      {canRoute&&trip.gpsMode==='manual'&&<div className="form-grid"><div className="span-all"><h4>Bezochte plaatsen</h4>{day.manualRoute?.places.map((place,index)=><div className="inline" key={index}><span>{place}</span><button type="button" className="icon-btn" aria-label="Plaats verwijderen" onClick={()=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute!,places:value.manualRoute!.places.filter((_,i)=>i!==index),coordinates:value.manualRoute!.coordinates?.filter((_,i)=>i!==index)},routes:[]}))}><Trash2 size={16}/></button></div>)}{(day.manualRoute?.places.length??0)<12&&<LocationPicker key={day.manualRoute?.places.length??0} label="Plaats toevoegen" change={place=>{if(!place)return;changeDay(day.id,value=>({...value,manualRoute:{mode:value.manualRoute?.mode??'car',places:[...(value.manualRoute?.places??[]),place.name],coordinates:value.manualRoute?.places.length&&!value.manualRoute.coordinates?undefined:[...(value.manualRoute?.coordinates??[]),place.coordinates]},routes:[]}));}}/>}</div><label>Vervoer<Select value={day.manualRoute?.mode??'car'} onChange={event=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute,places:value.manualRoute?.places??[],mode:event.target.value as Route['mode']},routes:[]}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</Select></label><p>Voeg de plaatsen in reisvolgorde toe. Bij opslaan wordt een geschatte route berekend.</p></div>}
       {canRoute&&(!trip.gpsMode||trip.gpsMode==='android')&&<>
       {(day.routes.length>0)&&<div className="route-edit-list">{day.routes.map((route,index)=><div className="route-edit-row" key={route.id}>
         <div><strong>Route {index+1}</strong><small>{route.points.length} punten · {route.source==='recorded'?'Opgenomen':'Handmatig'}</small></div>
@@ -377,7 +355,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         {!activity.dayMedia&&<><label>Naam activiteit<input required value={activity.title} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,title:event.target.value}))}/></label>
         {!local&&canPublish&&<label className="switch"><input type="checkbox" checked={activity.published!==false} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,published:event.target.checked}))}/> Activiteit publiceren</label>}
         <small>Door {trip.members.find(member=>member.uid===activity.authorId)?.name??'Voormalige reisgenoot'}</small>
-        <div className="form-grid"><label>Locatie<input maxLength={160} value={activity.location?.name??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,location:event.target.value?{...value.location,name:event.target.value}:undefined}))}/></label>
+        <div className="form-grid"><LocationPicker label="Locatie" value={activity.location?.name} change={place=>changeActivity(day.id,activity.id,value=>({...value,location:place}))}/>
           <label>Tijdstip<input type="time" value={activity.time??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,time:event.target.value||undefined}))}/></label>
         </div>
         <label>Activiteittekst<textarea rows={2} value={activity.description} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,description:event.target.value}))}/></label>

@@ -1,3 +1,4 @@
+import {dateTimeInZone,daysUntilStart,publication,localTripDate} from '../../../packages/publication.ts';
 import {ActionMenu} from './ActionMenu.tsx';
 import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
@@ -55,6 +56,11 @@ const appleMobile=/iPhone|iPad|iPod/u.test(navigator.userAgent)||
   (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const homeScreen=()=>matchMedia('(display-mode: standalone)').matches||
   (navigator as Navigator&{standalone?:boolean}).standalone===true;
+function nativeAction(type:string,trip?:string){
+  const bridge=(window as Window&{ReactNativeWebView?:{postMessage:(message:string)=>void}}).ReactNativeWebView;
+  if(!bridge)return false;bridge.postMessage(JSON.stringify({type,trip}));return true;
+}
+function nativeAvailable(){return !!(window as Window&{ReactNativeWebView?:unknown}).ReactNativeWebView;}
 function saveDownload(blob:Blob,name:string){
   const url=URL.createObjectURL(blob);
   const link=document.createElement('a');
@@ -62,6 +68,7 @@ function saveDownload(blob:Blob,name:string){
   setTimeout(()=>URL.revokeObjectURL(url),60_000);
 }
 function downloadName(value:string){return value.replace(/[^\p{L}\p{N}\s-]/gu,'').trim()||'Travel360';}
+const LiveTripMap=lazy(()=>import('./LiveTripMap.tsx').then(module=>({default:module.LiveTripMap})));
 const StoryMount=lazy(()=>import('./Story.tsx').then(module=>({default:module.Story})));
 const TimelineMap=lazy(()=>import('./RouteView.tsx').then(module=>({default:module.RouteView})));
 const PhotoPlaces=lazy(()=>import('./PhotoPlaces.tsx').then(module=>({default:module.PhotoPlaces})));
@@ -167,6 +174,9 @@ function App(){
   const [saved,setSaved]=useState<Saved>({favorites:[],recent:[]});
   const [savingFavorite,setSavingFavorite]=useState(false);
   const [people,setPeople]=useState<{uid:string;name:string;following:boolean;blocked:boolean}[]>([]);
+  const [publicationTime,setPublicationTime]=useState('');
+  useEffect(()=>setPublicationTime(''),[active?.trip.id]);
+  useEffect(()=>{if(account?.id)nativeAction('account');},[account?.id]);
   const [filter,setFilter]=useState<'all'|Trip['status']>('all');
   const [prefs,setPrefs]=useState(()=>({...personalDefault,...stored('preferences',personalDefault)}));
   const [localProgress,setLocalProgress]=useState<Progress>(()=>stored('local-progress',noProgress));
@@ -408,7 +418,10 @@ function App(){
   }
   function newDay(item:Item){
     if(item.trip.days.length>=365){setProblem('Een reis kan maximaal 365 dagen bevatten.');return;}
-    const date=item.trip.status==='planned'?item.trip.days.at(-1)?.date??item.trip.startDate:undefined;
+    const today=localTripDate(item.trip.timeZone);
+    const first=item.trip.startDate??today;
+    const preferred=[today,first,item.trip.days.at(-1)?.date??first].sort().at(-1)!;
+    const date=item.trip.status==='planned'?(item.trip.endDate&&preferred>item.trip.endDate?item.trip.endDate:preferred):undefined;
     setEditing({trip:{...item.trip,coverId:undefined,days:[makeDay(!!item.local||item.trip.published,date)]},
       local:!!item.local,item,dayOnly:true});
   }
@@ -472,7 +485,7 @@ function App(){
     const base='/trips/'+trip.id;
     let revision=trip.revision;
     if(!editing.item){
-      const created=await api<Trip>('/trips','POST',{...trip,days:[],coverId:undefined,coverAsset:undefined,published:false});
+      const created=await api<Trip>('/trips','POST',{...trip,days:[],coverId:undefined,coverAsset:undefined,published:false,scheduledAt:undefined});
       const item={key:created.id,trip:created};
       setEditing({...editing,item});revision=created.revision;
     }
@@ -502,10 +515,11 @@ function App(){
       }
     })().catch(()=>{});
   }
-  async function publishTrip(item:Item){
+  async function publishTrip(item:Item,when?:string){
     if(!account||!canManage(item.trip,account.id))return;
     try{
-      const trip={...item.trip,published:true,scheduledAt:undefined,days:item.trip.days.map(day=>({...day,published:true,scheduledAt:undefined}))};
+      const scheduledAt=when?dateTimeInZone(when,item.trip.timeZone):undefined;
+      const trip=publication({...item.trip,published:!scheduledAt,scheduledAt,days:item.trip.days.map(day=>({...day,published:true,scheduledAt:undefined}))});
       if(item.local){
         const files=new Map<string,File>();
         for(const asset of tripAssets(trip)){
@@ -518,7 +532,7 @@ function App(){
         setNotice(queuedNotice('Reis'));
       }else{
         const saved=await api<Trip>('/trips/'+trip.id,'PUT',trip);
-        setActive({key:saved.id,trip:saved});await refreshCloud();setNotice('Reis staat online.');
+        setActive({key:saved.id,trip:saved});await refreshCloud();setNotice(saved.scheduledAt?'Publicatie gepland.':'Reis staat online.');
       }
     }catch(error){setProblem((error as Error).message);}
   }
@@ -669,6 +683,7 @@ function App(){
   }
   async function download(item:Item){
     if(!item.local){
+      if(nativeAction('download',item.trip.id))return;
       try{
         const latest=await api<Trip>('/trips/'+item.trip.id);
         if(latest.days.some(day=>day.activities.some(activity=>activity.media.some(media=>media.status!=='ready'))))
@@ -752,6 +767,7 @@ function App(){
     localClock>=noticeConfig.quietStart&&localClock<noticeConfig.quietEnd:localClock>=noticeConfig.quietStart||localClock<noticeConfig.quietEnd);
   const unread=inbox.filter(item=>item.unread).length;
   function signedOut(){
+    nativeAction('logout');
     sessionVersion.current++;
     if(account)void setBackgroundUpload(account.id,false).catch(()=>{});
     closeStory();const current=readLocation();if(current.detail||current.profile)navigate(current.page,true);setActive(undefined);setEditing(undefined);setAccount(undefined);setConnectionKind(undefined);
@@ -860,7 +876,7 @@ function App(){
           <button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
           <div className={'detail-head'+(photosFor(active).length?' has-cover':'')}>
             <div className="detail-intro"><div className="detail-meta">{active.trip.location&&<span><MapPin size={15}/> {active.trip.location}</span>}<span>{active.local?active.local.origin==='archive'?'Lokaal archief':'Lokaal concept':nl.privacy[active.trip.privacy]}</span></div>
-              <h1>{active.trip.title}</h1>{active.trip.description&&<p>{active.trip.description}</p>}
+              <h1>{active.trip.title}</h1>{daysUntilStart(active.trip)>0&&<p className="trip-countdown">Nog <strong>{daysUntilStart(active.trip)}</strong> {daysUntilStart(active.trip)===1?'dag':'dagen'} tot vertrek</p>}{active.trip.description&&<p>{active.trip.description}</p>}
               {(active.trip.startDate||active.trip.endDate)&&<p>{[active.trip.startDate,active.trip.endDate].filter(Boolean).map(date=>new Intl.DateTimeFormat('nl-NL',{dateStyle:'long',timeZone:'UTC'}).format(new Date(date!))).join(' – ')}</p>}
               <div className="host-line"><MemberAvatars item={active}/><span>{active.trip.members.map(member=>member.name).join(' · ')}</span></div>
               {estimate.seconds>0&&<small>{estimate.incomplete?'Minimaal ongeveer':'Ongeveer'} {estimate.seconds<60?Math.round(estimate.seconds)+' seconden':Math.round(estimate.seconds/60)+' min'}</small>}
@@ -868,7 +884,7 @@ function App(){
             {photosFor(active).length>0&&<TripCover item={active}/>}
           </div>
           <div className="inline detail-actions">
-            {(active.local?.origin==='draft'||!active.trip.published&&!active.local)&&canManage(active.trip,account?.id)&&<button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Online zetten</button>}
+            {(active.local?.origin==='draft'||!active.trip.published&&!active.local)&&canManage(active.trip,account?.id)&&<div className="publication-actions"><button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Direct online zetten</button><label>Publicatiedatum en tijd ({active.trip.timeZone})<input type="datetime-local" value={publicationTime} onChange={event=>setPublicationTime(event.target.value)}/></label><button className="button outline" disabled={!publicationTime||pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>void publishTrip(active,publicationTime)}>Publicatie plannen</button>{active.trip.scheduledAt&&<small>Gepland: {new Date(active.trip.scheduledAt).toLocaleString('nl-NL',{timeZone:active.trip.timeZone})}</small>}</div>}
             <button className="button primary play-trip-action" onClick={()=>active&&playTrip(active)}><Play size={16}/> Verhaal afspelen</button>
             {(active.local?.origin==='draft'||(!active.local&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,account?.id,permission))))&&<button className="button outline" disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
             {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account)setShowWatch(!showWatch);else setAuth(true);}}><Users size={17}/> Samen kijken</button>}
@@ -930,11 +946,13 @@ function App(){
           </div></div>
           {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
+          {!active.local&&active.trip.gpsMode==='android'&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline"><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button><button className="button outline" onClick={()=>nativeAction('gps-pause')}>Pauzeren</button><button className="button outline" onClick={()=>nativeAction('gps-resume')}>Hervatten</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></div>}
+          {!active.local&&active.trip.gpsMode==='android'&&<Suspense fallback={<p>Kaart laden…</p>}><LiveTripMap key={active.trip.id} trip={active.trip} styleURL={feed.mapStyle}/></Suspense>}
           <div className="timeline">{active.trip.days.map((day,index)=>{
             const photos=day.activities.flatMap(activity=>activity.media).filter(asset=>asset.type==='photo'&&asset.status==='ready').sort((a,b)=>Number(b.id===day.coverId)-Number(a.id===day.coverId)).slice(0,3);
             const photoLocations=locationsByDay.get(day.id);
             return <article key={day.id}><div className="day-date"><strong>Dag {index+1}</strong><time dateTime={day.date}>{new Date(day.date+'T12:00:00').toLocaleDateString('nl-NL',{day:'numeric',month:'long',year:'numeric'})}</time></div>
-              <div className="day-body"><div className="section-line day-heading"><h3>{day.title}</h3>{canEditDay(active,day)&&<button className="button outline small" disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>editDay(active,day)} aria-label={'Dag bewerken: '+day.title}><Pencil size={15}/> Dag bewerken</button>}</div>
+              <div className="day-body"><div className="section-line day-heading"><h3>{day.title}</h3>{!day.published&&day.scheduledAt&&<small>Online vanaf {new Date(day.scheduledAt).toLocaleString('nl-NL',{timeZone:active.trip.timeZone})}</small>}{canEditDay(active,day)&&<button className="button outline small" disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>editDay(active,day)} aria-label={'Dag bewerken: '+day.title}><Pencil size={15}/> Dag bewerken</button>}</div>
                 {pendingJobs.some(job=>job.trip.id===active.trip.id&&job.dayIDs?.includes(day.id))&&<p className="muted" role="status">Wijzigingen lokaal opgeslagen. <button className="button flat small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></p>}
                 {day.location&&<p className="day-location"><MapPin size={15}/> {day.location}</p>}
                 {day.description&&<p>{day.description}</p>}
@@ -989,7 +1007,7 @@ function App(){
             <div className="filters">{Object.entries({all:'Alles',...nl.status}).map(([key,name])=><button key={key} className={filter===key?'selected':''} onClick={()=>setFilter(key as typeof filter)}>{name}</button>)}</div>
             {filtered.length?<div className="cards">{filtered.map(item=><TripCard key={item.key} item={item} unseen={item.local?0:unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:feedLoading?<div className="loading-cards" role="status" aria-label="Reizen laden"><span/><span/><span/></div>:<Empty type="trips" action={openNew}/>}
           </>}
-          {page==='local'&&<><section className="welcome"><div><h1>Lokale bibliotheek</h1><p>Bekijk je reizen, download een reisbestand of open je offline kopieën.</p></div><button className="button outline" onClick={chooseArchive}><FolderOpen size={17}/> Reisbestand openen</button></section>
+          {page==='local'&&<><section className="welcome"><div><h1>Lokale bibliotheek</h1><p>Bekijk je reizen, download een reisbestand of open je offline kopieën.</p></div><button className="button outline" onClick={nativeAvailable()?()=>nativeAction('library'):chooseArchive}><FolderOpen size={17}/> {nativeAvailable()?'Offline reizen openen':'Reisbestand openen'}</button></section>
             {appleMobile&&<details className="surface" open={offline||undefined}>
               <summary>Travel360 offline op iPhone of iPad</summary>
               {!homeScreen()&&<p>Open Travel360 in Safari en kies Deel → Zet op beginscherm → Open als webapp. Open daarna Travel360 één keer online vanaf je beginscherm.</p>}

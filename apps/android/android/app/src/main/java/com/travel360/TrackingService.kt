@@ -15,6 +15,15 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import androidx.core.app.NotificationCompat
 
 class TrackingService : Service(), LocationListener {
@@ -26,11 +35,15 @@ class TrackingService : Service(), LocationListener {
     private var paused = false
     private var last: Location? = null
     private var lastWrite = 0L
+    private val syncExecutor = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var lastSync = 0L
+    @Volatile private var syncingUid: String? = null
 
     override fun onCreate() {
         super.onCreate()
         manager = getSystemService(LocationManager::class.java)
         store = TrackStore(this)
+        syncExecutor.scheduleWithFixedDelay({ runCatching { syncPending() } }, 10, 15, TimeUnit.SECONDS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Travel360 GPS", NotificationManager.IMPORTANCE_LOW)
@@ -64,6 +77,8 @@ class TrackingService : Service(), LocationListener {
                 }
                 manager.removeUpdates(this)
                 uid = newUid
+                syncingUid = newUid
+                lastSync = SystemClock.elapsedRealtime()
                 trip = newTrip
                 share = intent.getBooleanExtra("share", false)
                 paused = false
@@ -138,12 +153,62 @@ class TrackingService : Service(), LocationListener {
         last = Location(location)
     }
 
+    private fun syncPending() {
+        val account = syncingUid ?: return
+        val token = SessionVault(this).read() ?: return
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val network = connectivity.activeNetwork ?: return
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return
+        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+        val interval = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 120000L else 900000L
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSync < interval) return
+        lastSync = now
+        TrackStore(this).use { database ->
+            // Fixed batches remain in SQLite until the server confirms the deterministic batch ID.
+            repeat(8) {
+                val samples = JSONArray(database.pending(account))
+                if (samples.length() == 0 || syncingUid != account) return
+                val first = samples.getJSONObject(0)
+                val tripId = first.getString("tripId")
+                val share = first.getBoolean("share")
+                val points = JSONArray()
+                val ids = mutableListOf<String>()
+                for (i in 0 until samples.length()) {
+                    val sample = samples.getJSONObject(i)
+                    if (sample.getString("tripId") != tripId || sample.getBoolean("share") != share) break
+                    val point = sample.getJSONObject("point")
+                    points.put(point); ids.add(point.getString("id"))
+                }
+                val batch = JSONObject().put("batchId", ids.first().take(16) + "-" + ids.last().takeLast(16))
+                    .put("trackId", "android").put("share", share).put("points", points)
+                val connection = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/trips/$tripId/gps").openConnection() as HttpURLConnection
+                try {
+                    connection.instanceFollowRedirects = false
+                    connection.requestMethod = "POST"
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 30000
+                    connection.doOutput = true
+                    connection.setRequestProperty("Authorization", "Bearer $token")
+                    connection.setRequestProperty("X-Travel360-Native", "1")
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.outputStream.use { it.write(batch.toString().toByteArray(Charsets.UTF_8)) }
+                    if (connection.responseCode != 200) return
+                    database.confirm(account, ids)
+                } finally { connection.disconnect() }
+            }
+        }
+    }
+
     override fun onProviderDisabled(provider: String) = stopSelf()
     override fun onProviderEnabled(provider: String) = Unit
     @Deprecated("Compatibility with older Android versions")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        syncingUid = null
+        syncExecutor.shutdownNow()
         manager.removeUpdates(this)
         trip = null
         paused = false

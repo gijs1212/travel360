@@ -73,36 +73,22 @@ async function upload(trip:Trip,owner:StandIn,mime:string,path:string){
   return mediaId;
 }
 
-test('fotoplekken volgen publicatie en rechten en accepteren geen route', {skip:!allowed,timeout:45000},async()=>{
-  equal((await result<{isolatedDevelopment:boolean}>('/health')).isolatedDevelopment,true);
-  const owner=await register('photos-owner'),viewer=await register('photos-viewer');
-  const shell={id:crypto.randomUUID(),title:'Fotoplekken '+nameSuffix,ownerId:owner.id,description:'',location:'',
-    timeZone:'Europe/Amsterdam',status:'planned' as const,gpsMode:'photos' as const,startDate:'2070-06-01',privacy:'public' as const,published:false,
+test('toekomstige dagen blijven verborgen tot hun reisdatum en fotogps is geen nieuwe optie', {skip:!allowed,timeout:45000},async()=>{
+  const owner=await register('planned-owner'),viewer=await register('planned-viewer');
+  const shell={id:crypto.randomUUID(),title:'Toekomstige reis '+nameSuffix,ownerId:owner.id,description:'',location:'',
+    timeZone:'Europe/Amsterdam',status:'planned' as const,gpsMode:'none' as const,startDate:'2070-06-01',endDate:'2070-06-03',privacy:'public' as const,published:false,
     revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:'Reiziger',role:'owner'}],days:[]};
-  equal((await send('/trips','POST',{...shell,startDate:undefined},owner)).status,400);
+  equal((await send('/trips','POST',{...shell,gpsMode:'photos'},owner)).status,400);
   let trip=await result<Trip>('/trips','POST',shell,owner,201);
   const path='/trips/'+trip.id;
-  equal(trip.startDate,shell.startDate);
-  equal(trip.gpsMode,'photos');
-  equal((await send(path+'/gps','POST',{},owner)).status,409);
-  const photo=await upload(trip,owner,'image/jpeg','tests/fixtures/texel/harbour.jpg');
-  const day={id:crypto.randomUUID(),title:'Kaart',date:shell.startDate,published:false,description:'',revision:1,routes:[],activities:[{
-    id:crypto.randomUUID(),title:'Foto',description:'',authorId:owner.id,media:[{id:photo,mime:'image/jpeg',type:'photo',caption:'',status:'ready',photoLocation:[4.8,53]}],
-  }]};
+  const day={id:crypto.randomUUID(),title:'Dag',date:shell.startDate,published:true,description:'',revision:1,routes:[],activities:[]};
+  equal((await send(path,'PUT',{...trip,days:[{...day,date:'2070-05-31'}]},owner)).status,400);
+  equal((await send(path,'PUT',{...trip,days:[{...day,date:'2070-06-04'}]},owner)).status,400);
   trip=await result<Trip>(path,'PUT',{...trip,published:true,days:[day]},owner);
+  equal(trip.days[0].published,false);
+  equal(trip.days[0].scheduledAt,'2070-05-31T22:00:00.000Z');
   const visible=await result<Trip>(path,'GET',undefined,viewer);
   equal(visible.days.length,0);
-  trip=await result<Trip>(path,'PUT',{...trip,days:[{...trip.days[0],published:true}]},owner);
-  let published:Trip|undefined;
-  for(let attempt=0;attempt<24;attempt++){
-    published=await result<Trip>(path,'GET',undefined,viewer);
-    if(published.days[0]?.activities[0]?.media.length)break;
-    await idle(500);
-  }
-  deepEqual(published?.days[0]?.activities[0]?.media[0]?.photoLocation,[4.8,53]);
-  trip=await result<Trip>(path,'GET',undefined,owner);
-  await result<Trip>(path,'PUT',{...trip,privacy:'private'},owner);
-  equal((await send(path,'GET',undefined,viewer)).status,404);
 });
 
 test('alleen volgers met reistoegang krijgen een melding bij directe en geplande publicatie', {skip:!allowed,timeout:65000},async()=>{

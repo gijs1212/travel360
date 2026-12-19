@@ -111,3 +111,22 @@ export async function publishDelayedGPS(){
     catch(error){if(!(error instanceof HttpError)||error.status!==409)throw error;}
   }
 }
+
+export async function livePositions(trip:Trip,visibleDays:Set<string>,now=Date.now()){
+  const batches=await tripBatches(trip.id);
+  const format=tripDateFormat(trip);
+  const positions:{uid:string;name:string;coordinates:[number,number];time:string}[]=[];
+  for(const member of trip.members){
+    const samples=batches.filter(batch=>batch.actor===member.uid).flatMap(batch=>batch.value.points.map(point=>({...point,share:batch.value.share}))).sort((a,b)=>Date.parse(b.time)-Date.parse(a.time));
+    if(!samples[0]?.share)continue;
+    const day=trip.days.find(day=>day.date===format.format(new Date(samples[0].time)));
+    if(!day||!visibleDays.has(day.id))continue;
+    const settings=await dayGPSSettings(trip.id,day.id);
+    const zones=settings?.zones??[];
+    if(privateLeg(samples[0].coordinates,samples[0].coordinates,zones,samples[0].accuracy??0))continue;
+    const point=samples.find(sample=>sample.share&&format.format(new Date(sample.time))===day.date&&Date.parse(sample.time)<=now-(settings?.delayMinutes??0)*60000);
+    if(!point||privateLeg(point.coordinates,point.coordinates,zones,point.accuracy??0))continue;
+    positions.push({uid:member.uid,name:member.name,coordinates:point.coordinates,time:point.time});
+  }
+  return positions;
+}

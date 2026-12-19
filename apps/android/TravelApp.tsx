@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Alert,AppState,NativeModules,PermissionsAndroid,Platform,Pressable,ScrollView,StatusBar,StyleSheet,Switch,Text,TextInput,View,useColorScheme} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {canManage,trip as tripSchema,tripRole,type Asset,type Trip} from '../../packages/domain';
+import {canManage,tripAssets,trip as tripSchema,tripRole,type Asset,type Trip} from '../../packages/domain';
 import {defaults,story,type Slide} from '../../packages/story';
 import {NativePlayer} from './NativePlayer';
 
@@ -32,7 +32,7 @@ function localRecord(raw:string):LocalTrip{
   return {...data,trip:tripSchema.parse(data.trip)};
 }
 
-export function TravelApp(){
+export function TravelApp({localOnly=false,close}:{localOnly?:boolean;close?:()=>void}={}){
   const dark=useColorScheme()==='dark',ink=dark?'#f4f4f4':'#171717',paper=dark?'#191919':'#fff',panel=dark?'#292929':'#f3f3f3';
   const [base,setBase]=useState('');
   const [account,setAccount]=useState<Account>();
@@ -82,6 +82,7 @@ export function TravelApp(){
     if(!device)return;
     const native=device;
     void loadLocal().catch(issue=>setError(issue.message));
+    if(localOnly)return;
     void (async()=>{
       const url=await native.apiBase();setBase(url);
       const token=await native.session();
@@ -211,7 +212,7 @@ export function TravelApp(){
   }
   function resolveMedia(tripId:string,id:string){
     if(selection?.local){
-      const asset=selection.trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media)).find(item=>item.id===id);
+      const asset=tripAssets(selection.trip).find(item=>item.id===id);
       return asset?'file://'+selection.local.directory+'/media/'+id+'.'+ext[asset.mime]:undefined;
     }
     return base+'/trips/'+tripId+'/assets/'+id;
@@ -221,6 +222,7 @@ export function TravelApp(){
 
   return <SafeAreaView style={{flex:1,backgroundColor:paper}}><StatusBar barStyle={dark?'light-content':'dark-content'}/>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {close&&button('Terug naar website',close)}
       <Text style={[styles.title,text]}>Travel360</Text>
       {!!error&&<Text accessibilityRole="alert" style={text}>{error}</Text>}
       {busy&&<Text accessibilityLiveRegion="polite" style={text}>Even geduld…</Text>}
@@ -255,7 +257,7 @@ export function TravelApp(){
           </>}
         </>}
       </>:device&&<>
-        {account?<>
+        {!localOnly&&(account?<>
           <Text style={text}>{account.name}</Text>
           {button('Reizen vernieuwen',()=>void perform(()=>refresh()))}
           {(dayPush==='on'||dayPush==='off')&&button(dayPush==='on'?'Pushmeldingen voor reisdagen uitzetten':'Pushmeldingen voor reisdagen aanzetten',()=>void perform(toggleDayPush),busy)}
@@ -269,7 +271,7 @@ export function TravelApp(){
           {button(register?'Registreren':'Inloggen',()=>void perform(signIn),busy||!base||!email.trim()||!password)}
           {button(register?'Ik heb al een account':'Account maken',()=>setRegister(!register))}
           {button('Link voor wachtwoordherstel aanvragen',()=>void perform(async()=>{await request(base,'/account/recovery',null,'POST',{email:email.trim()});Alert.alert('Wachtwoordherstel','Als het account bestaat, ontvang je een herstellink.');}),busy||!base||!email.trim())}
-        </>}
+        </>)}
         <Text style={[styles.heading,text]}>Lokale bibliotheek</Text>
         {button('Lokaal reisbestand openen',()=>void perform(async()=>{const raw=await device.openLocal();if(raw){const record=localRecord(raw);await loadLocal();select({trip:record.trip,local:record});}}))}
         {locals.map(item=><React.Fragment key={item.key}>{button(item.trip.title,()=>select({trip:item.trip,local:item}))}</React.Fragment>)}

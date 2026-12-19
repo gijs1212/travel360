@@ -61,6 +61,9 @@ class LocalLibrary(private val context: Context) {
                 val metadata = (0 until files.length()).map(files::getJSONObject) + (0 until originals.length()).map(originals::getJSONObject)
                 val trip = manifest.getJSONObject("trip")
                 val media = mutableMapOf<String, String>()
+                trip.optJSONObject("coverAsset")?.let { asset ->
+                    require(asset.getString("status") == "ready" && media.put(asset.getString("id"), asset.getString("mime")) == null) { "Ongeldige cover." }
+                }
                 val days = trip.getJSONArray("days")
                 for (dayIndex in 0 until days.length()) {
                     val activities = days.getJSONObject(dayIndex).getJSONArray("activities")

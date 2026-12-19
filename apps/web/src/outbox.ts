@@ -144,7 +144,7 @@ export async function runJob(job:UploadJob,control:UploadControl){
     if(account.id!==job.uid)throw new Error('Log in met het account waarvoor de upload is klaargezet.');
     if(!job.existing){
       let created:Trip;
-      try{created=await api<Trip>('/trips','POST',{...job.trip,days:[],coverId:undefined,coverAsset:undefined,published:false});}
+      try{created=await api<Trip>('/trips','POST',{...job.trip,days:[],coverId:undefined,coverAsset:undefined,published:false,scheduledAt:undefined});}
       catch(error){
         if(!(error instanceof ApiError)||error.status!==409)throw error;
         created=await api<Trip>('/trips/'+job.trip.id);

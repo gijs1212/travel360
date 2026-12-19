@@ -15,6 +15,7 @@ async function chooseOption(control:Locator,choice:string|{label:string}){
 async function mockLocalAccount(page:Page){
   await page.route('**/api/v1/account/register',route=>route.fulfill({json:{id:'local-browser-test',name:'Lokale reiziger',email:'lokaal@example.test',verified:true}}));
   await page.route('**/api/v1/account/preferences',route=>route.fulfill({json:{}}));
+  await page.route('**/api/v1/locations?*',route=>route.fulfill({json:[{name:'Texel',coordinates:[4.8,53]}]}));
   await page.route('**/api/v1/saved',route=>route.fulfill({json:{favorites:[],recent:[]}}));
   await page.route('**/api/v1/notifications',route=>route.fulfill({json:[]}));
   await page.route('**/api/v1/notifications/preferences',route=>route.fulfill({json:{}}));
@@ -219,6 +220,8 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(page.getByRole('heading',{name:'Locatie op de kaart'})).toBeVisible();
   await page.getByLabel('Reisnaam').fill('Reis langs de Wadden');
   await page.getByLabel('Bestemming').fill('Texel');
+  await page.getByLabel('Bestemming').press('Enter');
+  await page.getByRole('button',{name:'Texel',exact:true}).click();
   const type=page.getByRole('combobox',{name:'Soort reis',exact:true});
   const date=page.getByLabel('Startdatum',{exact:true});
   await expect(type).toHaveAttribute('data-value','active');
@@ -233,15 +236,18 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await expect(page.locator('input[type=date]:invalid')).toHaveCount(1);
   await date.fill('2070-06-01');
-  await chooseOption(page.getByRole('combobox',{name:'GPS',exact:true}),'photos');
-  await expect(page.getByText(/Deze reis krijgt geen routeanimatie/u)).toBeVisible();
+  await chooseOption(page.getByRole('combobox',{name:'GPS',exact:true}),'none');
+  await expect(page.getByText(/Er worden geen GPS-gegevens/u)).toBeVisible();
   await page.getByLabel('Reiscover uploaden').setInputFiles(resolve('apps/web/public/icon-192.png'));
   await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Over de dijk');
   await page.getByLabel('Locatie',{exact:true}).fill('Texel');
+  await page.getByLabel('Locatie',{exact:true}).press('Enter');
+  await page.getByRole('button',{name:'Texel',exact:true}).click();
   await page.getByLabel('Dagtekst').fill('Na de overtocht volgden we het pad achter de dijk.');
   await expect(page.getByLabel('Datum',{exact:true})).toHaveValue('2070-06-01');
+  await expect(page.getByLabel('Datum',{exact:true})).toHaveAttribute('min','2070-06-01');
   await expect(page.getByLabel('GPX- of KML-route toevoegen')).toHaveCount(0);
   const portrait=await page.evaluate(()=>{
     const canvas=document.createElement('canvas');
@@ -258,7 +264,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByLabel('Dagmedia toevoegen',{exact:true}).setInputFiles({name:'portrait.jpg',mimeType:'image/jpeg',buffer:Buffer.concat([jpeg.subarray(0,2),marker,exif,jpeg.subarray(2)])});
   await page.getByLabel('Bijschrift').fill('De eerste halte');
   const location=page.getByRole('button',{name:'Verberg op de kaart'});
-  await expect(location).toBeVisible();
+  await expect(location).toHaveCount(0);
   await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Reis langs de Wadden'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Over de dijk'})).toBeVisible();
@@ -276,7 +282,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(page.getByRole('heading',{name:'Over de Waddendijk'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Volgende dag'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Over de dijk',exact:true})).toHaveCount(0);
-  await expect(page.getByRole('img',{name:'Fotoplekken zonder kaarttegels'}).locator('circle')).toHaveCount(1);
+  await expect(page.getByRole('img',{name:'Fotoplekken zonder kaarttegels'})).toHaveCount(0);
   await page.getByRole('button',{name:'Meer',exact:true}).click();
   const download=page.waitForEvent('download');
   await page.getByRole('button',{name:'Downloaden',exact:true}).click();
@@ -291,7 +297,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   expect(book.suggestedFilename()).toBe('Reis langs de Wadden.html');
   const html=await readFile((await book.path())!,'utf8');
   expect(html).toContain('data:image/jpeg;base64,');
-  expect(html).toContain('<circle');
+  expect(html).not.toContain('<circle');
   expect(html).not.toContain('<polyline');
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
   await context.setOffline(true);
@@ -312,10 +318,6 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
   await expect(page.getByRole('dialog').getByRole('heading',{name:'Dag 1'})).toBeVisible();
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
-  const photoMap=page.getByRole('dialog').getByRole('img',{name:'Fotoplekken zonder kaarttegels'});
-  await expect(photoMap.locator('circle')).toHaveCount(1);
-  await expect(photoMap.locator('polyline')).toHaveCount(0);
-  await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
   await expect(page.getByText('Na de overtocht volgden we het pad achter de dijk.').last()).toBeVisible();
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
   await page.setViewportSize({width:390,height:667});
@@ -323,7 +325,12 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(photo).toBeVisible();
   await expect(photo).toHaveCSS('border-bottom-left-radius','16px');
   await expect(photo).toHaveCSS('border-bottom-right-radius','16px');
-  await expect.poll(()=>photo.evaluate(image=>image.getBoundingClientRect().bottom<=image.closest('.photo-zoom')!.getBoundingClientRect().bottom+1)).toBe(true);
+  await expect.poll(()=>photo.evaluate(image=>image.getBoundingClientRect().bottom<=image.closest('.story-photo')!.getBoundingClientRect().bottom+1)).toBe(true);
+  const photoSize=await photo.boundingBox();
+  await photo.click();
+  const afterTap=await photo.boundingBox();
+  expect(afterTap?.width).toBeCloseTo(photoSize!.width,0);
+  expect(afterTap?.height).toBeCloseTo(photoSize!.height,0);
   expect(requests).toEqual([]);
 });
 
@@ -941,7 +948,7 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   const openPhoto=media.getByRole('button',{name:/Bekijk De haven van Oudeschild/});
   await openPhoto.click();
   const player=page.getByRole('dialog',{name:'Verhaalspeler'});
-  const photo=player.locator('.photo-zoom img');
+  const photo=player.locator('.story-photo img');
   await expect(photo).toBeVisible();
   for(const property of ['border-top-left-radius','border-top-right-radius','border-bottom-left-radius','border-bottom-right-radius'])await expect(photo).toHaveCSS(property,'16px');
   await player.getByRole('button',{name:'Vorige dia'}).click();

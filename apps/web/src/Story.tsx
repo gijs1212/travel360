@@ -48,7 +48,6 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const [videoRetry,setVideoRetry]=useState(0);
   const [finished,setFinished]=useState(false);
   const [active,setActive]=useState(false);
-  const [zoom,setZoom]=useState(false);
   const [idle,setIdle]=useState(false);
   const idleTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const elapsedSlide=useRef(0);
@@ -90,7 +89,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       if(!current) return;
       const showSlide=()=>{
         clipEnded.current=false;
-        elapsedSlide.current=0;rotation.current=0;setFraction(0);setURL(location);setIndex(pending);setActive(true);setPending(null);setZoom(false);
+        elapsedSlide.current=0;rotation.current=0;setFraction(0);setURL(location);setIndex(pending);setActive(true);setPending(null);
         setSphereReady(false);setInteracting(false);
         setVideoBuffer(target.kind==='asset'&&videoOptions.includes(target.asset.type));
         position(target);
@@ -192,7 +191,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     if(clipEnded.current)return;
     video.pause();endVideo();
   }
-  const running=active&&!paused&&!interacting&&!menu&&!zoom&&!discuss&&visible&&pending===null&&!finished;
+  const running=active&&!paused&&!interacting&&!menu&&!discuss&&visible&&pending===null&&!finished;
   const following=!!watch&&!watch.leader;
   useEffect(()=>{
     if(finished&&watch?.leader)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
@@ -371,7 +370,6 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       if(event.key==='Escape'){
         event.preventDefault();
         if(discuss){setDiscuss(false);commentButton.current?.focus();}
-        else if(zoom)setZoom(false);
         else if(menu){focusMenuTrigger(menu);setMenu(undefined);}
         else close();
         return;
@@ -428,9 +426,9 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         {active&&slide.kind==='text'&&<article className="slide-copy"><h2>{slide.title}</h2><p>{slide.text}</p></article>}
         {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} styleURL={mapStyle} online={online} fraction={reduce||!settings.autoplay?1:fraction}/></Suspense>}
         {active&&slide.kind==='places'&&<Suspense fallback={null}><PhotoPlaces key={slide.id} places={slide.places} styleURL={mapStyle} online={online}/></Suspense>}
-        {active&&slide.kind==='asset'&&url&&<div className={'slide-media'+(zoom?' zoom':'')} key={slide.id}>
+        {active&&slide.kind==='asset'&&url&&<div className="slide-media" key={slide.id}>
           {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&settings.autoplay)void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
-          {slide.asset.type==='photo'&&<button className="photo-zoom" type="button" aria-label={zoom?'Foto verkleinen':'Foto vergroten'} onClick={()=>setZoom(!zoom)}><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></button>}
+          {slide.asset.type==='photo'&&<div className="story-photo"><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></div>}
           {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere url={url} video={false} phase={reduce?0:rotation.current} yaw={slide.asset.view?.yaw} interaction={setInteracting} onReady={setSphereReady}/></Suspense>}
           {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere url={url} video phase={0} yaw={slide.asset.view?.yaw} element={videoElement}/></Suspense><div className="video-tools">
             <button className="icon-btn inverse" aria-label="Video starten of pauzeren" onClick={()=>videoElement.paused?void videoElement.play().catch(()=>{}):videoElement.pause()}><Play aria-hidden="true" size={17}/></button>

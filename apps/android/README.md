@@ -1,4 +1,4 @@
-﻿# Travel360 voor Android
+# Travel360 voor Android
 
 Gebruik JDK 17, Android SDK 36 en NDK 27.1.12297006. Android 7.0 (API 24) is de minimale versie.
 
@@ -6,11 +6,11 @@ Start de lokale webserver en API met npm run dev:local in de hoofdmap. Installee
 
 ## Lokaal testen
 
-Bouw met ./gradlew.bat :app:assemblePreview vanuit apps/android/android. Gebruik ./gradlew op Linux. De APK in app/build/outputs/apk/preview/app-preview.apk bevat de JavaScript-bundel en gebruikt de debughandtekening. De standaardverbindingsroute is http://10.0.2.2:8787/api/v1 voor de emulator.
+Bouw met ./gradlew.bat :app:assemblePreview vanuit apps/android/android. Gebruik ./gradlew op Linux. De APK in app/build/outputs/apk/preview/app-preview.apk bevat de JavaScript-bundel en gebruikt de debughandtekening. Gebruik voor de preview `TRAVEL360_ANDROID_DEV_API=https://travel360.gijsoverweel.nl/api/v1`, of een lokaal webadres dat zowel de website als /api/v1 serveert.
 
 Voor een toestel via USB voer je adb reverse tcp:8787 tcp:8787 uit. Zet TRAVEL360_ANDROID_DEV_API vóór de build op http://127.0.0.1:8787/api/v1. Installeer met adb install -r app/build/outputs/apk/preview/app-preview.apk.
 
-De preview bevat inloggen, een reislijst, conceptdagen, media, de lokale bibliotheek en de native speler. GPS vraagt toestemming in de app, registreert via een foregroundservice en bewaart batches in SQLite. Synchronisatie wordt vanuit de geopende app hervat. Test het opnemen met vergrendeld scherm, ingetrokken toestemming, herstart en herstel na wegvallend netwerk op een fysiek toestel.
+De preview toont de webversie in een WebView. De knop Offline reizen opent de native bibliotheek en speler. Downloads lopen via de native archiefimport. GPS vraagt toestemming in de zichtbare app, registreert via een foregroundservice en bewaart batches in SQLite. De service synchroniseert iedere twee minuten via wifi en iedere vijftien minuten via mobiele data, ook wanneer het scherm uit is. Test het opnemen met vergrendeld scherm, ingetrokken toestemming, herstart en herstel na wegvallend netwerk op een fysiek toestel.
 
 Gebruik voor een release TRAVEL360_ANDROID_API met het definitieve HTTPS-adres en /api/v1. Bouw de bundel met :app:bundleRelease en gebruik externe signing voor distributie.
 

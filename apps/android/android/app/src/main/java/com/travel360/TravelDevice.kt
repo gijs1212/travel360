@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.CookieManager
+import org.json.JSONObject
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
@@ -63,6 +65,24 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         vault.write(token)
         null
     }
+    @ReactMethod fun syncWebSession(promise: Promise) = execute(promise) {
+        val token = CookieManager.getInstance().getCookie(BuildConfig.TRAVEL_API.trimEnd('/') + "/account")
+            ?.split(';')?.map { it.trim() }?.firstOrNull { it.startsWith("travel360_session=") }?.substringAfter('=')
+            ?: throw IllegalStateException("Log eerst in op de website.")
+        val connection = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/account").openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 15000
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("X-Travel360-Native", "1")
+            require(connection.responseCode == 200) { "Log opnieuw in." }
+            val account = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            vault.write(token)
+            account.getString("id")
+        } finally { connection.disconnect() }
+    }
+
     @ReactMethod fun dayPush(uid: String, enabled: Boolean, refresh: Boolean, promise: Promise) =
         execute(promise) { DayMessaging.configure(context, uid, enabled, refresh) }
     @ReactMethod fun localTrips(promise: Promise) = execute(promise) { library.list() }
@@ -178,7 +198,7 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         try {
             response.instanceFollowRedirects = false
             response.connectTimeout = 15000
-            response.readTimeout = 60000
+            response.readTimeout = 180000
             response.setRequestProperty("Authorization", "Bearer $token")
             response.setRequestProperty("X-Travel360-Native", "1")
             require(response.responseCode == 200) { "De reis is niet beschikbaar om te downloaden." }

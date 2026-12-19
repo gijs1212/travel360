@@ -1,3 +1,4 @@
+import {dateInTrip,publication} from '../packages/publication.ts';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {isIP} from 'node:net';
 import {randomBytes} from 'node:crypto';
@@ -21,8 +22,8 @@ import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,pr
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
 import {tripSlug} from '../packages/links.ts';
-import {batchDates,batchInput,dayGPSSettings,dayTracks,gpsSettingsKey,planGPS,publishDelayedGPS,saveGPS,sharedDayRoutes,tripBatches,type Batch} from './gps.ts';
-import {estimateDayRoute} from './location-routing.ts';
+import {batchDates,batchInput,dayGPSSettings,dayTracks,gpsSettingsKey,livePositions,planGPS,publishDelayedGPS,saveGPS,sharedDayRoutes,tripBatches,type Batch} from './gps.ts';
+import {estimateDayRoute,searchPlaces} from './location-routing.ts';
 import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
 
@@ -427,6 +428,10 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
   }
 
+  if(group==='locations'&&method==='GET'){
+    actor(account);const query=(url.searchParams.get('q')??'').trim();need(query.length>=2&&query.length<=160,400,'Typ minstens twee tekens.');
+    return json(res,await searchPlaces(query));
+  }
   if(group==='feed'&&method==='GET'){
     if(!account&&await readiness()!=='ready')throw new HttpError(503,'De Travel360-database is tijdelijk niet beschikbaar.');
     const trips=await discover(account);
@@ -641,6 +646,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   if(group==='trips'&&!second&&method==='POST'){
     const signedIn=actor(account);
     const input=await body(req,tripSchema);
+    need(input.gpsMode!=='photos',400,'Kies een andere GPS-methode.');
     if(input.gpsMode){
       need(!!input.startDate,400,'Kies een startdatum.');
       need(input.status==='planned'||!!input.endDate,400,'Kies een einddatum.');
@@ -667,6 +673,14 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         return json(res,forViewer(current));
       }
       return json(res,current);
+    }
+    if(action==='live-locations'&&method==='GET'){
+      const visible=await readable(tripId,account?.id);
+      const full=await loadTrip(tripId);
+      const positions=await livePositions(full,new Set(visible.days.map(day=>day.id)));
+      const allowed=[];
+      for(const position of positions)if(!account||position.uid===account.id||!await blocked(account.id,position.uid))allowed.push(position);
+      return json(res,allowed);
     }
     if(action==='assets'&&resource&&method==='GET'){
       const trip=await readable(tripId,account?.id);
@@ -787,6 +801,8 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       need(tripRole(before,signedIn.id),403,'Je bent geen lid van deze reis.');
       need(!before.gpsMode||before.gpsMode==='android',409,'Deze reis neemt geen GPS-route op.');
       const {batchId,...input}=await body(req,batchInput);
+      input.points=input.points.filter(point=>{const date=[...batchDates(before,[point])][0];return (!before.startDate||date>=before.startDate)&&(!before.endDate||date<=before.endDate);});
+      if(!input.points.length)return json(res,{ok:true});
       const key=keyFor(tripId,signedIn.id,batchId);
       if(!await row('gps',key))await create<Batch>('gps',key,input,{scope:tripId,actor:signedIn.id,state:'raw'}).catch(error=>{if(!(error instanceof HttpError)||error.status!==409)throw error;});
       const batch=(await row<Batch>('gps',key))?.value;
@@ -816,7 +832,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
             if((prepareDraft&&updates.has(day.id))||saved.nextAt!==settings?.nextAt)settingsUpdates.set(day.id,saved);
           }
           if(!updates.size&&!settingsUpdates.size&&baseDays.length===current.days.length)break;
-          const next=tripSchema.parse({...current,days:baseDays.map(day=>updates.get(day.id)??day),
+          const next=tripSchema.parse({...current,days:publication({...current,days:baseDays.map(day=>{const updated=updates.get(day.id)??day;return !current.days.some(item=>item.id===day.id)&&current.published?{...updated,published:true}:updated;})}).days,
             revision:current.revision+1,updatedAt:updates.size?new Date().toISOString():current.updatedAt});
           try{
             await mutate(current,next,async tx=>{
@@ -903,7 +919,9 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     if(!action&&method==='PUT'){
       const draft=await body(req,tripSchema);
       if(draft.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd. Open de reis opnieuw.',revision:before.revision},409);
-      const input=companion?companionEdits(before,draft,signedIn.id):draft;
+      const proposed=companion?companionEdits(before,draft,signedIn.id):draft;
+      need(proposed.days.every(day=>dateInTrip(proposed,day.date)),400,'Kies een reisdag tussen de start- en einddatum.');
+      const input=publication(proposed);
       need(input.gpsMode===before.gpsMode,400,'De GPS-keuze van de reis kan na aanmaak niet worden gewijzigd.');
       const previous=new Map(before.days.map(day=>[day.id,day]));
       const authors=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.authorId] as const)));

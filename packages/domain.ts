@@ -1,3 +1,4 @@
+import {localTripDate} from './publication.ts';
 import {z} from 'zod';
 import {tripSlug} from './links.ts';
 
@@ -41,7 +42,7 @@ export const activity = z.object({id,title,description,authorId:id,
   time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),media:z.array(asset).max(100)});
 export const day = z.object({
   id,date,title,description,location:z.string().max(160).optional(),published:z.boolean(),revision:z.number().int().positive(),
-  manualRoute:z.object({places:z.array(z.string().max(160)).max(12),mode:route.shape.mode}).optional(),scheduledAt:z.iso.datetime().optional(),coverId:id.optional(),routes:z.array(route).max(90),activities:z.array(activity).max(100)
+  manualRoute:z.object({places:z.array(z.string().max(160)).max(12),coordinates:z.array(point).max(12).optional(),mode:route.shape.mode}).optional(),scheduledAt:z.iso.datetime().optional(),coverId:id.optional(),routes:z.array(route).max(90),activities:z.array(activity).max(100)
 });
 export const trip = z.object({
   id,ownerId:id,title,description,location:z.string().max(160),timeZone,
@@ -109,7 +110,8 @@ export function canRead(trip:Trip, uid?:string, mutual = false, blocked = false)
 }
 export function forViewer(trip:Trip, uid?:string):Trip {
   if(tripRole(trip,uid)) return trip;
-  const days = trip.days.filter(day=>trip.published&&day.published).map(day=>({...day,activities:day.activities.filter(activity=>activity.published!==false).map(activity=>
+  const today=trip.status==='planned'?localTripDate(trip.timeZone):undefined;
+  const days = trip.days.filter(day=>trip.published&&day.published&&(!today||day.date<=today)).map(day=>({...day,activities:day.activities.filter(activity=>activity.published!==false).map(activity=>
     ({...activity,media:activity.media.filter(media=>media.status==='ready')}))}));
   const assets = new Set(days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
   return {...trip,coverAsset:trip.published&&trip.coverAsset?.status==='ready'?trip.coverAsset:undefined,members:trip.members.filter(member=>member.role!=='companion'),days:days.map(day=>({
