@@ -40,7 +40,7 @@ export const activity = z.object({id,title,description,authorId:id,
   location:z.object({name:z.string().max(160),coordinates:point.optional()}).optional(),
   time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),media:z.array(asset).max(100)});
 export const day = z.object({
-  id,date,title,description,published:z.boolean(),revision:z.number().int().positive(),
+  id,date,title,description,location:z.string().max(160).optional(),published:z.boolean(),revision:z.number().int().positive(),
   scheduledAt:z.iso.datetime().optional(),coverId:id.optional(),routes:z.array(route).max(90),activities:z.array(activity).max(100)
 });
 export const trip = z.object({

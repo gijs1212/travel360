@@ -36,7 +36,7 @@ function cover(items:Asset[], selected?:string) {
 function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] {
   const base={tripId:trip.id,dayId:day.id};
   const items=day.activities.flatMap(activity=>activity.media);
-  const slides:Slide[]=[{...base,id:day.id+':cover',kind:'cover',title:'Dag '+dayNumber,subtitle:day.title,...cover(items,day.coverId)}];
+  const slides:Slide[]=[{...base,id:day.id+':cover',kind:'cover',title:'Dag '+dayNumber,subtitle:[day.title,day.location].filter(Boolean).join(' · '),...cover(items,day.coverId)}];
   if(day.routes.length) slides.push({...base,id:day.id+':route',kind:'route',title:day.title,routes:day.routes});
   if(trip.gpsMode==='photos'){
     const places=photoPlaces(day);

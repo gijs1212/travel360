@@ -1,3 +1,4 @@
+import {upsertDay} from '../../../packages/editor.ts';
 import {api,ApiError} from './api.ts';
 import {uploadFile,UploadControl} from './uploads.ts';
 import {tripAssets,type Day,type Trip} from '../../../packages/domain.ts';
@@ -6,7 +7,7 @@ import {rejectsBlobStorage} from './library.ts';
 
 export type UploadJob={
   id:string;uid:string;trip:Trip;existing:boolean;fileIDs:string[];createdAt:string;
-  base?:Trip;dayIDs?:string[];
+  base?:Trip;dayIDs?:string[];fileSizes?:Record<string,number>;
   state:'waiting'|'paused'|'error'|'conflict';error?:string;
 };
 type QueuedFile=File|{bytes:ArrayBuffer;name:string;type:string;lastModified:number};
@@ -87,24 +88,25 @@ export async function stageTrip(uid:string,trip:Trip,files:Map<string,File>,exis
   if(replaceID&&replaced?.state!=='paused')throw new Error('Pauzeer de klaargezette upload voordat je hem bewerkt.');
   const selected=new Set(tripAssets(trip).map(media=>media.id));
   const kept=[...files].filter(([id])=>selected.has(id));
-  const job:UploadJob={id:replaceID??crypto.randomUUID(),uid,trip,base,existing,fileIDs:kept.map(([id])=>id),createdAt:new Date().toISOString(),state,
+  const job:UploadJob={id:replaceID??crypto.randomUUID(),uid,trip,base,existing,fileIDs:kept.map(([id])=>id),fileSizes:Object.fromEntries(kept.map(([id,file])=>[id,file.size])),createdAt:new Date().toISOString(),state,
     dayIDs:replaced?.dayIDs?.filter(id=>trip.days.some(day=>day.id===id))};
   await writeJobFiles(job,kept,!!replaceID);
   changed(state==='waiting'?uid:undefined);
   return job;
 }
 
-export async function stageDay(uid:string,trip:Trip,day:Day,files:Map<string,File>){
+export async function stageDay(uid:string,trip:Trip,day:Day,files:Map<string,File>,highlights?:string[]){
   async function append(){
     const pending=(await queued(uid)).find(job=>job.trip.id===trip.id);
     if(pending&&pending.state!=='waiting')throw new Error('Los eerst de gepauzeerde upload of wijziging op bij Klaargezette uploads.');
     const target=pending?.trip??trip;
-    if(target.days.length>=365)throw new Error('Een reis kan maximaal 365 dagen bevatten.');
+    if(pending?.dayIDs?.includes(day.id))throw new Error('Er staat al een wijziging voor deze dag klaar.');
+    if(!target.days.some(item=>item.id===day.id)&&target.days.length>=365)throw new Error('Een reis kan maximaal 365 dagen bevatten.');
     const selected=new Set(day.activities.flatMap(activity=>activity.media.map(media=>media.id)));
     const kept=[...files].filter(([id])=>selected.has(id));
-    const job:UploadJob={...pending,id:pending?.id??crypto.randomUUID(),uid,trip:{...target,days:[...target.days,day]},
+    const job:UploadJob={...pending,id:pending?.id??crypto.randomUUID(),uid,trip:upsertDay(target,day,highlights),
       base:pending?pending.base:trip,existing:pending?.existing??true,state:'waiting',error:undefined,
-      dayIDs:[...(pending?.dayIDs??[]),day.id],fileIDs:[...(pending?.fileIDs??[]),...kept.map(([id])=>id)],
+      dayIDs:[...(pending?.dayIDs??[]),day.id],fileIDs:[...(pending?.fileIDs??[]),...kept.map(([id])=>id)],fileSizes:{...pending?.fileSizes,...Object.fromEntries(kept.map(([id,file])=>[id,file.size]))},
       createdAt:pending?.createdAt??new Date().toISOString()};
     await writeJobFiles(job,kept,false);
     changed(uid);
@@ -164,15 +166,27 @@ export async function runJob(job:UploadJob,control:UploadControl){
       }
     }
     const referenced=new Set(tripAssets(job.trip).map(media=>media.id));
-    for(const id of job.fileIDs){
-      if(!referenced.has(id))continue;
+    const ids=job.fileIDs.filter(id=>referenced.has(id));
+    const readFile=(id:string)=>transact<File>(['files'],'readonly',tx=>{
+      const request=tx.objectStore('files').get(job.id+'/'+id);
+      return ()=>asFile(request.result);
+    });
+    let total=0;
+    for(const id of ids){
       await control.checkpoint();
-      const file=await transact<File>(['files'],'readonly',tx=>{
-        const request=tx.objectStore('files').get(job.id+'/'+id);
-        return ()=>asFile(request.result);
-      });
-      await uploadFile(job.trip.id,id,file,control);
+      total+=job.fileSizes?.[id]??(await readFile(id)).size;
     }
+    let sent=0;
+    for(const [index,id] of ids.entries()){
+      await control.checkpoint();
+      const file=await readFile(id);
+      control.beginFile(sent,total,index+1,ids.length);
+      control.update({name:file.name,sent:0,total:file.size});
+      await uploadFile(job.trip.id,id,file,control);
+      sent+=file.size;
+    }
+    control.beginFile(sent,total,ids.length,ids.length);
+    control.update({name:'Reis synchroniseren',sent:0,total:0});
     await control.checkpoint();
     await api('/trips/'+job.trip.id,'PUT',job.trip);
     await removeJob(job.id);

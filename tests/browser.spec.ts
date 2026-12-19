@@ -1,4 +1,4 @@
-import {test,expect,request,devices,type APIRequestContext,type Page} from '@playwright/test';
+import {test,expect,request,devices,type APIRequestContext,type Page,type Locator} from '@playwright/test';
 import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipReader,ZipWriter} from '@zip.js/zip.js';
 import {createHash} from 'node:crypto';
 import type {Trip} from '../packages/domain.ts';
@@ -6,6 +6,12 @@ import {resolve} from 'node:path';
 import {readFile} from 'node:fs/promises';
 import {preview} from 'vite';
 
+async function chooseOption(control:Locator,choice:string|{label:string}){
+  await control.filter({visible:true}).click();
+  const options=control.page().getByRole('listbox',{name:'Keuzemenu'});
+  if(typeof choice==='string')await options.locator('[role="option"][data-value='+JSON.stringify(choice)+']').click();
+  else await options.getByRole('option',{name:choice.label,exact:true}).click();
+}
 async function mockLocalAccount(page:Page){
   await page.route('**/api/v1/account/register',route=>route.fulfill({json:{id:'local-browser-test',name:'Lokale reiziger',email:'lokaal@example.test',verified:true}}));
   await page.route('**/api/v1/account/preferences',route=>route.fulfill({json:{}}));
@@ -44,7 +50,7 @@ test('desktop, mobiel en donkere modus houden navigatie en formulieren bereikbaa
   await expect(page.getByRole('textbox',{name:'E-mailadres'})).toBeVisible();
   await page.getByRole('button',{name:'Sluiten',exact:true}).click();
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await page.getByLabel('Thema').selectOption('dark');
+  await chooseOption(page.getByLabel('Thema'),'dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
   await expect(page.locator('body')).toHaveCSS('background-color','rgb(20, 20, 20)');
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -164,22 +170,34 @@ function tiff(name:string,longitudeSeconds:number,minutes:number){
     return {name,mimeType:'image/tiff',buffer:data};
 }
 
-test('ordent foto’s offline per plek zonder dagmappen of routeanimatie',async({page,context})=>{
+test('bibliotheek toont eigen reizen en biedt reisbestanden aan',async({page,context})=>{
+  const account={id:'library-owner',name:'Reiziger',email:'library@example.test',verified:true};
+  const trip:Trip={id:'library-trip',ownerId:account.id,title:'Eigen reis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',
+    status:'planned',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[]};
+  const other:Trip={...trip,id:'other-trip',ownerId:'other',title:'Andermans reis',members:[{uid:'other',name:'Andere reiziger',role:'owner'}]};
+  const zip=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
+  await zip.add('manifest.json',new TextReader(JSON.stringify({schemaVersion:1,files:[],trip})));
+  const archive=Buffer.from(await zip.close());
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/trips/library-trip/export'))return route.fulfill({body:archive,contentType:'application/zip'});
+    const value=path.endsWith('/account')?account:path.endsWith('/feed')?{trips:[trip,other],progress:{}}:path.endsWith('/trips/library-trip')?trip:path.includes('/export/prepare')?{state:'ready',completed:0,total:0}:path.endsWith('/followers')||path.endsWith('/following')||path.endsWith('/notifications')?[]:{favorites:[],recent:[]};
+    return route.fulfill({json:value});
+  });
   await page.goto('/bibliotheek');
-  await expect(page.getByRole('heading',{name:'Fotoplekken bekijken'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Lokale bibliotheek'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Fotoplekken bekijken'})).toHaveCount(0);
+  await expect(page.getByText('Eigen reis',{exact:true})).toBeVisible();
+  await expect(page.getByText('Andermans reis',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Downloaden: Eigen reis'}).click();
+  await expect(page.getByRole('link',{name:'Reisarchief downloaden'})).toBeVisible();
+  await page.getByRole('button',{name:'Offline bewaren in bibliotheek'}).click();
+  await expect(page.getByText('Offline beschikbaar',{exact:true})).toBeVisible();
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
   await context.setOffline(true);
-  await page.getByLabel('Foto’s kiezen').setInputFiles([tiff('b.tif',10,10),tiff('a.tif',0,0)]);
-  await expect(page.getByText('plek-1 · 2 foto’s')).toBeVisible();
-  const map=page.getByRole('img',{name:'Fotoplekken zonder kaarttegels'});
-  await expect(map.locator('circle')).toHaveCount(1);
-  await expect(map.locator('polyline')).toHaveCount(0);
-  const zipPromise=page.waitForEvent('download');
-  await page.getByRole('button',{name:'ZIP downloaden'}).click();
-  const zip=new ZipReader(new Uint8ArrayReader(await readFile((await (await zipPromise).path())!)));
-  try{expect((await zip.getEntries()).map(entry=>entry.filename)).toEqual(['plek-1/0001-b.tif','plek-1/0002-a.tif']);}
-  finally{await zip.close();}
-  await context.setOffline(false);
+  await page.reload();
+  await expect(page.getByText('Offline beschikbaar',{exact:true})).toBeVisible();
+  await expect(page.getByText('Eigen reis',{exact:true})).toBeVisible();
 });
 
 test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief offline af',async({page,context})=>{
@@ -201,26 +219,27 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(page.getByRole('heading',{name:'Locatie op de kaart'})).toBeVisible();
   await page.getByLabel('Reisnaam').fill('Reis langs de Wadden');
   await page.getByLabel('Bestemming').fill('Texel');
-  const type=page.getByLabel('Soort reis');
+  const type=page.getByRole('combobox',{name:'Soort reis',exact:true});
   const date=page.getByLabel('Startdatum',{exact:true});
-  await expect(type).toHaveValue('active');
+  await expect(type).toHaveAttribute('data-value','active');
   await expect(date).toHaveAttribute('required','');
   await expect(date).toHaveValue(/\d{4}-\d{2}-\d{2}/u);
-  await type.selectOption('complete');
+  await chooseOption(type,'complete');
   await expect(date).toHaveAttribute('required','');
   await expect(page.getByLabel('Einddatum',{exact:true})).toHaveAttribute('required','');
-  await type.selectOption('planned');
+  await chooseOption(type,'planned');
   await expect(date).toHaveAttribute('required','');
   await expect(page.getByLabel('Einddatum (optioneel)')).not.toHaveAttribute('required');
   await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await expect(page.locator('input[type=date]:invalid')).toHaveCount(1);
   await date.fill('2070-06-01');
-  await page.getByRole('combobox',{name:'GPS',exact:true}).selectOption('photos');
+  await chooseOption(page.getByRole('combobox',{name:'GPS',exact:true}),'photos');
   await expect(page.getByText(/Deze reis krijgt geen routeanimatie/u)).toBeVisible();
   await page.getByLabel('Reiscover uploaden').setInputFiles(resolve('apps/web/public/icon-192.png'));
   await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Over de dijk');
+  await page.getByLabel('Locatie',{exact:true}).fill('Texel');
   await page.getByLabel('Dagtekst').fill('Na de overtocht volgden we het pad achter de dijk.');
   await expect(page.getByLabel('Datum',{exact:true})).toHaveValue('2070-06-01');
   await expect(page.getByLabel('GPX- of KML-route toevoegen')).toHaveCount(0);
@@ -243,6 +262,20 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Reis langs de Wadden'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Over de dijk'})).toBeVisible();
+  await expect(page.locator('.day-location')).toHaveText('Texel');
+  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  await page.getByLabel('Dagnaam').fill('Volgende dag');
+  await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await page.getByRole('button',{name:'Dag bewerken: Over de dijk',exact:true}).click();
+  const dayEditor=page.getByRole('dialog');
+  await expect(dayEditor.getByRole('heading',{name:'Dag bewerken'})).toBeVisible();
+  await expect(dayEditor.getByLabel('Dagnaam')).toHaveValue('Over de dijk');
+  await expect(dayEditor.getByLabel('Dagnaam')).toHaveCount(1);
+  await dayEditor.getByLabel('Dagnaam').fill('Over de Waddendijk');
+  await dayEditor.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Over de Waddendijk'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Volgende dag'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Over de dijk',exact:true})).toHaveCount(0);
   await expect(page.getByRole('img',{name:'Fotoplekken zonder kaarttegels'}).locator('circle')).toHaveCount(1);
   await page.getByRole('button',{name:'Meer',exact:true}).click();
   const download=page.waitForEvent('download');
@@ -418,7 +451,7 @@ test('geselecteerde media zijn samen te kopiëren en te verplaatsen',async({page
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Bulkproef');
-  await page.getByLabel('Soort reis').selectOption('planned');
+  await chooseOption(page.getByLabel('Soort reis'),'planned');
   await page.getByLabel('Startdatum',{exact:true}).fill('2070-06-01');
   await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
   await page.getByRole('button',{name:'Reis bewerken',exact:true}).click();
@@ -431,17 +464,17 @@ test('geselecteerde media zijn samen te kopiëren en te verplaatsen',async({page
   await page.getByLabel('Naam activiteit').nth(1).fill('Tweede activiteit');
   await page.getByRole('dialog').getByRole('button',{name:'Mediaoverzicht',exact:true}).click();
   const media=page.getByRole('region',{name:'Mediaoverzicht'});
-  await media.getByLabel('Reisdag').selectOption({label:'Dag een'});
-  await media.getByLabel('Mediatype').selectOption('video');
+  await chooseOption(media.getByLabel('Reisdag'),{label:'Dag een'});
+  await chooseOption(media.getByLabel('Mediatype'),'video');
   await expect(media.getByText('Geen media voor deze selectie.')).toBeVisible();
-  await media.getByLabel('Mediatype').selectOption('photo');
+  await chooseOption(media.getByLabel('Mediatype'),'photo');
   await media.getByRole('checkbox').check();
-  await page.getByLabel('Doelactiviteit').selectOption({label:'Dag een · Tweede activiteit'});
+  await chooseOption(page.getByLabel('Doelactiviteit'),{label:'Dag een · Tweede activiteit'});
   await page.getByRole('button',{name:'Selectie kopiëren'}).click();
   await page.getByRole('button',{name:'Reisgegevens',exact:true}).click();
   await expect(page.locator('.edit-activity').nth(1).locator('.media-edit')).toHaveCount(1);
   await page.locator('.edit-activity').first().getByLabel('Media selecteren').check();
-  await page.getByLabel('Doelactiviteit').selectOption({label:'Dag een · Tweede activiteit'});
+  await chooseOption(page.getByLabel('Doelactiviteit'),{label:'Dag een · Tweede activiteit'});
   await page.getByRole('button',{name:'Selectie verplaatsen'}).click();
   await expect(page.locator('.edit-activity').first().locator('.media-edit')).toHaveCount(0);
   await expect(page.locator('.edit-activity').nth(1).locator('.media-edit')).toHaveCount(2);
@@ -459,7 +492,7 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Reis met vier mediatypen');
-  await page.getByLabel('Soort reis').selectOption('planned');
+  await chooseOption(page.getByLabel('Soort reis'),'planned');
   await page.getByLabel('Startdatum',{exact:true}).fill('2070-06-01');
   await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
   await page.getByRole('button',{name:'Reis bewerken',exact:true}).click();
@@ -469,18 +502,18 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await page.getByLabel('Naam activiteit').fill('Overtocht');
   const input=page.getByLabel('Media toevoegen',{exact:true});
   await input.setInputFiles(resolve('apps/web/public/icon-192.png'));
-  await expect(page.getByLabel('Projectie')).toHaveCount(1);
-  await page.getByLabel('Focus bij gebruik als cover').selectOption('right top');
+  await expect(page.getByRole('combobox',{name:'Projectie',exact:true})).toHaveCount(1);
+  await chooseOption(page.getByLabel('Focus bij gebruik als cover'),'right top');
   await input.setInputFiles(resolve('tests/fixtures/story.mp4'));
-  await expect(page.getByLabel('Projectie')).toHaveCount(2);
-  await page.getByLabel('Projectie').nth(1).selectOption('video');
-  await page.getByLabel('Video-omslag').selectOption({label:'icon-192.png'});
+  await expect(page.getByRole('combobox',{name:'Projectie',exact:true})).toHaveCount(2);
+  await chooseOption(page.getByRole('combobox',{name:'Projectie',exact:true}).nth(1),'video');
+  await chooseOption(page.getByLabel('Video-omslag'),{label:'icon-192.png'});
   await input.setInputFiles(resolve('apps/web/public/icon-512.png'));
-  await expect(page.getByLabel('Projectie')).toHaveCount(3);
-  await page.getByLabel('Projectie').nth(2).selectOption('photo360');
+  await expect(page.getByRole('combobox',{name:'Projectie',exact:true})).toHaveCount(3);
+  await chooseOption(page.getByRole('combobox',{name:'Projectie',exact:true}).nth(2),'photo360');
   await input.setInputFiles(resolve('tests/fixtures/texel/beach360.mp4'));
-  await expect(page.getByLabel('Projectie')).toHaveCount(4);
-  await page.getByLabel('Projectie').nth(3).selectOption('video360');
+  await expect(page.getByRole('combobox',{name:'Projectie',exact:true})).toHaveCount(4);
+  await chooseOption(page.getByRole('combobox',{name:'Projectie',exact:true}).nth(3),'video360');
   await page.getByLabel('Ondertiteling toevoegen').last().setInputFiles({
     name:'overtocht.vtt',mimeType:'text/vtt',
     buffer:Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nDe overtocht begint.\n'),
@@ -514,7 +547,7 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await expect(sphere).toBeVisible();
   await player.getByRole('button',{name:'Timer',exact:true}).click();
   await player.getByLabel('Fotoduur (seconden)').fill('2');
-  await player.getByLabel('Draaisnelheid 360°-foto’s').click();
+  await player.getByRole('combobox',{name:'Draaisnelheid 360°-foto’s'}).click();
   await player.getByRole('listbox',{name:'Keuzemenu'}).getByRole('option',{name:/72° per seconde/}).click();
   await player.getByLabel('Automatisch afspelen').check();
   await page.keyboard.press('Escape');
@@ -555,12 +588,12 @@ test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-projec
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await page.getByLabel('Toegestane verbinding').selectOption('all');
+  await chooseOption(page.getByLabel('Toegestane verbinding'),'all');
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByRole('button',{name:'Gedeelde reis maken',exact:true}).click();
   const title='Webtest '+unique;
   await page.getByLabel('Reisnaam').fill(title);
-  await page.getByLabel('Wie mag meekijken?').selectOption('public');
+  await chooseOption(page.getByLabel('Wie mag meekijken?'),'public');
   await page.getByLabel('Reis publiceren',{exact:true}).check();
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Aankomst');
@@ -602,8 +635,8 @@ test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-projec
   await page.getByLabel('Fotoduur (seconden)').fill('12');
   await expect.poll(()=>page.evaluate(()=>fetch('/api/v1/account/preferences').then(response=>response.json()).then(data=>data?.photoSeconds))).toBe(12);
   const speed=page.getByLabel('Draaisnelheid 360°-foto’s');
-  await expect(speed).toHaveValue('12');
-  await speed.selectOption('6');
+  await expect(speed.filter({visible:true})).toHaveAttribute('data-value','12');
+  await chooseOption(speed,'6');
   await expect.poll(()=>page.evaluate(()=>fetch('/api/v1/account/preferences').then(response=>response.json()).then(data=>data?.rotationDegreesPerSecond))).toBe(6);
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Verhaal sluiten',exact:true}).click();
@@ -637,7 +670,7 @@ test('wifi-wachtrij bewaart bestanden na herladen, laat concepten bewerken en up
   await page.getByRole('button',{name:'Gedeelde reis maken',exact:true}).click();
   const title='Concept '+Date.now();
   await page.getByLabel('Reisnaam').fill(title);
-  await page.getByLabel('Wie mag meekijken?').selectOption('public');
+  await chooseOption(page.getByLabel('Wie mag meekijken?'),'public');
   await page.getByLabel('Reis publiceren',{exact:true}).check();
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Aan het meer');
@@ -696,7 +729,7 @@ test('een eerder ingelogde reiziger zet offline een foto klaar die na herstel va
   expect(response.ok()).toBe(true);
   await page.goto(cloud+'/instellingen');
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
-  await page.getByLabel('Toegestane verbinding').selectOption('all');
+  await chooseOption(page.getByLabel('Toegestane verbinding'),'all');
   await page.route('**/api/v1/**',route=>route.abort('internetdisconnected'));
   await page.reload();
   await expect(page.getByText('De cloudverbinding is niet beschikbaar.',{exact:false})).toBeVisible();
@@ -705,7 +738,7 @@ test('een eerder ingelogde reiziger zet offline een foto klaar die na herstel va
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   const title='Foto bij netwerkherstel '+crypto.randomUUID();
   await page.getByLabel('Reisnaam').fill(title);
-  await page.getByLabel('Wie mag meekijken?').selectOption('public');
+  await chooseOption(page.getByLabel('Wie mag meekijken?'),'public');
   await page.getByLabel('Reis publiceren',{exact:true}).check();
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Op reis');
@@ -868,7 +901,7 @@ test('een voorbereid cloudconcept blijft na offline herladen bewerkbaar',async({
   await page.goto('/');
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Voorbereid concept');
-  await page.getByLabel('Soort reis').selectOption('planned');
+  await chooseOption(page.getByLabel('Soort reis'),'planned');
   await page.getByLabel('Startdatum',{exact:true}).fill('2070-06-01');
   await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await expect(page.getByRole('dialog')).toBeHidden();
@@ -903,7 +936,7 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   await page.goto(details);
   await page.getByRole('button',{name:'Mediaoverzicht',exact:true}).click();
   const media=page.getByRole('region',{name:'Mediaoverzicht'});
-  await media.getByLabel('Mediatype').selectOption('photo');
+  await chooseOption(media.getByLabel('Mediatype'),'photo');
   await expect(media.getByRole('listitem')).toHaveCount(3);
   const openPhoto=media.getByRole('button',{name:/Bekijk De haven van Oudeschild/});
   await openPhoto.click();
@@ -926,7 +959,7 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   await expect(gps.getByRole('heading',{name:'GPS-route voor bezoekers'})).toBeVisible();
   const split=gps.getByRole('button',{name:'GPS-segment splitsen'}).first();
   await split.click();
-  await gps.getByLabel('Vervoer na splitsing').selectOption('bike');
+  await chooseOption(gps.getByLabel('Vervoer na splitsing'),'bike');
   await gps.getByRole('button',{name:'GPS-preview openen'}).click();
   await expect(gps.getByText(/Privacyzones schermen/)).toBeVisible();
   await expect(gps.getByText(/Open de preview opnieuw/)).toBeHidden();
@@ -974,19 +1007,20 @@ test('keuzemenu werkt in de reiseditor met toetsenbord en op telefoon en tablet'
   await page.goto('/');
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   const dialog=page.getByRole('dialog');
-  const privacy=dialog.getByLabel('Wie mag meekijken?');
+  const privacy=dialog.getByRole('combobox',{name:'Wie mag meekijken?',exact:true});
   await privacy.click();
+  await expect(dialog.locator('select:visible')).toHaveCount(0);
   const options=dialog.getByRole('listbox',{name:'Keuzemenu'});
   await expect(options).toBeVisible();
   await expect(options.getByRole('option',{name:/Privé/})).toHaveAttribute('aria-selected','true');
   await options.getByRole('option',{name:/Vrienden/}).click();
-  await expect(privacy).toHaveValue('friends');
+  await expect(privacy).toHaveAttribute('data-value','friends');
   await expect(privacy).toBeFocused();
   await privacy.press('Space');
   await expect(options).toBeVisible();
   await options.press('End');
   await options.press('Enter');
-  await expect(privacy).toHaveValue('public');
+  await expect(privacy).toHaveAttribute('data-value','public');
   await privacy.press('Space');
   await options.press('Escape');
   await expect(options).toBeHidden();
@@ -1018,6 +1052,7 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
       {id:'design-activity',authorId:account.id,title:'Overtocht',description:'',media:[{id:'design-photo',type:'photo',mime:'image/jpeg',caption:'Haven',status:'ready'}]}
     ]}],
   };
+  trip.days.push({id:'design-day-2',date:'2026-07-02',title:'Tweede dag',description:'',published:true,revision:1,routes:[],activities:[]});
   let owner=true;
   await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname;
@@ -1025,7 +1060,14 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
     if(path.endsWith('/assets/design-photo'))return route.fulfill({path:resolve('tests/fixtures/texel/harbour.jpg'),contentType:'image/jpeg'});
     if(path.endsWith('/account'))return owner?route.fulfill({json:account}):route.fulfill({status:401,json:{error:'Log in'}});
     if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
-    if(path.endsWith('/trips/design-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/trips/design-trip')){
+      if(route.request().method()==='PUT'){
+        const proposed=route.request().postDataJSON() as Trip;
+        expect(proposed.days.map(day=>day.id)).toEqual(['design-day','design-day-2']);
+        Object.assign(trip,proposed,{revision:trip.revision+1});
+      }
+      return route.fulfill({json:trip});
+    }
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
   });
@@ -1036,6 +1078,12 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
   await expect(card.getByText('Concept',{exact:true})).toBeVisible();
   await expect(card.locator('.card-cover img')).toBeVisible();
   await card.click();
+  await page.getByRole('button',{name:'Dag bewerken: Bij de haven',exact:true}).click();
+  await page.getByRole('dialog').getByLabel('Dagnaam').fill('De haven bezoeken');
+  await page.getByRole('dialog').getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'De haven bezoeken'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Tweede dag'})).toBeVisible();
+  expect(trip.days).toHaveLength(2);
   await page.getByRole('button',{name:'Meer',exact:true}).click();
   await expect(page.getByRole('button',{name:'Bezoekerspreview'})).toBeVisible();
   await page.getByRole('button',{name:'Reis verwijderen'}).click();
@@ -1050,5 +1098,68 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
   await expect(page.getByRole('button',{name:'Deel reislink'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Reis verwijderen'})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Bezoekerspreview'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/Dag bewerken:/})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('offline reis toont uploadstatus en voortgang zodra wifi terugkomt',async({page,context})=>{
+  const account={id:'upload-owner',name:'Reiziger',email:'upload@example.test',verified:true};
+  let saved:Trip|undefined;
+  let received=0;
+  let putCount=0;
+  const jpeg=await readFile(resolve('tests/fixtures/texel/harbour.jpg'));
+  const cover=Buffer.concat([jpeg,Buffer.alloc(7*1024*1024)]);
+  await page.addInitScript(()=>{
+    const network=new EventTarget() as EventTarget&{type:string};
+    network.type='wifi';
+    Object.defineProperty(navigator,'connection',{value:network,configurable:true});
+  });
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    const method=route.request().method();
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:saved?[saved]:[],progress:{}}});
+    if(path.includes('/uploads/')){
+      if(method==='GET')return received?route.fulfill({json:{received}}):route.fulfill({status:404,json:{}});
+      const range=route.request().headers()['content-range'];
+      const end=Number(range.match(/-(\d+)\//)?.[1]);
+      await new Promise(resolve=>setTimeout(resolve,700));
+      received=end+1;putCount++;
+      return route.fulfill({json:{received}});
+    }
+    if(path.endsWith('/trips')&&method==='POST'){
+      saved=route.request().postDataJSON() as Trip;
+      return route.fulfill({json:saved});
+    }
+    if(path.includes('/trips/')&&method==='PUT'){
+      saved=route.request().postDataJSON() as Trip;
+      saved.revision++;
+      return route.fulfill({json:saved});
+    }
+    if(path.includes('/trips/')&&saved)return route.fulfill({json:saved});
+    if(path.endsWith('/followers')||path.endsWith('/following')||path.endsWith('/notifications'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Mijn account'})).toBeVisible();
+  await context.setOffline(true);
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByLabel('Reisnaam').fill('Reis zonder internet');
+  await chooseOption(page.getByRole('combobox',{name:'Soort reis'}),'planned');
+  await page.getByLabel('Startdatum',{exact:true}).fill('2070-06-01');
+  await page.getByLabel('Reiscover uploaden').setInputFiles({name:'cover.jpg',mimeType:'image/jpeg',buffer:cover});
+  await expect(page.getByText('cover.jpg',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
+  const status=page.getByRole('complementary',{name:'Uploadstatus'});
+  await expect(status.getByText('Klaar voor uploaden')).toBeVisible();
+  await expect(status.getByText(/Geen internet/)).toBeVisible();
+  expect(putCount).toBe(0);
+  await context.setOffline(false);
+  await expect(status.getByText('Uploaden gestart')).toBeVisible();
+  const progress=status.getByRole('progressbar',{name:'Uploadvoortgang'});
+  await expect(progress).toBeVisible();
+  await expect.poll(()=>progress.evaluate(node=>Number((node as HTMLProgressElement).value))).toBeGreaterThan(0);
+  await expect(page.getByText('Upload voltooid: Reis zonder internet.')).toBeVisible();
+  expect(putCount).toBeGreaterThan(1);
+  expect(received).toBe(cover.byteLength);
 });

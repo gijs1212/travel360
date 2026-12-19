@@ -1,4 +1,4 @@
-import {useEffect,useId,useRef,useState,type SelectHTMLAttributes,type KeyboardEvent} from 'react';
+import {useEffect,useLayoutEffect,useId,useRef,useState,type SelectHTMLAttributes,type KeyboardEvent} from 'react';
 import {Camera,Check,ChevronDown,Globe,Lock,Users,MapPinOff,Smartphone,Sun,Moon,Monitor,Wifi,Signal} from 'lucide-react';
 
 type Choice={index:number;value:string;label:string;disabled:boolean};
@@ -16,6 +16,21 @@ const extraOptions={
 export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLSelectElement>&{privacy?:boolean;variant?:keyof typeof extraOptions}){
   const {privacy,variant,...selectProps}=props;
   const select=useRef<HTMLSelectElement>(null);
+  const trigger=useRef<HTMLButtonElement>(null);
+  const custom=typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'&&!selectProps.multiple;
+  const [label,setLabel]=useState(selectProps['aria-label']??'Keuze');
+  const [display,setDisplay]=useState('');
+  const [value,setValue]=useState('');
+  function readField(){
+    const field=select.current;
+    if(!field)return;
+    const caption=field.selectedOptions[0]?.label??'';
+    setDisplay(caption);setValue(field.value);
+    const text=field.labels?.[0]?.childNodes;
+    const name=selectProps['aria-label']??(text?Array.from(text).filter(node=>node!==field.parentElement).map(node=>node.textContent??'').join(' ').trim():undefined);
+    if(name)setLabel(name);
+  }
+  useLayoutEffect(readField,[children,selectProps.value,selectProps.defaultValue,selectProps['aria-label']]);
   const popup=useRef<HTMLSpanElement>(null);
   const id=useId();
   const [choices,setChoices]=useState<Choice[]>([]);
@@ -33,7 +48,7 @@ export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLS
   function close(restore=true){
     if(popup.current?.matches(':popover-open'))popup.current.hidePopover();
     setOpen(false);
-    if(restore)select.current?.focus({preventScroll:true});
+    if(restore)(trigger.current??select.current)?.focus({preventScroll:true});
   }
   function show(){
     const field=select.current,menu=popup.current;
@@ -42,7 +57,7 @@ export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLS
     const options=Array.from(field.options, (option,index)=>({index,value:option.value,label:option.label,disabled:option.disabled||!!option.closest('optgroup:disabled')}));
     if(!options.length)return false;
     setChoices(options);setSelected(field.selectedIndex);setCursor(field.selectedIndex>=0?field.selectedIndex:options.findIndex(option=>!option.disabled));
-    const rect=field.getBoundingClientRect();
+    const rect=(trigger.current??field).getBoundingClientRect();
     const viewport=window.visualViewport;
     const width=viewport?.width??window.innerWidth,height=viewport?.height??window.innerHeight;
     const sheet=width<600&&options.length>5;
@@ -65,6 +80,7 @@ export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLS
     field.selectedIndex=choice.index;
     close();
     if(changed)field.dispatchEvent(new Event('change',{bubbles:true}));
+    readField();
   }
   function move(index:number){
     setCursor(index);requestAnimationFrame(()=>document.getElementById(id+'-'+index)?.scrollIntoView({block:'nearest'}));
@@ -92,20 +108,20 @@ export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLS
     }
   }
   return <span className="select-shell" data-open={open}>
-    <select {...selectProps} className={className} ref={select} aria-expanded={open} aria-controls={open?id:undefined}
-      onPointerDown={event=>{if(event.button===0&&popup.current?.showPopover&&!event.currentTarget.multiple)event.preventDefault();}}
-      onClick={event=>{if(show())event.preventDefault();}}
+    <select {...selectProps} className={className} ref={select} hidden={custom} aria-hidden={custom||undefined} tabIndex={custom?-1:selectProps.tabIndex}
+      onChange={event=>{readField();selectProps.onChange?.(event);}}>{children}</select>
+    {custom?<button type="button" ref={trigger} className="select-trigger" role="combobox" aria-label={label} aria-describedby={selectProps['aria-describedby']} aria-expanded={open} aria-haspopup="listbox" aria-controls={open?id:undefined} disabled={selectProps.disabled} data-value={value}
+      onClick={event=>{event.preventDefault();event.stopPropagation();show();}}
       onKeyDown={event=>{if(['Enter',' ','ArrowDown','ArrowUp'].includes(event.key)&&show()){event.preventDefault();event.stopPropagation();}}}>
-      {children}
-    </select>
-    <ChevronDown className="select-chevron" size={17} aria-hidden="true"/>
+      <span>{display}</span><ChevronDown className="select-chevron" size={17} aria-hidden="true"/>
+    </button>:<ChevronDown className="select-chevron" size={17} aria-hidden="true"/>}
     <span ref={popup} popover="auto" className="select-options" id={id} role="listbox" aria-label="Keuzemenu" tabIndex={-1}
       aria-activedescendant={cursor>=0?id+'-'+cursor:undefined} onKeyDown={key}
       onToggle={event=>{if((event.nativeEvent as ToggleEvent).newState==='closed')setOpen(false);}}>
       {choices.map(choice=>{
         const info: {icon:typeof Lock;description?:string}|undefined=privacy?privacyOptions[choice.value as keyof typeof privacyOptions]:variant?(extraOptions[variant] as Record<string,{icon:typeof Lock;description?:string}>)[choice.value]:undefined;
         const Icon=info?.icon;
-        return <span key={choice.index} id={id+'-'+choice.index} className="select-option" role="option" aria-selected={selected===choice.index} aria-disabled={choice.disabled||undefined} data-active={cursor===choice.index}
+        return <span key={choice.index} id={id+'-'+choice.index} className="select-option" role="option" data-value={choice.value} aria-selected={selected===choice.index} aria-disabled={choice.disabled||undefined} data-active={cursor===choice.index}
           onPointerMove={()=>{if(!choice.disabled)setCursor(choice.index);}} onClick={event=>{event.preventDefault();event.stopPropagation();choose(choice);}}>
           {Icon&&<Icon size={18}/>}<span className="option-copy"><strong>{choice.label}</strong>{info?.description&&<small>{info.description}</small>}</span>
           {selected===choice.index&&<Check size={17} aria-hidden="true"/>}

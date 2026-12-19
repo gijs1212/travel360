@@ -52,7 +52,7 @@ export async function makeTripBook(trip:Trip,source:(asset:Asset)=>Promise<Blob>
       }
       activities.push(`<article><h3>${escape(activity.title)}</h3><p>${escape(activity.description)}</p>${items.join('')}</article>`);
     }
-    days.push(`<section id="day-${days.length+1}"><small>${escape(day.date)}</small><h2>${escape(day.title)}</h2><p>${escape(day.description)}</p>${routeDrawing(day)}${activities.join('')}</section>`);
+    days.push(`<section id="day-${days.length+1}"><small>${escape(day.date)}${day.location?' · '+escape(day.location):''}</small><h2>${escape(day.title)}</h2><p>${escape(day.description)}</p>${routeDrawing(day)}${activities.join('')}</section>`);
   }
   const navigation=mode==='html'?`<nav aria-label="Reisdagen"><ul>${trip.days.map((day,index)=>`<li><a href="#day-${index+1}">${escape(day.title)}</a></li>`).join('')}</ul></nav>`:'';
   return '<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; media-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'+

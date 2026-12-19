@@ -1,4 +1,4 @@
-export type UploadStatus={name:string;sent:number;total:number;paused:boolean};
+export type UploadStatus={name:string;sent:number;total:number;paused:boolean;batch?:{sent:number;total:number;index:number;count:number}};
 
 export class UploadControl {
   private paused=false;
@@ -6,10 +6,12 @@ export class UploadControl {
   readonly signal=new AbortController();
   private report:(status:UploadStatus)=>void;
   private stillAllowed?:()=>Promise<boolean>;
+  private batch?:{sent:number;total:number;index:number;count:number};
   constructor(report:(status:UploadStatus)=>void,stillAllowed?:()=>Promise<boolean>){this.report=report;this.stillAllowed=stillAllowed;}
   status:UploadStatus={name:'',sent:0,total:0,paused:false};
-  update(value:Omit<UploadStatus,'paused'>){
-    this.status={...value,paused:this.paused};
+  beginFile(sent:number,total:number,index:number,count:number){this.batch={sent,total,index,count};}
+  update(value:Omit<UploadStatus,'paused'|'batch'>){
+    this.status={...value,paused:this.paused,batch:this.batch?{...this.batch,sent:Math.min(this.batch.total,this.batch.sent+value.sent)}:undefined};
     this.report(this.status);
   }
   toggle(){
