@@ -1,5 +1,5 @@
 import {call,database,endpoint,HttpError,tableNames} from '../backend/appwrite.ts';
-import {maxUpload,originalBucket,playbackBucket} from '../backend/media.ts';
+import {storageMaxUpload,originalBucket,playbackBucket} from '../backend/media.ts';
 
 const apply=process.argv.includes('--apply');
 const allowProduction=process.argv.includes('--production');
@@ -10,7 +10,7 @@ const key=process.env.APPWRITE_SETUP_KEY;
 const plan=[
   {kind:'database',id:database},
   ...tableNames.map(id=>({kind:'table',id,columns:['scope','actor','state','data'],indexes:['scope','actor','state']})),
-  ...[originalBucket,playbackBucket].map(id=>({kind:'bucket',id,maximumFileSize:maxUpload,private:true})),
+  ...[originalBucket,playbackBucket].map(id=>({kind:'bucket',id,maximumFileSize:storageMaxUpload,private:true})),
 ];
 if(!apply){
   console.log(JSON.stringify({mode:'dry-run',resources:plan},null,2));
@@ -62,7 +62,7 @@ if(!apply){
     console.log('Tabel gereed: '+name);
   }
   for(const bucketId of [originalBucket,playbackBucket]){
-    await ensure('/storage/buckets/'+bucketId,'/storage/buckets',{bucketId,name:bucketId,permissions:[],fileSecurity:true,enabled:true,maximumFileSize:maxUpload,allowedFileExtensions:['jpg','png','webp','mp4',...(bucketId===playbackBucket?['ts']:[])]});
+    await ensure('/storage/buckets/'+bucketId,'/storage/buckets',{bucketId,name:bucketId,permissions:[],fileSecurity:true,enabled:true,maximumFileSize:storageMaxUpload,allowedFileExtensions:['jpg','png','webp','mp4',...(bucketId===playbackBucket?['ts']:[])]});
     const config=await call<{fileSecurity:boolean;$permissions:string[]}>('/storage/buckets/'+bucketId,'GET',undefined,auth);
     if(!config.fileSecurity||config.$permissions.length)throw new Error('Opslagbucket heeft onveilige rechten: '+bucketId);
   }

@@ -18,7 +18,8 @@ async function syncUploads(){
   await navigator.locks.request('travel360-upload-outbox',{ifAvailable:true},async lock=>{
     if(!lock)throw new Error('Een ander venster verwerkt de uploadwachtrij.');
     try{
-      const jobs=(await queued(account.id)).filter(item=>item.state==='waiting');
+      const jobs=(await queued(account.id)).filter(item=>item.state==='waiting'&&(!item.retryAt||item.retryAt<=Date.now()));
+      if(!jobs.length&&(await queued(account.id)).some(item=>item.state==='waiting'))throw new Error('De upload wacht op een volgende poging.');
       for(const job of jobs){
         const allowed=async()=>await backgroundAllowed(account.id)&&(await queued(account.id)).some(item=>item.id===job.id&&item.state==='waiting');
         if(!await allowed())continue;

@@ -58,3 +58,26 @@ test('tijdelijke fout bij uploadstatus blijft herhaalbaar in de wachtrij',async(
     await rejects(uploadFile('trip','media',new File(['x'],'foto.jpg',{type:'image/jpeg'}),new UploadControl(()=>{})),TypeError);
   }finally{globalThis.fetch=original;}
 });
+
+
+test('uploadstatus herstelt na een tijdelijke serverfout en gebruikt bevestigde offsets',async()=>{
+  const original=globalThis.fetch;
+  const chunk=5*1024*1024;
+  const file=new File([new Uint8Array(chunk+7)],'reis.mp4',{type:'video/mp4'});
+  let statusRequests=0,received=0;
+  globalThis.fetch=async(_input,options)=>{
+    if(options?.method!=='PUT'){
+      statusRequests++;
+      if(statusRequests===1)return new Response('Bad Gateway',{status:502});
+      return Response.json({received});
+    }
+    received+=(options.body as Blob).size;
+    return Response.json({received});
+  };
+  try{
+    const task=new UploadControl(()=>{});
+    await uploadFile('trip','media',file,task);
+    equal(task.status.sent,file.size);
+    equal(statusRequests,2);
+  }finally{globalThis.fetch=original;}
+});

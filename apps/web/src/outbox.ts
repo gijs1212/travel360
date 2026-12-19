@@ -8,7 +8,7 @@ import {rejectsBlobStorage} from './library.ts';
 export type UploadJob={
   id:string;uid:string;trip:Trip;existing:boolean;fileIDs:string[];createdAt:string;
   base?:Trip;dayIDs?:string[];fileSizes?:Record<string,number>;
-  state:'waiting'|'paused'|'error'|'conflict';error?:string;
+  state:'waiting'|'paused'|'error'|'conflict';error?:string;retryAt?:number;attempts?:number;
 };
 type QueuedFile=File|{bytes:ArrayBuffer;name:string;type:string;lastModified:number};
 function asFile(stored:QueuedFile|undefined){
@@ -193,8 +193,9 @@ export async function runJob(job:UploadJob,control:UploadControl){
   }catch(error){
     if(control.signal.signal.aborted)return;
     const conflict=error instanceof ApiError&&error.status===409;
-    const temporary=error instanceof TypeError||(error instanceof ApiError&&(error.status>=500||error.status===429));
-    await storeJob({...job,state:conflict?'conflict':temporary?'waiting':'error',
+    const temporary=error instanceof TypeError||(error instanceof ApiError&&(error.status>=500||error.status===429||error.status===408));
+    const attempts=(job.attempts??0)+1;
+    await storeJob({...job,state:conflict?'conflict':temporary?'waiting':'error',attempts:temporary?attempts:undefined,retryAt:temporary?Date.now()+Math.min(120000,5000*2**Math.min(attempts-1,5)):undefined,
       error:conflict?'De reis is op een ander apparaat gewijzigd. Je klaargezette bestanden blijven bewaard.':(error as Error).message});
   }
 }

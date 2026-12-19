@@ -8,13 +8,13 @@ import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {available,HttpError,keyFor,list,put,upstream,type Row} from './appwrite.ts';
 import type {Rendition,Upload} from './access.ts';
-import {fileExt,originalBucket,playbackBucket,serve,sha,writeChunk} from './media.ts';
+import {fileExt,originalBucket,playbackBucket,serveLogical,sha,writeLogicalChunk,deleteLogical,needsSplit,maxChunk} from './media.ts';
 
 const tools={ffmpeg:process.env.FFMPEG||'ffmpeg',ffprobe:process.env.FFPROBE||'ffprobe'};
 let stopping=false;
 process.on('SIGINT',()=>{stopping=true;});
 process.on('SIGTERM',()=>{stopping=true;});
-const size=5*1024*1024;
+const size=maxChunk;
 const heartbeatMs=10000;
 const interruptedAfterMs=45000;
 
@@ -31,15 +31,16 @@ function command(executable:string,args:string[],timeout:number){
 async function set(item:Row<Upload>,value:Upload,state:string=value.state){
   await put('uploads',item.$id,value,{scope:item.scope,actor:item.actor,state});
 }
-async function upload(id:string,mime:string,path:string){
+async function upload(id:string,mime:string,path:string,split=false,replace=true){
   const blob=await openAsBlob(path);
   const integrity=await sha(blob.stream());
-  const pathOnServer='/storage/buckets/'+playbackBucket+'/files/'+id;
-  await upstream(pathOnServer,{method:'DELETE'}).catch(error=>{if(!(error instanceof HttpError)||error.status!==404)throw error;});
-  for(let offset=0;offset<blob.size;offset+=size){
-    const data=new Uint8Array(await blob.slice(offset,offset+size).arrayBuffer());
-    await writeChunk(playbackBucket,id,mime,data,offset,blob.size);
-  }
+  if(replace)await deleteLogical(playbackBucket,id,blob.size,split);
+  try{
+    for(let offset=0;offset<blob.size;offset+=size){
+      const data=new Uint8Array(await blob.slice(offset,offset+size).arrayBuffer());
+      await writeLogicalChunk(playbackBucket,id,mime,data,offset,blob.size,split);
+    }
+  }catch(error){await deleteLogical(playbackBucket,id,blob.size,split).catch(()=>{});throw error;}
   return integrity;
 }
 async function adaptiveVideo(id:string,input:string,dir:string):Promise<Rendition[]>{
@@ -74,7 +75,7 @@ async function resumeAdaptive(item:Row<Upload>){
     const variantId=item.value.variantId;
     if(!variantId)throw new Error('Geen afspeelvariant.');
     const input=join(dir,'ready.mp4');
-    const source=await serve(playbackBucket,variantId);
+    const source=await serveLogical(playbackBucket,variantId,item.value.variantBytes??0,item.value.variantSplit);
     if(!source.body)throw new Error('Geen afspeelbestand.');
     await pipeline(Readable.fromWeb(source.body as NodeReadableStream<Uint8Array>),createWriteStream(input,{flags:'wx'}));
     await finishAdaptive(item,item.value,input,dir);
@@ -94,7 +95,7 @@ async function processMedia(item:Row<Upload>){
   try{
     dir=await mkdtemp(join(tmpdir(),'travel360-media-'));
     const input=join(dir,'input.'+fileExt[current.mime]);
-    const original=await serve(originalBucket,current.originalId);
+    const original=await serveLogical(originalBucket,current.originalId,current.total,current.originalSplit);
     if(!original.body)throw new Error('Geen origineel.');
     await pipeline(Readable.fromWeb(original.body as NodeReadableStream<Uint8Array>),createWriteStream(input,{flags:'wx'}));
     const integrity=await sha(Readable.toWeb(createReadStream(input)) as ReadableStream<Uint8Array>);
@@ -111,18 +112,29 @@ async function processMedia(item:Row<Upload>){
       :['-vf',"scale='min(4096,iw)':-2",'-frames:v','1','-c:v','libwebp','-quality','88'];
     await command(tools.ffmpeg,['-hide_banner','-v','error','-nostdin','-protocol_whitelist','file,pipe','-threads','2','-i',input,'-map_metadata','-1','-map_chapters','-1','-map','0:v:0',...options,'-threads','2',output],15*60*1000);
     const variantId=keyFor(item.$id,'playback-v1');
-    const variant=await upload(variantId,mime,output);
+    const variantBytes=(await openAsBlob(output)).size;
+    const variantSplit=needsSplit(variantBytes);
+    // Record the physical layout before writing so cleanup can recover from a process interruption.
+    if(current.variantId&&current.variantBytes)await deleteLogical(playbackBucket,current.variantId,current.variantBytes,current.variantSplit);
+    current={...current,variantId,variantBytes,variantSplit,updatedAt:new Date().toISOString()};
+    await set(item,current);
+    const variant=await upload(variantId,mime,output,variantSplit,false);
     const detected360=/equirectangular|spherical/i.test(JSON.stringify(probe));
     const needsHLS=video&&Number(probe.format.duration??Infinity)<=600;
     await stopHeartbeat();
     const rawDuration=Number(probe.format.duration);
     const durationSeconds=video&&Number.isFinite(rawDuration)&&rawDuration>0?rawDuration:undefined;
-    current={...current,state:'ready',updatedAt:new Date().toISOString(),variantId,variantMime:mime,variantSha:variant.sha256,variantBytes:variant.size,sourceSha:integrity.sha256,detected360,durationSeconds};
+    current={...current,state:'ready',processingAttempts:undefined,processingRetryAt:undefined,updatedAt:new Date().toISOString(),variantId,variantMime:mime,variantSha:variant.sha256,variantBytes:variant.size,sourceSha:integrity.sha256,detected360,durationSeconds};
     await set(item,current,needsHLS?'adaptive':'ready');
     if(needsHLS)await finishAdaptive(item,current,output,dir);
-  }catch{
+  }catch(error){
     await stopHeartbeat();
-    if(current.state!=='ready')await set(item,{...current,state:'failed',updatedAt:new Date().toISOString()});
+    if(current.state!=='ready'){
+      const attempts=(current.processingAttempts??0)+1;
+      const retry=error instanceof HttpError&&(error.status===429||error.status>=500)&&attempts<=5;
+      await set(item,{...current,state:retry?'queued':'failed',processingAttempts:attempts,
+        processingRetryAt:retry?Date.now()+Math.min(120000,5000*2**(attempts-1)):undefined,updatedAt:new Date().toISOString()});
+    }
     console.error('Mediataak mislukt: '+item.$id);
   }finally{if(dir)await rm(dir,{recursive:true,force:true});}
 }
@@ -131,18 +143,17 @@ if(!available)throw new Error('Configureer een geïsoleerd Appwrite-project voor
 console.log('Travel360-mediaworker is gestart. Gebruik één worker per ontwikkelproject.');
 while(!stopping){
   try{
-    const [queued,interrupted,adaptive]=await Promise.all([
-      list<Upload>('uploads',{state:'queued'},1,undefined,'oldest'),
-      list<Upload>('uploads',{state:'processing'},10,undefined,'oldest'),
-      list<Upload>('uploads',{state:'adaptive'},1,undefined,'oldest'),
-    ]);
-    const task=interrupted.find(item=>Date.now()-Date.parse(item.value.updatedAt)>interruptedAfterMs)??queued[0]??adaptive[0];
+    const interrupted=await list<Upload>('uploads',{state:'processing'},10,undefined,'oldest');
+    const queued=await list<Upload>('uploads',{state:'queued'},10,undefined,'oldest');
+    const task=interrupted.find(item=>Date.now()-Date.parse(item.value.updatedAt)>interruptedAfterMs)??
+      queued.find(item=>!item.value.processingRetryAt||item.value.processingRetryAt<=Date.now())??
+      (await list<Upload>('uploads',{state:'adaptive'},1,undefined,'oldest'))[0];
     if(task){
       if(task.state==='adaptive')await resumeAdaptive(task);
       else await processMedia(task);
       continue;
     }
   }catch{console.error('Verwerking tijdelijk niet beschikbaar.');}
-  await new Promise(resolve=>setTimeout(resolve,2500));
+  await new Promise(resolve=>setTimeout(resolve,5000));
 }
 

@@ -4,7 +4,7 @@ import {HttpError,keyFor,listAll,need,row} from './appwrite.ts';
 export type Account={id:string;name:string;email:string;verified:boolean;admin:boolean};
 export type Relationship='follow'|'block';
 export type Rendition={name:string;bandwidth:number;playlist:string;segments:string[]};
-export type Upload={tripId:string;mediaId:string;owner:string;mime:string;total:number;received:number;state:'receiving'|'queued'|'processing'|'ready'|'failed';originalId:string;variantId?:string;variantMime?:string;sourceSha?:string;variantSha?:string;variantBytes?:number;updatedAt:string;detected360?:boolean;durationSeconds?:number;renditions?:Rendition[]};
+export type Upload={tripId:string;mediaId:string;owner:string;mime:string;total:number;received:number;state:'receiving'|'queued'|'processing'|'ready'|'failed';originalId:string;originalSplit?:boolean;variantId?:string;variantSplit?:boolean;variantMime?:string;sourceSha?:string;variantSha?:string;variantBytes?:number;updatedAt:string;processingAttempts?:number;processingRetryAt?:number;detected360?:boolean;durationSeconds?:number;renditions?:Rendition[]};
 export type Profile={uid:string;name:string;bio?:string;language?:'nl'|'en';visibility?:'private'|'friends'|'public';showStats?:boolean;avatarId?:string};
 
 export async function link(a:string,b:string,type:Relationship){

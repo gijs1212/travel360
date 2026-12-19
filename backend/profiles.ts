@@ -2,7 +2,7 @@ import {profile,type UserProfile} from '../packages/profile.ts';
 import {call,create,HttpError,keyFor,listAll,need,put,remove,row,tableNames,upstream} from './appwrite.ts';
 import {blocked,link,type Account,type Upload} from './access.ts';
 import type {Trip} from '../packages/domain.ts';
-import {originalBucket,playbackBucket,serve} from './media.ts';
+import {originalBucket,playbackBucket,serve,deleteLogical} from './media.ts';
 
 export async function getProfile(uid:string,viewer?:string){
   const record=await row<UserProfile>('profiles',uid);
@@ -116,8 +116,10 @@ export async function purgeAccount(uid:string){
   await remove('audit',keyFor(uid,'deletion'));
 }
 export async function eraseMedia(file:Upload){
-  const names=[file.variantId,...file.renditions?.flatMap(variant=>variant.segments.map(name=>keyFor(keyFor(file.tripId,file.mediaId),name)))??[]].filter(Boolean) as string[];
-  for(const [bucket,id] of [[originalBucket,file.originalId],...names.map(name=>[playbackBucket,name])]){
+  await deleteLogical(originalBucket,file.originalId,file.total,file.originalSplit);
+  if(file.variantId)await deleteLogical(playbackBucket,file.variantId,file.variantBytes??0,file.variantSplit);
+  const names=[...file.renditions?.flatMap(variant=>variant.segments.map(name=>keyFor(keyFor(file.tripId,file.mediaId),name)))??[]].filter(Boolean) as string[];
+  for(const [bucket,id] of names.map(name=>[playbackBucket,name])){
     await upstream('/storage/buckets/'+bucket+'/files/'+id,{method:'DELETE'}).catch(error=>{if((error as {status:number}).status!==404)throw error;});
   }
 }

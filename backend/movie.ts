@@ -11,7 +11,7 @@ import {promisify} from 'node:util';
 import {permitted,type Trip} from '../packages/domain.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,listAll,need} from './appwrite.ts';
-import {fileExt,playbackBucket,serve} from './media.ts';
+import {fileExt,playbackBucket,serveLogical} from './media.ts';
 
 const run=promisify(execFile);
 const common=['-hide_banner','-v','error','-nostdin','-protocol_whitelist','file,pipe','-filter_threads','2'];
@@ -52,7 +52,7 @@ export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,y
       const variant=variants.get(asset.id);
       need(variant?.variantId,409,'Een afspeelbestand ontbreekt.');
       const input=join(directory,'asset.'+fileExt[asset.mime]);
-      const response=await serve(playbackBucket,variant.variantId,undefined,signal);
+      const response=await serveLogical(playbackBucket,variant.variantId,variant.variantBytes??0,variant.variantSplit,undefined,signal);
       need(response.body,502,'Een afspeelbestand ontbreekt.');
       await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),createWriteStream(input,{flags:'wx'}),{signal});
       const video=asset.type.startsWith('video');

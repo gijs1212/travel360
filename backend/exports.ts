@@ -9,7 +9,7 @@ import {manifest,type Manifest} from '../packages/archive.ts';
 import {permitted,tripAssets,type Trip} from '../packages/domain.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,keyFor,listAll,need} from './appwrite.ts';
-import {fileExt,originalBucket,playbackBucket,serve} from './media.ts';
+import {fileExt,originalBucket,playbackBucket,serveLogical} from './media.ts';
 
 const directory=resolve(process.env.TRAVEL360_EXPORT_DIR||'work/exports');
 const retention=24*60*60*1000;
@@ -65,7 +65,7 @@ async function prepareArchive(path:string,trip:Trip,account:Account,job?:Job){
     const media={id:asset.id,path:'media/'+asset.id+'.'+fileExt[asset.mime],sha256:upload.variantSha,bytes:upload.variantBytes};
     const original={id:asset.id,path:'originals/'+asset.id+'.'+fileExt[upload.mime],sha256:upload.sourceSha,bytes:upload.total};
     data.files.push(media);data.originals!.push(original);
-    return {variant:upload.variantId,source:upload.originalId,media,original};
+    return {variant:upload.variantId,source:upload.originalId,media,original,originalSplit:upload.originalSplit,variantSplit:upload.variantSplit};
   });
   const header=JSON.stringify(manifest.parse(data));
   const expected=entries.reduce((bytes,entry)=>bytes+entry.media.bytes+entry.original.bytes,Buffer.byteLength(header));
@@ -81,10 +81,10 @@ async function prepareArchive(path:string,trip:Trip,account:Account,job?:Job){
   try{
     const lastModDate=new Date(trip.updatedAt);
     for(const entry of entries){
-      for(const [bucket,id,item] of [[playbackBucket,entry.variant,entry.media],[originalBucket,entry.source,entry.original]] as const){
+      for(const [bucket,id,item,split] of [[playbackBucket,entry.variant,entry.media,entry.variantSplit],[originalBucket,entry.source,entry.original,entry.originalSplit]] as const){
         signal.throwIfAborted();
         await authorized(trip,account);
-        const file=await serve(bucket,id,undefined,signal);
+        const file=await serveLogical(bucket,id,item.bytes,split,undefined,signal);
         need(file.body,502,'Een mediabestand ontbreekt.');
         await zip.add(item.path,file.body,{level:0,lastModDate,signal});
         if(job)job.completed++;

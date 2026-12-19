@@ -30,7 +30,7 @@ export function UploadQueue({uid,policy,completed,visible,openQueue,edit,compare
         if(workerJob&&(!jobs.some(job=>job.id===workerJob)||Date.now()-workerLastSeen>65000)){workerJob=undefined;setActive('');setProgress(undefined);}
         if(running||workerJob||!navigator.onLine||(!manual&&!uploadAllowed(policy)))return;
         if(!navigator.locks){setError('Deze browser ondersteunt geen veilige automatische uploadwachtrij.');return;}
-        const job=jobs.find(job=>job.state==='waiting');
+        const job=jobs.find(job=>job.state==='waiting'&&(manual||!job.retryAt||job.retryAt<=Date.now()));
         if(!job)return;
         running=true;
         let completed=false;
@@ -118,7 +118,7 @@ export function UploadQueue({uid,policy,completed,visible,openQueue,edit,compare
   }
   async function pause(job:UploadJob){
     if(job.id===active)control.current?.cancel();
-    await storeJob({...job,state:job.state==='paused'?'waiting':'paused',error:undefined});
+    await storeJob({...job,state:job.state==='paused'?'waiting':'paused',error:undefined,retryAt:undefined,attempts:undefined});
   }
   return <section className="surface upload-queue"><h2>Klaargezette uploads</h2>
     <p>Bestanden blijven op dit apparaat staan totdat de upload is afgerond. Bij wifi-only moet Travel360 open zijn. Ondersteunde browsers kunnen met je toestemming ook op de achtergrond uploaden.</p>
@@ -127,7 +127,7 @@ export function UploadQueue({uid,policy,completed,visible,openQueue,edit,compare
     {error&&<p className="error" role="alert">{error}</p>}
     {!jobs.length&&<p>Er staan geen uploads klaar.</p>}
     <ul>{jobs.map(job=><li key={job.id}><div>
-      <strong>{job.trip.title}</strong><p>{job.trip.published?'Publiceren na upload':'Concept'} · {job.fileIDs.length} bestanden · {active===job.id?'Bezig met uploaden':job.state==='paused'?'Gepauzeerd':job.state==='conflict'?'Wijziging controleren':job.state==='error'?'Opnieuw proberen':'Klaargezet'}</p>
+      <strong>{job.trip.title}</strong><p>{job.trip.published?'Publiceren na upload':'Concept'} · {job.fileIDs.length} bestanden · {active===job.id?'Bezig met uploaden':job.state==='paused'?'Gepauzeerd':job.state==='conflict'?'Wijziging controleren':job.state==='error'?'Opnieuw proberen':job.retryAt&&job.retryAt>Date.now()?'Wacht op nieuwe poging':'Klaargezet'}</p>
       {job.dayIDs?.length?<p>{job.trip.days.filter(day=>job.dayIDs?.includes(day.id)).map(day=>day.title).join(' · ')}</p>:null}
       {job.error&&<p className="error">{job.error}</p>}
       {active===job.id&&progressView}
@@ -141,7 +141,7 @@ export function UploadQueue({uid,policy,completed,visible,openQueue,edit,compare
         edit(paused,await stagedFiles(paused));
       })().catch(error=>setError(error.message))}>Bewerken</button>}
       {['waiting','paused'].includes(job.state)&&<button className="button outline small" onClick={()=>void pause(job).catch(error=>setError(error.message))}>{job.state==='paused'?'Hervatten':'Pauzeren'}</button>}
-      {job.state==='error'&&<button className="button outline small" onClick={()=>void storeJob({...job,state:'waiting',error:undefined})}>Opnieuw proberen</button>}
+      {(job.state==='error'||job.state==='waiting'&&job.error)&&<button className="button outline small" disabled={active===job.id} onClick={()=>void storeJob({...job,state:'waiting',retryAt:undefined,attempts:undefined,error:undefined})}>Opnieuw proberen</button>}
       <button className="button flat small" onClick={()=>{if(window.confirm('Verwijder de klaargezette upload voor ‘'+job.trip.title+'’ van dit apparaat?'))void (async()=>{
         if(active===job.id)control.current?.cancel();
         await removeJob(job.id);

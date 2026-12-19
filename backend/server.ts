@@ -13,7 +13,7 @@ import {notificationSettings,playbackSettings} from '../packages/preferences.ts'
 import {drainDayNotifications,noticeSettings,notify,updatePushDevice,type Notice} from './day-notifications.ts';
 import {atomic,available,call,create,HttpError,isolatedDevelopment,keyFor,list,listAll,need,put,remove,row,update} from './appwrite.ts';
 import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile,type Relationship,type Upload} from './access.ts';
-import {bytes,originalBucket,playbackBucket,receive,serve} from './media.ts';
+import {bytes,originalBucket,playbackBucket,receive,serve,serveLogical} from './media.ts';
 import {exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
 import {adminAudit,adminUploads,adminUsers,changeUserStatus,retryUpload} from './admin.ts';
 import {exportMovie} from './movie.ts';
@@ -334,8 +334,9 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     if(second==='media'&&action&&method==='GET'){
       const entry=await row<Upload>('uploads',safeId(action));
       need(entry?.actor===actor(account).id,404,'Dit bestand bestaat niet.');
-      const media=await serve(originalBucket,entry.value.originalId,req.headers.range);
+      const media=await serveLogical(originalBucket,entry.value.originalId,entry.value.total,entry.value.originalSplit,req.headers.range);
       need(media.body,502,'Dit bestand kon niet worden geladen.');
+      for(const field of ['content-length','content-range','accept-ranges']){const value=media.headers.get(field);if(value)res.setHeader(field,value);}
       res.writeHead(media.status,{'Content-Type':entry.value.mime,'Content-Disposition':'attachment'});
       await pipeline(Readable.fromWeb(media.body as NodeReadableStream<Uint8Array>),res);return;
     }
@@ -673,7 +674,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       need(asset&&asset.status==='ready',404,'Dit bestand is niet beschikbaar.');
       const file=(await row<Upload>('uploads',keyFor(tripId,asset.id)))?.value;
       need(file?.variantId,404,'Dit bestand is niet beschikbaar.');
-      const upstream=await serve(playbackBucket,file.variantId,req.headers.range);
+      const upstream=await serveLogical(playbackBucket,file.variantId,file.variantBytes??0,file.variantSplit,req.headers.range);
       need(upstream.body,502,'Dit bestand kon niet worden geladen.');
       for(const field of ['content-length','content-range','accept-ranges']){
         const value=upstream.headers.get(field);if(value)res.setHeader(field,value);

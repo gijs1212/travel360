@@ -32,38 +32,55 @@ export class UploadControl {
   }
 }
 
+function temporaryStatus(status:number){return status===408||status===409||status===425||status===429||status>=500;}
+async function uploadError(response:Response){
+  const data=await response.json().catch(()=>undefined);
+  const message=response.status===413?'Het bestand of uploaddeel is te groot voor de server.':response.status===401?'Log opnieuw in om je upload te hervatten.':typeof data?.error==='string'?data.error:'Upload mislukt (HTTP '+response.status+').';
+  if(temporaryStatus(response.status))return new TypeError(message);
+  return new Error(message);
+}
+function delay(ms:number,signal:AbortSignal){
+  return new Promise<void>((resolve,reject)=>{
+    const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+    const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},ms);
+    signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
+  });
+}
 export async function uploadFile(tripId:string,id:string,file:File,control:UploadControl){
   const path='/api/v1/trips/'+tripId+'/uploads/'+id;
   const size=5*1024*1024;
   let failures=0;
+  let received:number|undefined;
+  function validOffset(offset:unknown){
+    if(typeof offset!=='number'||!Number.isSafeInteger(offset)||offset<0||offset>file.size||(offset<file.size&&offset%size!==0))throw new Error('De opgeslagen upload is ongeldig.');
+    return offset;
+  }
   while(true){
     await control.checkpoint();
-    const state=await fetch(path,{cache:'no-store',signal:control.signal.signal});
-    if(!state.ok&&state.status!==404){
-      const message='De uploadstatus kon niet worden opgehaald.';
-      if(state.status===429||state.status>=500)throw new TypeError(message);
-      throw new Error(message);
-    }
-    const received=state.ok?(await state.json()).received:0;
-    if(!Number.isSafeInteger(received)||received<0||received>file.size||
-      (received<file.size&&received%size!==0))throw new Error('De opgeslagen upload is ongeldig.');
-    control.update({name:file.name,sent:received,total:file.size});
-    if(received===file.size)return;
-    const part=file.slice(received,received+size);
     try{
-      const response=await fetch(path,{method:'PUT',body:part,signal:control.signal.signal,headers:{
-        'Content-Type':file.type,
-        'Content-Range':'bytes '+received+'-'+(received+part.size-1)+'/'+file.size,
-      }});
-      if(!response.ok){
-        if(response.status===409||response.status===429||response.status>=500)throw new TypeError('De upload is tijdelijk onderbroken.');
-        throw Object.assign(new Error((await response.json()).error??'Upload mislukt.'),{permanent:true});
+      if(received===undefined){
+        const state=await fetch(path,{cache:'no-store',signal:AbortSignal.any([control.signal.signal,AbortSignal.timeout(30000)])});
+        if(!state.ok&&state.status!==404)throw await uploadError(state);
+        received=state.ok?validOffset((await state.json()).received):0;
       }
+      control.update({name:file.name,sent:received,total:file.size});
+      if(received===file.size)return;
+      const part=file.slice(received,received+size);
+      const response=await fetch(path,{method:'PUT',body:part,signal:AbortSignal.any([control.signal.signal,AbortSignal.timeout(180000)]),headers:{
+        'Content-Type':file.type,'Content-Range':'bytes '+received+'-'+(received+part.size-1)+'/'+file.size,
+      }});
+      if(!response.ok)throw await uploadError(response);
+      const confirmed=validOffset((await response.json()).received);
+      if(confirmed<received+part.size)throw new TypeError('Het uploaddeel is nog niet bevestigd.');
+      received=confirmed;
       failures=0;
     }catch(error){
       control.signal.signal.throwIfAborted();
-      if((error as {permanent?:boolean}).permanent||++failures>3)throw error;
-      await new Promise<void>(resolve=>setTimeout(resolve,250*2**failures));
+      const transient=error instanceof TypeError||(error instanceof DOMException&&error.name==='TimeoutError')||error instanceof SyntaxError;
+      if(!transient)throw error;
+      received=undefined;
+      if(++failures>4)throw new TypeError('De verbinding is onderbroken. Je bestanden blijven opgeslagen en worden opnieuw geprobeerd.');
+      await delay(Math.min(8000,500*2**(failures-1)),control.signal.signal);
     }
   }
 }
