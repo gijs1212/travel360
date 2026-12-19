@@ -1,3 +1,4 @@
+import {Select} from './Select.tsx';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,type Comment} from './api.ts';
 
@@ -76,7 +77,7 @@ export function Comments({tripId,target,uid,moderate,signIn,members=[]}:{tripId:
     {error&&<p className="error" role="alert">{error}</p>}
     {uid?<form className="reply-form" onSubmit={event=>void submit(event)}>
       <label>{form?.mode==='reply'?'Antwoord aan '+form.item.author:form?.mode==='edit'?'Reactie bewerken':form?.mode==='report'?'Reden voor melding':'Schrijf een reactie'}<textarea ref={textarea} value={input} onChange={event=>setInput(event.target.value)} rows={2} maxLength={form?.mode==='report'?600:2000} required/></label>
-      {(!form||form.mode==='reply')&&members.some(member=>member.uid!==uid)&&<label>Reisgenoot noemen<select value={mention} onChange={event=>setMention(event.target.value)}><option value="">Niemand</option>{members.filter(member=>member.uid!==uid).map(member=><option key={member.uid} value={member.uid}>{member.name}</option>)}</select></label>}
+      {(!form||form.mode==='reply')&&members.some(member=>member.uid!==uid)&&<label>Reisgenoot noemen<Select value={mention} onChange={event=>setMention(event.target.value)}><option value="">Niemand</option>{members.filter(member=>member.uid!==uid).map(member=><option key={member.uid} value={member.uid}>{member.name}</option>)}</Select></label>}
       <button className="button primary small" disabled={busy}>{form?.mode==='report'?'Versturen':form?.mode==='edit'?'Opslaan':'Plaatsen'}</button>
       {form&&<button className="button flat small" type="button" onClick={()=>{setForm(undefined);setInput('');}}>Annuleren</button>}
     </form>:<button className="button outline small" onClick={signIn}>Inloggen om te reageren</button>}

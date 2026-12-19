@@ -1,3 +1,4 @@
+import {Select} from './Select.tsx';
 import {lazy,Suspense,useEffect,useState} from 'react';
 import type {Route,Trip} from '../../../packages/domain.ts';
 import {gpsSettings,type GPSRouteEdit,type GPSRoutePart,type GPSSettings as Settings} from '../../../packages/gps.ts';
@@ -43,10 +44,10 @@ export function GPSSettings({tripId,dayId,saved}:{tripId:string;dayId:string;sav
     <p>Het hoofdspoor wordt gevolgd waar deelnemers samen reizen. Afwijkende stukken blijven aparte trajecten. Na het opslaan verwerkt Travel360 nieuwe gedeelde GPS-punten automatisch.</p>
     {!settings&&!error&&<p role="status">GPS-sporen laden…</p>}
     {settings&&<fieldset disabled={busy}>
-      {settings.tracks.length>0?<label>Hoofdspoor<select value={settings.primary??''} onChange={event=>setSettings({...settings,primary:event.target.value||undefined})}>
+      {settings.tracks.length>0?<label>Hoofdspoor<Select value={settings.primary??''} onChange={event=>setSettings({...settings,primary:event.target.value||undefined})}>
         <option value="">Automatisch kiezen</option>
         {settings.tracks.map(track=><option key={track.id} value={track.id}>{track.name} · {nl.modes[track.mode]} · {track.count} punten</option>)}
-      </select></label>:<p>Voor deze dag zijn nog geen gedeelde GPS-sporen beschikbaar.</p>}
+      </Select></label>:<p>Voor deze dag zijn nog geen gedeelde GPS-sporen beschikbaar.</p>}
       <h4>Privacyzones voor GPS-sporen</h4>
       <p>De route krijgt een onderbreking rond deze locaties. De zone zelf verschijnt niet op de bezoekerskaart.</p>
       {settings.zones.map((zone,index)=><div className="gps-zone" key={index}>
@@ -78,13 +79,13 @@ export function GPSSettings({tripId,dayId,saved}:{tripId:string;dayId:string;sav
           const edit=settings.routeEdits?.find(item=>item.segment===part.segment)??{segment:part.segment,mode:part.mode,cuts:[]};
           const split=Array.from({length:part.count-2},(_,position)=>position+1).find(at=>!edit.cuts.some(cut=>cut.at===at));
           return <div key={part.segment} className="media-edit"><h4>GPS-segment {index+1}{part.excursion?' · Omweg':''}</h4>
-            <label>Vervoer<select value={edit.mode} onChange={event=>editRoute({...edit,mode:event.target.value as Route['mode']})}>{modes}</select></label>
+            <label>Vervoer<Select value={edit.mode} onChange={event=>editRoute({...edit,mode:event.target.value as Route['mode']})}>{modes}</Select></label>
             {edit.cuts.map((cut,cutIndex)=><div className="inline" key={cutIndex}>
               <label>Splits bij GPS-punt<input type="number" min={2} max={part.count-1} value={cut.at+1} onChange={event=>{
                 const at=event.target.valueAsNumber-1;
                 if(Number.isInteger(at)&&at>0&&at<part.count-1&&!edit.cuts.some((item,index)=>index!==cutIndex&&item.at===at))editRoute({...edit,cuts:edit.cuts.map((item,index)=>index===cutIndex?{...item,at}:item)});
               }}/></label>
-              <label>Vervoer na splitsing<select value={cut.mode} onChange={event=>editRoute({...edit,cuts:edit.cuts.map((item,index)=>index===cutIndex?{...item,mode:event.target.value as Route['mode']}:item)})}>{modes}</select></label>
+              <label>Vervoer na splitsing<Select value={cut.mode} onChange={event=>editRoute({...edit,cuts:edit.cuts.map((item,index)=>index===cutIndex?{...item,mode:event.target.value as Route['mode']}:item)})}>{modes}</Select></label>
               <button type="button" className="button flat small" onClick={()=>editRoute({...edit,cuts:edit.cuts.filter((_,index)=>index!==cutIndex)})}>Splitsing verwijderen</button>
             </div>)}
             {split!==undefined&&edit.cuts.length<12&&<button type="button" className="button outline small" onClick={()=>{

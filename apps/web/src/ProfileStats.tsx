@@ -1,3 +1,4 @@
+import {Select} from './Select.tsx';
 import {lazy,Suspense,useState} from 'react';
 import type {Route,Trip} from '../../../packages/domain.ts';
 import {prepareRoute} from '../../../packages/route.ts';
@@ -27,7 +28,7 @@ export function ProfileStats({trips,styleURL,open}:{trips:Trip[];styleURL?:strin
   for(const summary of summaries)for(const [mode,meters] of summary.transport)distanceByMode.set(mode,(distanceByMode.get(mode)??0)+meters);
   const media=summaries.flatMap(summary=>summary.media);
   return <section className="surface" aria-label="Reisstatistieken"><h2>Reisstatistieken</h2>
-    <label>Reisjaar<select value={year} onChange={event=>setYear(event.target.value)}><option value="">Alle jaren</option>{years.map(year=><option key={year}>{year}</option>)}</select></label>
+    <label>Reisjaar<Select value={year} onChange={event=>setYear(event.target.value)}><option value="">Alle jaren</option>{years.map(year=><option key={year}>{year}</option>)}</Select></label>
     <dl className="travel-numbers">
       <div><dt>Reizen</dt><dd>{summaries.length}</dd></div>
       <div><dt>Reisdagen</dt><dd>{summaries.reduce((sum,summary)=>sum+summary.days.length,0)}</dd></div>

@@ -1,3 +1,4 @@
+import {Select} from './Select.tsx';
 import {useEffect,useState} from 'react';
 import {api} from './api.ts';
 import type {UserProfile} from '../../../packages/profile.ts';
@@ -31,8 +32,8 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
       <label className="button outline upload-label">Profielfoto kiezen<input disabled={busy} type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>void photo(event.target.files?.[0])}/></label>
       <label>Weergavenaam<input required maxLength={128} value={profile.name} onChange={event=>setProfile({...profile,name:event.target.value})}/></label>
       <label>Over mij<textarea maxLength={1200} rows={3} value={profile.bio} onChange={event=>setProfile({...profile,bio:event.target.value})}/></label>
-      <label>Voorkeurstaal<select value={profile.language} onChange={event=>setProfile({...profile,language:event.target.value as 'nl'|'en'})}><option value="nl">Nederlands</option><option value="en">English</option></select></label>
-      <label>Profiel zichtbaar voor<select value={profile.visibility} onChange={event=>setProfile({...profile,visibility:event.target.value as UserProfile['visibility']})}><option value="public">Iedereen</option><option value="friends">Vrienden</option><option value="private">Alleen mijzelf</option></select></label>
+      <label>Voorkeurstaal<Select value={profile.language} onChange={event=>setProfile({...profile,language:event.target.value as 'nl'|'en'})}><option value="nl">Nederlands</option><option value="en">English</option></Select></label>
+      <label>Profiel zichtbaar voor<Select value={profile.visibility} onChange={event=>setProfile({...profile,visibility:event.target.value as UserProfile['visibility']})}><option value="public">Iedereen</option><option value="friends">Vrienden</option><option value="private">Alleen mijzelf</option></Select></label>
       <label className="switch"><input type="checkbox" checked={profile.showStats} onChange={event=>setProfile({...profile,showStats:event.target.checked})}/> Reisstatistieken op mijn profiel toestaan</label>
       <button className="button outline" disabled={busy}>Profiel opslaan</button>
     </form>}
@@ -44,7 +45,7 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
         event.preventDefault();setError('');
         const data=Object.fromEntries(new FormData(event.currentTarget));
         void api('/account/privacy-request','POST',data).then(()=>{setMessage('Je privacyverzoek is geregistreerd.');return refreshRequests();}).catch(error=>setError(error.message));
-      }}><label>Privacyverzoek<select name="type"><option value="export">Hulp bij gegevensexport</option><option value="delete">Hulp bij gegevens verwijderen</option></select></label>
+      }}><label>Privacyverzoek<Select name="type"><option value="export">Hulp bij gegevensexport</option><option value="delete">Hulp bij gegevens verwijderen</option></Select></label>
         <label>Toelichting<textarea name="message" rows={2} maxLength={2000}/></label><button className="button outline">Verzoek registreren</button>
       </form>
       {requests.length>0&&<div><h3>Mijn verzoeken</h3>{requests.map(request=><p key={request.id}>{request.type==='export'?'Export':'Verwijdering'} · {request.status==='resolved'?'Afgehandeld':'Ontvangen'} · {new Date(request.createdAt).toLocaleDateString('nl-NL')}{request.resolution?' · '+request.resolution:''}</p>)}</div>}

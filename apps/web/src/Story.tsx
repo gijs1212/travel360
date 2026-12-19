@@ -1,3 +1,4 @@
+import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {ArrowLeft,Bookmark,Captions,ChevronLeft,ChevronRight,Clock3,List,LoaderCircle,Maximize,MessageSquare,Monitor,Pause,Play,Volume2,VolumeX,X} from 'lucide-react';
@@ -402,17 +403,17 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     {menu==='time'&&<div className="story-menu">
       <label className="switch"><input type="checkbox" checked={settings.autoplay} onChange={event=>change({...settings,autoplay:event.target.checked})}/> Automatisch afspelen</label>
       <label>Fotoduur (seconden)<input type="number" min={2} max={60} value={settings.photoSeconds} onChange={event=>change({...settings,photoSeconds:Math.max(2,Math.min(60,Number(event.target.value)||2))})}/></label>
-      <label>Draaisnelheid 360°-foto’s <select value={rotationSpeed}
+      <label>Draaisnelheid 360°-foto’s <Select value={rotationSpeed}
         onChange={event=>change({...settings,rotationDegreesPerSecond:Number(event.target.value)})}>
         {[...new Set([...rotationSpeeds,rotationSpeed])].sort((a,b)=>a-b).map(speed=>
           <option value={speed} key={speed}>{speed===0?'Handmatig':speed+'° per seconde · '+Math.round(360/speed)+' s per ronde'}</option>)}
-      </select></label>
-      <label>Video vooruitladen per verhaal <select value={videoLimit}
+      </Select></label>
+      <label>Video vooruitladen per verhaal <Select value={videoLimit}
         onChange={event=>change({...settings,videoPrefetchMiB:Number(event.target.value)})}>
         {[...new Set([0,1,2,4,8,videoLimit])].sort((a,b)=>a-b).map(mib=>
           <option value={mib} key={mib}>{mib===0?'Uit':mib+' MB extra'}</option>)}
-      </select></label>
-      <label>Leessnelheid<select value={settings.reading} onChange={event=>change({...settings,reading:event.target.value as Settings['reading']})}><option value="slow">Langzaam</option><option value="normal">Normaal</option><option value="fast">Snel</option><option value="manual">Handmatig</option></select></label>
+      </Select></label>
+      <label>Leessnelheid<Select value={settings.reading} onChange={event=>change({...settings,reading:event.target.value as Settings['reading']})}><option value="slow">Langzaam</option><option value="normal">Normaal</option><option value="fast">Snel</option><option value="manual">Handmatig</option></Select></label>
     </div>}
     {menu==='chapters'&&<div className="story-menu chapters">{slides.map((item,itemIndex)=>{
       const previous=slides[itemIndex-1];

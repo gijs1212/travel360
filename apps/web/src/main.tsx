@@ -1,6 +1,8 @@
+import {ActionMenu} from './ActionMenu.tsx';
+import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Archive,ArrowDownToLine,ArrowLeft,ArrowRight,Bell,BookOpen,Check,Compass,FolderOpen,House,MapPin,Monitor,MoreHorizontal,Play,Plus,Search,Settings,Share2,Upload,UserRound,Wifi,WifiOff,X} from 'lucide-react';
+import {Archive,ArrowDownToLine,Bookmark,CalendarDays,Code2,Eye,History as HistoryIcon,LogOut,MessageCircle,Printer,Trash2,Users,ArrowLeft,ArrowRight,Bell,BookOpen,Check,Compass,FolderOpen,House,MapPin,Monitor,MoreHorizontal,Play,Plus,Search,Settings,Share2,Upload,UserRound,Wifi,WifiOff,X} from 'lucide-react';
 import {canManage,forViewer,permitted,photoPlaces,tripAssets,type Asset,type Trip} from '../../../packages/domain.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
 import {conflictLabel,conflictValue} from './conflict-copy.ts';
@@ -99,11 +101,28 @@ function DayPhoto({item,photo}:{item:Item;photo:Asset}){
   const image=usePhoto(item,photo);
   return image?<img src={image} loading="lazy" alt={photo.caption}/>:<span className="photo-placeholder"/>;
 }
-function TripCard({item,open}:{item:Item;open:()=>void}){
+function tripPeriod(trip:Trip){
+  const format=(date:string)=>new Intl.DateTimeFormat('nl-NL',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(date));
+  return [trip.startDate,trip.endDate].filter((date):date is string=>!!date).map(format).join(' – ');
+}
+function MemberAvatars({item}:{item:Item}){
+  return <span className="member-avatars" aria-label={item.trip.members.map(member=>member.name).join(', ')}>
+    {item.trip.members.slice(0,3).map(member=><span className="member-avatar" key={member.uid} title={member.name}>{member.name.slice(0,1).toUpperCase()}
+      {!item.local&&<img src={'/api/v1/profiles/'+encodeURIComponent(member.uid)+'/avatar'} alt="" loading="lazy" onError={event=>{event.currentTarget.style.display='none';}}/>}
+    </span>)}
+    {item.trip.members.length>3&&<span className="member-avatar">+{item.trip.members.length-3}</span>}
+  </span>;
+}
+function TripCard({item,open,unseen=0}:{item:Item;open:()=>void;unseen?:number}){
   const {trip}=item;
   return <button className="trip-card" onClick={open}>
-    <TripCover item={item}/><div className="card-body"><div className="inline spread"><h3>{trip.title}</h3><ArrowRight size={17}/></div>
-    <p>{!trip.published?'Concept · ':''}{trip.location||nl.status[trip.status]} · {trip.days.length} {trip.days.length===1?'dag':'dagen'}</p></div>
+    <div className="card-image"><TripCover item={item}/>{unseen>0&&<span className="unseen-badge"><span/> {unseen} {unseen===1?'nieuwe dag':'nieuwe dagen'}</span>}</div>
+    <div className="card-body"><div className="card-status"><span>{!trip.published?'Concept':nl.status[trip.status]}</span><span>{trip.days.length} {trip.days.length===1?'dag':'dagen'}</span></div>
+      <h3>{trip.title}</h3>
+      {trip.location&&<p className="card-location"><MapPin size={14}/>{trip.location}</p>}
+      {tripPeriod(trip)&&<p className="card-period"><CalendarDays size={14}/>{tripPeriod(trip)}</p>}
+      <div className="card-bottom"><MemberAvatars item={item}/><ArrowRight size={17} aria-hidden="true"/></div>
+    </div>
   </button>;
 }
 function Modal({children,close,wide=false,label}:{children:ReactNode;close:()=>void;wide?:boolean;label?:string}){
@@ -157,6 +176,7 @@ function App(){
   const [problem,setProblem]=useState('');
   const [busy,setBusy]=useState('');
   const [confirmDelete,setConfirmDelete]=useState<Entry>();
+  const [confirmCloudDelete,setConfirmCloudDelete]=useState<Trip>();
   const [pendingJobs,setPendingJobs]=useState<UploadJob[]>([]);
   const [inboxOpen,setInboxOpen]=useState(false);
   const [inbox,setInbox]=useState<Notice[]>([]);
@@ -187,6 +207,7 @@ function App(){
   const sessionVersion=useRef(0);
   const connecting=useRef<Promise<void>|undefined>(undefined);
   const feedRequest=useRef(0);
+  const [feedLoading,setFeedLoading]=useState(navigator.onLine);
   const refreshLocal=useCallback(async()=>setLibrary((await listLocal()).sort((a,b)=>b.savedAt.localeCompare(a.savedAt))),[]);
   const refreshCloud=useCallback(async()=>{
     const request=++feedRequest.current;
@@ -200,7 +221,7 @@ function App(){
       if(request!==feedRequest.current)return;
       setOnline(false);
       setCloudIssue(error instanceof Error?error.message:'');
-    }
+    }finally{if(request===feedRequest.current)setFeedLoading(false);}
   },[]);
   const reconnect=useCallback(()=>{
     if(!navigator.onLine)return Promise.resolve();
@@ -343,6 +364,7 @@ function App(){
   const myTrips=items.filter(item=>item.local||item.trip.members.some(member=>member.uid===account?.id));
   const newSlides=unseenStory(cloudItems.map(item=>item.trip),feed.progress);
   const freshDays=new Set(newSlides.filter(slide=>slide.dayId).map(slide=>slide.tripId+'/'+slide.dayId)).size;
+  const unseenCount=(id:string)=>new Set(newSlides.filter(slide=>slide.tripId===id&&slide.dayId).map(slide=>slide.dayId)).size;
   const filtered=myTrips.filter(item=>(filter==='all'||item.trip.status===filter));
   const resetDetail=useCallback(()=>{
     setActive(undefined);setThread(undefined);setShowMedia(false);setShowWatch(false);setMembers(false);setRouteDay('');setGPSDay('');setCloudExport(undefined);
@@ -801,7 +823,12 @@ function App(){
           <button className="icon-btn desktop-action" onClick={()=>navigate('search')} aria-label="Zoeken" title="Zoeken"><Search size={19}/></button>
           <button className="icon-btn desktop-action" onClick={()=>navigate('settings')} aria-label="Instellingen" title="Instellingen"><Settings size={18}/></button>
           {account&&<button className="icon-btn inbox-trigger" onClick={()=>setInboxOpen(true)} aria-label="Meldingen" title="Meldingen"><Bell size={18}/>{unread>0&&!quiet&&<span className="unread-badge">{unread}</span>}</button>}
-          {account?<button className="avatar" onClick={()=>navigate('settings')} aria-label="Mijn account" title={account.name}>{account.name.slice(0,1).toUpperCase()}</button>:<button className="button flat login-action" onClick={()=>setAuth(true)}>Inloggen</button>}
+          {account?<ActionMenu label="Mijn account" className="avatar" trigger={account.name.slice(0,1).toUpperCase()}>
+            <div className="account-menu-name"><strong>{account.name}</strong></div>
+            <button type="button" onClick={()=>openProfile(account.id)}><UserRound size={17}/> Mijn profiel</button>
+            <button type="button" onClick={()=>navigate('settings')}><Settings size={17}/> Instellingen</button>
+            <div className="menu-group"><button type="button" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}><LogOut size={17}/> Uitloggen</button></div>
+          </ActionMenu>:<button className="button flat login-action" onClick={()=>setAuth(true)}>Inloggen</button>}
           <button className="button primary new-trip-action" aria-label="Nieuwe reis" onClick={openNew}><Plus size={17} aria-hidden="true"/> <span>Nieuwe reis</span></button>
         </div>
       </div>
@@ -812,43 +839,50 @@ function App(){
         {busy&&<div className="banner"><span role="status">{busy}</span>{archiveImport&&
           <button className="button outline small" onClick={()=>archiveImport.abort()}>Import annuleren</button>}</div>}
         {profileUID?<><button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
-          <ProfileView key={profileUID} uid={profileUID} viewer={account?.id} styleURL={feed.mapStyle} open={trip=>open({key:trip.id,trip})}/>
+          <ProfileView key={profileUID} uid={profileUID} viewer={account?.id} styleURL={feed.mapStyle} open={trip=>open({key:trip.id,trip})} renderTrip={trip=><TripCard key={trip.id} item={{key:trip.id,trip}} unseen={unseenCount(trip.id)} open={()=>open({key:trip.id,trip})}/>}/>
         </>:active?<section>
           <button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
           <div className={'detail-head'+(photosFor(active).length?' has-cover':'')}>
             <div className="detail-intro"><div className="detail-meta">{active.trip.location&&<span><MapPin size={15}/> {active.trip.location}</span>}<span>{active.local?active.local.origin==='archive'?'Lokaal archief':'Lokaal concept':nl.privacy[active.trip.privacy]}</span></div>
               <h1>{active.trip.title}</h1>{active.trip.description&&<p>{active.trip.description}</p>}
               {(active.trip.startDate||active.trip.endDate)&&<p>{[active.trip.startDate,active.trip.endDate].filter(Boolean).map(date=>new Intl.DateTimeFormat('nl-NL',{dateStyle:'long',timeZone:'UTC'}).format(new Date(date!))).join(' – ')}</p>}
-              <div className="host-line"><UserRound size={17}/><span>{active.trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · ')}</span></div>
+              <div className="host-line"><MemberAvatars item={active}/><span>{active.trip.members.map(member=>member.name).join(' · ')}</span></div>
               {estimate.seconds>0&&<small>{estimate.incomplete?'Minimaal ongeveer':'Ongeveer'} {estimate.seconds<60?Math.round(estimate.seconds)+' seconden':Math.round(estimate.seconds/60)+' min'}</small>}
             </div>
             {photosFor(active).length>0&&<TripCover item={active}/>}
           </div>
           <div className="inline detail-actions">
             {(active.local?.origin==='draft'||!active.trip.published&&!active.local)&&canManage(active.trip,account?.id)&&<button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Online zetten</button>}
-            <button className="button primary" onClick={()=>active&&playTrip(active)}><Play size={16}/> Verhaal afspelen</button>
-            {!!highlights.length&&<button className="button outline" onClick={()=>launch([active],highlights,0,true)}>Hoogtepunten afspelen</button>}
-            {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account)setShowWatch(!showWatch);else setAuth(true);}}>Samen kijken</button>}
-            <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(!showMedia)}>Mediaoverzicht</button>
-            {!active.local&&account&&<button className="button outline" aria-pressed={!!isFavorite} disabled={savingFavorite} onClick={()=>void toggleFavorite(active.trip)}>{isFavorite?'Favoriet opgeslagen':'Opslaan als favoriet'}</button>}
+            <button className="button primary play-trip-action" onClick={()=>active&&playTrip(active)}><Play size={16}/> Verhaal afspelen</button>
             {(active.local?.origin==='draft'||(!active.local&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,account?.id,permission))))&&<button className="button outline" disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
-            {!active.local&&<button className="button flat" onClick={()=>setThread(thread&&!thread.target?undefined:{title:'Reacties'})} aria-expanded={!!thread&&!thread.target}>Reacties</button>}
-            <details className="trip-actions"><summary className="button flat"><MoreHorizontal size={20}/> Meer</summary><div>
+            {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account)setShowWatch(!showWatch);else setAuth(true);}}><Users size={17}/> Samen kijken</button>}
+            <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(!showMedia)}><Eye size={17}/> Mediaoverzicht</button>
+            <ActionMenu label="Meer" trigger={<><MoreHorizontal size={20}/> Meer</>}>
+                          {!!highlights.length&&<button onClick={()=>launch([active],highlights,0,true)}><Play size={17}/> Hoogtepunten afspelen</button>}
+            {!active.local&&account&&<button aria-pressed={!!isFavorite} disabled={savingFavorite} onClick={()=>void toggleFavorite(active.trip)}><Bookmark size={17}/>{isFavorite?'Favoriet opgeslagen':'Opslaan als favoriet'}</button>}
+            {!active.local&&<button onClick={()=>setThread(thread&&!thread.target?undefined:{title:'Reacties'})} aria-expanded={!!thread&&!thread.target}><MessageCircle size={17}/> Reacties</button>}
+
+              <div className="menu-group"/>
+
               {(active.local||permitted(active.trip,account?.id,'export'))&&<button onClick={()=>void download(active)}><ArrowDownToLine size={17}/> Downloaden</button>}
               {(active.local||permitted(active.trip,account?.id,'export'))&&<>
-                <button disabled={!!busy} onClick={()=>void exportBook(active,'print')}>Reisboek afdrukken of als PDF bewaren</button>
-                <button disabled={!!busy} onClick={()=>void exportBook(active,'html')}>Offline HTML-reisboek downloaden</button>
+                <button disabled={!!busy} onClick={()=>void exportBook(active,'print')}><Printer size={17}/> Reisboek afdrukken of als PDF bewaren</button>
+                <button disabled={!!busy} onClick={()=>void exportBook(active,'html')}><Code2 size={17}/> Offline HTML-reisboek downloaden</button>
               </>}
+              <div className="menu-group"/>
               {!active.local&&canManage(active.trip,account?.id)&&<>
-                <button onClick={()=>void api<Trip>('/trips/'+active.trip.id+'?preview=visitor').then(setPreview).catch(error=>setProblem(error.message))}>Bezoekerspreview</button>
-                <button onClick={()=>setHistoryOpen(!historyOpen)}>Geschiedenis en herstel</button>
+                <button onClick={()=>void api<Trip>('/trips/'+active.trip.id+'?preview=visitor').then(setPreview).catch(error=>setProblem(error.message))}><Eye size={17}/> Bezoekerspreview</button>
+                <button onClick={()=>setHistoryOpen(!historyOpen)}><HistoryIcon size={17}/> Geschiedenis en herstel</button>
               </>}
-              {!active.local&&active.trip.ownerId===account?.id&&<button onClick={()=>{if(window.confirm('Verplaats deze reis naar de prullenbak?'))void api('/trips/'+active.trip.id,'DELETE').then(()=>{navigate(page,true);void refreshCloud();setNotice('Reis naar de prullenbak verplaatst.');}).catch(error=>setProblem(error.message));}}>Reis verwijderen</button>}
-              {active.local?<button onClick={()=>setConfirmDelete(active.local)}>Verwijderen</button>:<>
+              {!active.local&&<>
                 <button onClick={()=>void navigator.clipboard.writeText(location.origin+cloudTripPath(active.trip)).then(()=>setNotice('Reislink gekopieerd.')).catch(()=>setProblem('Kopiëren is niet beschikbaar.'))}><Share2 size={16}/> Deel reislink</button>
                 {permitted(active.trip,account?.id,'invite')&&<button onClick={()=>setMembers(!members)} aria-expanded={members}><UserRound size={17}/> Reisgenoten</button>}
               </>}
-            </div></details>
+
+              {(active.local||active.trip.ownerId===account?.id)&&<div className="menu-group"/>}
+              {!active.local&&active.trip.ownerId===account?.id&&<button className="danger-action" onClick={()=>setConfirmCloudDelete(active.trip)}><Trash2 size={17}/> Reis verwijderen</button>}
+              {active.local&&<button className="danger-action" onClick={()=>setConfirmDelete(active.local)}><Trash2 size={17}/> Reis verwijderen</button>}
+            </ActionMenu>
           </div>
           {showWatch&&!active.local&&(account?<WatchTogether key={active.key} trip={active.trip} canHost={canManage(active.trip,account.id)} join={state=>joinWatch(active,state)}/>:<section className="surface" aria-label="Samen kijken"><h2>Samen kijken</h2><button className="button primary" onClick={()=>setAuth(true)}>Inloggen om mee te kijken</button></section>)}
           {showMedia&&<TripMedia key={active.key} trip={active.trip} thumbnail={asset=><MediaThumbnail item={active} asset={asset}/>} show={asset=>{
@@ -858,12 +892,12 @@ function App(){
           }}/>}
           {historyOpen&&!active.local&&canManage(active.trip,account?.id)&&<History trip={active.trip} restored={trip=>{setActive({...active,trip});void refreshCloud();}}/>}
           {members&&permitted(active.trip,account?.id,'invite')&&<section className="surface members-panel"><h2>Reisgenoten</h2>{active.trip.members.map(member=><div className="person" key={member.uid}><UserRound size={17}/><span><strong>{member.name}</strong> · {{owner:'Eigenaar',host:'Host',companion:'Reisgenoot'}[member.role]}<br/><small>{member.role==='owner'?'Alle beheerrechten, inclusief eigendom en rollen':member.role==='host'?'Beheren, publiceren, uitnodigen, modereren en exporteren':memberRights.filter(([right])=>permitted(active.trip,member.uid,right)).map(([,label])=>label).join(' · ')||'Meekijken'}</small></span>
-            {active.trip.ownerId===account?.id&&member.uid!==account.id&&<><label className="role-picker"><span className="visually-hidden">Rol van {member.name}</span><select value={member.role} onChange={event=>void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'PUT',{role:event.target.value}).then(trip=>{setActive({...active,trip});return refreshCloud();}).catch(error=>setProblem(error.message))}><option value="companion">Reisgenoot</option><option value="host">Host</option></select></label>
+            {active.trip.ownerId===account?.id&&member.uid!==account.id&&<><label className="role-picker"><span className="visually-hidden">Rol van {member.name}</span><Select value={member.role} onChange={event=>void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'PUT',{role:event.target.value}).then(trip=>{setActive({...active,trip});return refreshCloud();}).catch(error=>setProblem(error.message))}><option value="companion">Reisgenoot</option><option value="host">Host</option></Select></label>
               {member.role==='companion'&&<details className="member-permissions"><summary>Bijdragerechten</summary>{memberRights.map(([key,label])=><label className="switch" key={key}><input type="checkbox" checked={permitted(active.trip,member.uid,key)} onChange={event=>void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'PUT',{role:'companion',permissions:{[key]:event.target.checked}}).then(trip=>{setActive({...active,trip});return refreshCloud();}).catch(error=>setProblem(error.message))}/>{label}</label>)}</details>}
               <button className="button flat small" onClick={()=>{if(window.confirm('Verwijder '+member.name+' uit deze reis?'))void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'DELETE').then(trip=>{setActive({...active,trip});return refreshCloud();}).catch(error=>setProblem(error.message));}}>Verwijderen</button>
               <button className="button flat small" onClick={()=>{if(window.confirm('Draag het eigendom van deze reis over aan '+member.name+'? Je wordt zelf host.'))void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'PUT',{role:'owner'}).then(trip=>{setActive({...active,trip});setNotice('Eigendom overgedragen.');return refreshCloud();}).catch(error=>setProblem(error.message));}}>Eigenaar maken</button></>}
           </div>)}
-            <label>Uitnodiging geldig<select value={inviteHours} onChange={event=>setInviteHours(Number(event.target.value))}><option value={1}>1 uur</option><option value={24}>24 uur</option><option value={168}>7 dagen</option></select></label>
+            <label>Uitnodiging geldig<Select value={inviteHours} onChange={event=>setInviteHours(Number(event.target.value))}><option value={1}>1 uur</option><option value={24}>24 uur</option><option value={168}>7 dagen</option></Select></label>
             <button className="button outline small" onClick={()=>void api<{code:string}>('/trips/'+active.trip.id+'/invitations','POST',{validHours:inviteHours}).then(value=>{setInvite(value.code);refreshInvitations(version=>version+1);setNotice('Uitnodigingslink gemaakt.');}).catch(error=>setProblem(error.message))}>Uitnodigingslink maken</button>
             <form className="inline" onSubmit={event=>{
               event.preventDefault();const form=event.currentTarget;const targetUid=new FormData(form).get('uid');
@@ -919,22 +953,22 @@ function App(){
                   <strong>{connections?.uid===account.id?connections[kind].length:'–'}</strong> {connectionLabels[kind]}
                 </button>)}</div>
             </>}</div><button className="button flat local-action" onClick={chooseArchive}><FolderOpen size={18}/> Open reisbestand</button></section>
-            <section className="story-feature" aria-labelledby="nieuw">
+            <section className={'story-feature'+(freshDays===0?' no-new-days':'')} aria-labelledby="nieuw">
               <div className="feature-copy">
-                <h2 id="nieuw">Nieuwe reisdagen</h2>
-                <p>{freshDays>0?(freshDays===1?'Er staat één nieuwe dag klaar.':'Er staan '+freshDays+' nieuwe dagen klaar.'):'Er staan geen nieuwe reisdagen klaar.'}</p>
-                {freshDays>0?<button className="button primary" onClick={()=>launch(cloudItems,newSlides)}><Play size={15}/> Bekijk alle nieuwe dagen</button>:<button className="button flat feature-link" onClick={()=>navigate('trips')}>Naar mijn reizen <ArrowRight size={16}/></button>}
+                <div className="feature-heading"><span className="feature-icon"><Play size={18}/></span><div><h2 id="nieuw">Nieuwe reisdagen</h2>
+                <p>{freshDays>0?(freshDays===1?'Er staat één nieuwe dag klaar.':'Er staan '+freshDays+' nieuwe dagen klaar.'):'Er staan geen nieuwe reisdagen klaar.'}</p></div></div>
+                {freshDays>0?<button className="button primary" onClick={()=>launch(cloudItems,newSlides)}><Play size={15}/> Bekijk alle nieuwe dagen</button>:null}
               </div>
             </section>
             {account&&playlist.length>0&&<section className="surface"><h2>Mijn afspeellijst</h2><p>{playlist.length} opgeslagen momenten</p><button className="button outline" onClick={()=>launch((saved.savedTrips??[]).map(trip=>({key:trip.id,trip})),playlist,0,true)}>Mijn momenten afspelen</button></section>}
             {account&&([['Favorieten',saved.favorites],['Recent bekeken',saved.recent]] as const).map(([title,trips])=>trips.length>0&&<section key={title}><div className="section-line overview-title"><h2>{title}</h2></div><div className="cards">{trips.slice(0,6).map(trip=><TripCard key={trip.id} item={{key:trip.id,trip}} open={()=>open({key:trip.id,trip})}/>)}</div></section>)}
             <div className="section-line overview-title"><h2>Mijn reizen</h2><button className="button flat small" onClick={()=>navigate('trips')}>Alle reizen <ArrowRight size={16}/></button></div>
-            {myTrips.length?<div className="cards">{myTrips.slice(0,6).map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div>:<Empty type="trips" action={openNew}/>}
-            {cloudItems.some(item=>!myTrips.includes(item))&&<><div className="section-line overview-title"><h2>Van de mensen die je volgt</h2></div><div className="cards">{cloudItems.filter(item=>!myTrips.includes(item)).map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div></>}
+            {myTrips.length?<div className="cards">{myTrips.slice(0,6).map(item=><TripCard key={item.key} item={item} unseen={item.local?0:unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:feedLoading?<div className="loading-cards" role="status" aria-label="Reizen laden"><span/><span/><span/></div>:<Empty type="trips" action={openNew}/>}
+            {cloudItems.some(item=>!myTrips.includes(item))&&<><div className="section-line overview-title"><h2>Van de mensen die je volgt</h2></div><div className="cards">{cloudItems.filter(item=>!myTrips.includes(item)).map(item=><TripCard key={item.key} item={item} unseen={item.local?0:unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div></>}
           </>}
           {page==='trips'&&<><section className="welcome"><div><h1>Mijn reizen</h1><p>Van eerste plannen tot afgeronde reisdagboeken.</p></div></section>
             <div className="filters">{Object.entries({all:'Alles',...nl.status}).map(([key,name])=><button key={key} className={filter===key?'selected':''} onClick={()=>setFilter(key as typeof filter)}>{name}</button>)}</div>
-            {filtered.length?<div className="cards">{filtered.map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div>:<Empty type="trips" action={openNew}/>}
+            {filtered.length?<div className="cards">{filtered.map(item=><TripCard key={item.key} item={item} unseen={item.local?0:unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:feedLoading?<div className="loading-cards" role="status" aria-label="Reizen laden"><span/><span/><span/></div>:<Empty type="trips" action={openNew}/>}
           </>}
           {page==='local'&&<><section className="welcome"><div><h1>Lokale bibliotheek</h1><p>{importHelp}</p></div><button className="button outline" onClick={chooseArchive}><FolderOpen size={17}/> Reisbestand openen</button></section>
             <Suspense fallback={<p>Fotogereedschap laden…</p>}><PhotoTools save={saveDownload} styleURL={feed.mapStyle}/></Suspense>
@@ -944,12 +978,12 @@ function App(){
               {homeScreen()&&import.meta.env.PROD&&<p role="status">{offlineReady?'De webapp is klaar voor offline gebruik.':'Laat Travel360 online openstaan tot de webapp klaar is voor offline gebruik.'}</p>}
               <p>Bewaar het .travel360-bestand in Bestanden onder Op mijn iPhone of Op mijn iPad. Je kunt het ook ontvangen via AirDrop. Kies in deze bibliotheek Reisbestand openen, ook zonder internet of account.</p>
             </details>}
-            {library.length?<div className="cards">{items.filter(item=>item.local).map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div>:<Empty type="local" action={chooseArchive}/>}
+            {library.length?<div className="cards">{items.filter(item=>item.local).map(item=><TripCard key={item.key} item={item} unseen={item.local?0:unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:<Empty type="local" action={chooseArchive}/>}
           </>}
           {page==='search'&&<><section className="welcome"><div><h1>Zoeken</h1><p>Vind een reis, bestemming of reiziger.</p></div></section>
             <label className="search-field"><Search size={21}/><input aria-label="Zoekwoord" autoFocus placeholder="Zoek op reis, bestemming of naam…" value={query} onChange={event=>setQuery(event.target.value)}/></label>
             <div className="inline media-filters"><label>Reisdatum<input type="date" value={searchDate} onChange={event=>setSearchDate(event.target.value)}/></label><label>Tag<input value={searchTag} maxLength={30} onChange={event=>setSearchTag(event.target.value)}/></label></div>
-            {(!!query.trim()||!!searchDate||!!searchTag)&&(searchResults.length?<div className="cards">{searchResults.map(item=><TripCard key={item.key} item={item} open={()=>open(item)}/>)}</div>:<Empty type="search"/>)}
+            {(!!query.trim()||!!searchDate||!!searchTag)&&(searchResults.length?<div className="cards">{searchResults.map(item=><TripCard key={item.key} item={item} unseen={unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:<Empty type="search"/>)}
             {!!people.length&&<div className="surface"><h2>Reizigers</h2>{people.map(person=><div className="person" key={person.uid}><UserRound size={19}/><button className="button flat" onClick={()=>openProfile(person.uid)}>{person.name}</button><small>{person.uid}</small>{account&&person.uid!==account.id&&<><button className="button outline small" onClick={()=>void api('/relationships/'+person.uid+'/follow',person.following?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,following:!item.following}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.following?'Ontvolgen':'Volgen'}</button><button className="button flat small" onClick={()=>void api('/relationships/'+person.uid+'/block',person.blocked?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,blocked:!item.blocked}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.blocked?'Deblokkeren':'Blokkeren'}</button></>}</div>)}</div>}
           </>}
           {page==='settings'&&<section className="settings-page" aria-labelledby="settings-heading">
@@ -960,13 +994,13 @@ function App(){
               </span>
             </header>
             <div className="settings-grid">
-            <section className="surface preferences"><h2><Monitor aria-hidden="true"/> Weergave</h2><label>Thema<select value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></select></label>
+            <section className="surface preferences"><h2><Monitor aria-hidden="true"/> Weergave</h2><label>Thema<Select variant="theme" value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></Select></label>
               <label className="switch"><input type="checkbox" checked={prefs.prefetch} onChange={event=>setPrefs({...prefs,prefetch:event.target.checked})}/> Foto’s in het verhaal vooruit laden</label>
             </section>
             <section className="surface preferences"><h2><Upload aria-hidden="true"/> Uploaden</h2>
-              <label>Toegestane verbinding<select value={prefs.uploadPolicy} onChange={event=>setPrefs({...prefs,uploadPolicy:event.target.value as UploadPolicy})}>
+              <label>Toegestane verbinding<Select variant="upload" value={prefs.uploadPolicy} onChange={event=>setPrefs({...prefs,uploadPolicy:event.target.value as UploadPolicy})}>
                 <option value="wifi">Alleen wifi</option><option value="all">Wifi en mobiele data</option>
-              </select></label>
+              </Select></label>
               <p>Bij alleen wifi worden ook vaste netwerkverbindingen gebruikt. Als je browser het verbindingstype niet herkent, start de upload bij een internetverbinding.</p>
               {account&&'SyncManager' in window&&<label className="switch"><input type="checkbox" checked={prefs.backgroundUploads&&prefs.uploadPolicy==='all'} disabled={prefs.uploadPolicy!=='all'} onChange={event=>setPrefs({...prefs,backgroundUploads:event.target.checked})}/> Klaargezette uploads ook met gesloten website proberen</label>}
             </section>
@@ -1036,6 +1070,7 @@ function App(){
     {auth&&<Modal close={()=>setAuth(false)}><Account close={()=>setAuth(false)} reset={args.get('action')==='reset'&&args.get('userId')&&args.get('secret')?{userId:args.get('userId')!,secret:args.get('secret')!}:undefined} loggedIn={user=>{setAccount(user);setAuth(false);void refreshCloud();if(args.get('invite'))void api('/invitations/'+encodeURIComponent(args.get('invite')!)+'/accept','POST',{}).then(()=>{setNotice('Uitnodiging geaccepteerd.');history.replaceState(history.state,'',location.pathname);return refreshCloud();}).catch(error=>setProblem(error.message));}}/></Modal>}
     {args.get('invite')&&!account&&!auth&&<div className="toast"><span>Je hebt een reisuitnodiging.</span><button className="button light small" onClick={()=>setAuth(true)}>Inloggen</button></div>}
     {args.get('invite')&&account&&!auth&&location.search.includes('invite=')&&<div className="toast"><span>Je hebt een reisuitnodiging.</span><button className="button light small" onClick={()=>void api('/invitations/'+encodeURIComponent(args.get('invite')!)+'/accept','POST',{}).then(()=>{history.replaceState(history.state,'',location.pathname);setNotice('Uitnodiging geaccepteerd.');return refreshCloud();}).catch(error=>setProblem(error.message))}>Accepteren</button></div>}
+    {confirmCloudDelete&&<Modal label="Reis verwijderen" close={()=>setConfirmCloudDelete(undefined)}><div className="account-form"><h2>Reis verwijderen?</h2><p>‘{confirmCloudDelete.title}’ wordt naar de prullenbak verplaatst.</p><div className="dialog-actions"><button className="button outline" onClick={()=>setConfirmCloudDelete(undefined)}>Annuleren</button><button className="button destructive" onClick={()=>void api('/trips/'+confirmCloudDelete.id,'DELETE').then(()=>{setConfirmCloudDelete(undefined);navigate(page,true);void refreshCloud();setNotice('Reis naar de prullenbak verplaatst.');}).catch(error=>setProblem(error.message))}><Trash2 size={16}/> Verwijderen</button></div></div></Modal>}
     {confirmDelete&&<Modal close={()=>setConfirmDelete(undefined)}><div className="account-form"><h2>Lokale reis verwijderen?</h2><p>De lokale kopie van ‘{confirmDelete.trip.title}’ wordt van dit apparaat verwijderd.</p><div className="dialog-actions"><button className="button outline" onClick={()=>setConfirmDelete(undefined)}>Annuleren</button><button className="button primary" onClick={()=>void removeLocal(confirmDelete.key).then(()=>{setConfirmDelete(undefined);navigate(page,true);return refreshLocal();}).catch(error=>setProblem(error.message))}>Verwijderen</button></div></div></Modal>}
     {cloudExport&&account&&<Modal label="Reisarchief" close={()=>setCloudExport(undefined)}><div className="account-form"><div className="dialog-heading"><h2>Reisarchief</h2><button className="icon-btn" aria-label="Sluiten" onClick={()=>setCloudExport(undefined)}><X/></button></div><ExportPreparation trip={cloudExport}/></div></Modal>}
     {playing&&<Suspense fallback={<div className="story"><button className="icon-btn inverse" onClick={closeStory} aria-label="Verhaal sluiten"><X/></button></div>}><div data-position={position}><StoryMount slides={playing.slides} source={source} mapStyle={playing.local?undefined:feed.mapStyle} online={!playing.local} settings={prefs.playback} change={changePlayback} close={closeStory} complete={mark} position={locate} start={playing.start} prefetch={prefs.prefetch} comments={playing.local||playing.preview?undefined:slide=>{

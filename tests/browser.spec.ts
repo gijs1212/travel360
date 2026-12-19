@@ -34,7 +34,7 @@ test('desktop, mobiel en donkere modus houden navigatie en formulieren bereikbaa
   await page.goto('/');
   await expect(page.getByRole('heading',{name:'Reisoverzicht'})).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme','light');
-  await expect(page.locator('body')).toHaveCSS('background-color','rgb(255, 255, 255)');
+  await expect(page.locator('body')).toHaveCSS('background-color','rgb(247, 247, 246)');
   await expect(page.getByRole('heading',{name:'Nieuwe reisdagen'})).toBeVisible();
   await page.getByRole('button',{name:'Zoeken',exact:true}).filter({visible:true}).click();
   await page.getByRole('textbox',{name:'Zoekwoord'}).fill('Rotterdam');
@@ -46,7 +46,7 @@ test('desktop, mobiel en donkere modus houden navigatie en formulieren bereikbaa
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
   await page.getByLabel('Thema').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
-  await expect(page.locator('body')).toHaveCSS('background-color','rgb(22, 22, 22)');
+  await expect(page.locator('body')).toHaveCSS('background-color','rgb(20, 20, 20)');
   await page.emulateMedia({reducedMotion:'reduce'});
   expect(await page.locator('.content').evaluate(node=>parseFloat(getComputedStyle(node).animationDuration))).toBeLessThan(.001);
   await page.setViewportSize({width:390,height:844});
@@ -244,7 +244,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(page.getByRole('heading',{name:'Reis langs de Wadden'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Over de dijk'})).toBeVisible();
   await expect(page.getByRole('img',{name:'Fotoplekken zonder kaarttegels'}).locator('circle')).toHaveCount(1);
-  await page.locator('summary').getByText('Meer',{exact:true}).click();
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
   const download=page.waitForEvent('download');
   await page.getByRole('button',{name:'Downloaden',exact:true}).click();
   const saved=await download;
@@ -252,6 +252,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   const filename=await saved.path();
   expect(filename).toBeTruthy();
   const bookDownload=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
   await page.getByRole('button',{name:'Offline HTML-reisboek downloaden'}).click();
   const book=await bookDownload;
   expect(book.suggestedFilename()).toBe('Reis langs de Wadden.html');
@@ -513,7 +514,8 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await expect(sphere).toBeVisible();
   await player.getByRole('button',{name:'Timer',exact:true}).click();
   await player.getByLabel('Fotoduur (seconden)').fill('2');
-  await player.getByLabel('Draaisnelheid 360°-foto’s').selectOption('72');
+  await player.getByLabel('Draaisnelheid 360°-foto’s').click();
+  await player.getByRole('listbox',{name:'Keuzemenu'}).getByRole('option',{name:/72° per seconde/}).click();
   await player.getByLabel('Automatisch afspelen').check();
   await page.keyboard.press('Escape');
   const started=Date.now();
@@ -584,7 +586,7 @@ test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-projec
   await expect(page).toHaveURL(/\/reis\/[a-z0-9-]+_[a-z0-9-]+$/);
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   const beforePreview=await page.evaluate(()=>fetch('/api/v1/feed').then(response=>response.json()).then(data=>data.progress));
-  await page.locator('summary').getByText('Meer',{exact:true}).click();
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
   await page.getByRole('button',{name:'Bezoekerspreview'}).click();
   const preview=page.getByRole('dialog').filter({has:page.getByRole('heading',{name:'Bezoekerspreview'})});
   await expect(preview.getByRole('heading',{name:title})).toBeVisible();
@@ -858,12 +860,22 @@ test('een voorbereid cloudconcept blijft na offline herladen bewerkbaar',async({
     };
     return route.fulfill(path in responses?{json:responses[path]}:{status:404,json:{error:'Niet beschikbaar in deze proef.'}});
   });
-  await page.goto('/reis/'+trip.id);
-  await page.getByRole('button',{name:'Reis bewerken'}).click();
-  await page.getByRole('button',{name:'Offline concept bewaren'}).click();
+  await page.addInitScript(()=>{
+    const connection=new EventTarget();
+    Object.defineProperty(connection,'type',{value:'cellular'});
+    Object.defineProperty(navigator,'connection',{value:connection,configurable:true});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByLabel('Reisnaam').fill('Voorbereid concept');
+  await page.getByLabel('Soort reis').selectOption('planned');
+  await page.getByLabel('Startdatum',{exact:true}).fill('2070-06-01');
+  await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await expect(page.getByRole('dialog')).toBeHidden();
+  await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
   const queue=page.getByRole('heading',{name:'Klaargezette uploads'});
   await expect(queue).toBeVisible();
+  await page.getByRole('button',{name:'Pauzeren',exact:true}).click();
   await expect(page.getByText('Gepauzeerd',{exact:false})).toBeVisible();
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
   await page.waitForFunction(()=>navigator.serviceWorker.controller!==null);
@@ -873,7 +885,7 @@ test('een voorbereid cloudconcept blijft na offline herladen bewerkbaar',async({
   await expect(queue).toBeVisible();
   await page.getByRole('button',{name:'Bewerken',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Gewijzigd zonder internet');
-  await page.getByRole('button',{name:'Offline concept bewaren'}).click();
+  await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await expect(page.getByText('Gewijzigd zonder internet',{exact:true})).toBeVisible();
 });
 
@@ -951,3 +963,92 @@ test('een reisgenoot volgt twee dia’s in een gezamenlijke kijksessie',async({p
   }finally{await other.close();}
 });
 
+
+test('keuzemenu werkt in de reiseditor met toetsenbord en op telefoon en tablet',async({page})=>{
+  const account={id:'dropdown-viewer',name:'Reiziger',email:'menu@example.test',verified:true};
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    return route.fulfill({json:path==='/api/v1/account'?account:path==='/api/v1/feed'?{trips:[],progress:{}}:path.endsWith('/followers')||path.endsWith('/following')||path.endsWith('/notifications')?[]:{favorites:[],recent:[]}});
+  });
+  await page.setViewportSize({width:1400,height:940});
+  await page.goto('/');
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  const privacy=dialog.getByLabel('Wie mag meekijken?');
+  await privacy.click();
+  const options=dialog.getByRole('listbox',{name:'Keuzemenu'});
+  await expect(options).toBeVisible();
+  await expect(options.getByRole('option',{name:/Privé/})).toHaveAttribute('aria-selected','true');
+  await options.getByRole('option',{name:/Vrienden/}).click();
+  await expect(privacy).toHaveValue('friends');
+  await expect(privacy).toBeFocused();
+  await privacy.press('Space');
+  await expect(options).toBeVisible();
+  await options.press('End');
+  await options.press('Enter');
+  await expect(privacy).toHaveValue('public');
+  await privacy.press('Space');
+  await options.press('Escape');
+  await expect(options).toBeHidden();
+  await expect(dialog).toBeVisible();
+  for(const viewport of [{width:820,height:1180},{width:390,height:844}]){
+    await page.setViewportSize(viewport);
+    await privacy.click();
+    await expect(options).toBeVisible();
+    const box=await options.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x+box!.width).toBeLessThanOrEqual(viewport.width+1);
+    expect(box!.y+box!.height).toBeLessThanOrEqual(viewport.height+1);
+    await options.press('Escape');
+  }
+  await dialog.getByRole('button',{name:'Sluiten',exact:true}).click();
+  await page.getByRole('button',{name:'Mijn account',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Mijn profiel'})).toBeVisible();
+  await page.getByRole('button',{name:'Mijn profiel'}).press('Escape');
+  await expect(page.getByRole('button',{name:'Mijn profiel'})).toBeHidden();
+});
+
+test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracties',async({page})=>{
+  const account={id:'design-owner',name:'Reiziger',email:'design@example.test',verified:true};
+  const trip:Trip={
+    id:'design-trip',ownerId:account.id,title:'Langs de Waddenkust',description:'Een wandeling langs de dijk.',location:'Texel',
+    timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),
+    startDate:'2026-07-01',endDate:'2026-07-03',members:[{uid:account.id,name:account.name,role:'owner'}],
+    days:[{id:'design-day',date:'2026-07-01',title:'Bij de haven',description:'',published:true,revision:1,routes:[],activities:[
+      {id:'design-activity',authorId:account.id,title:'Overtocht',description:'',media:[{id:'design-photo',type:'photo',mime:'image/jpeg',caption:'Haven',status:'ready'}]}
+    ]}],
+  };
+  let owner=true;
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/avatar'))return route.fulfill({status:404});
+    if(path.endsWith('/assets/design-photo'))return route.fulfill({path:resolve('tests/fixtures/texel/harbour.jpg'),contentType:'image/jpeg'});
+    if(path.endsWith('/account'))return owner?route.fulfill({json:account}):route.fulfill({status:401,json:{error:'Log in'}});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/design-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/');
+  const card=page.getByRole('button',{name:/Langs de Waddenkust/});
+  await expect(card).toBeVisible();
+  await expect(card.getByText('Texel',{exact:true})).toBeVisible();
+  await expect(card.getByText('Concept',{exact:true})).toBeVisible();
+  await expect(card.locator('.card-cover img')).toBeVisible();
+  await card.click();
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Bezoekerspreview'})).toBeVisible();
+  await page.getByRole('button',{name:'Reis verwijderen'}).click();
+  const confirm=page.getByRole('dialog',{name:'Reis verwijderen'});
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button',{name:'Annuleren'}).click();
+  await expect(page.getByRole('heading',{name:trip.title})).toBeVisible();
+  owner=false;trip.published=true;trip.privacy='public';
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/reis/'+trip.id);
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Deel reislink'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Reis verwijderen'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Bezoekerspreview'})).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

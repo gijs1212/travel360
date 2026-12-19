@@ -1,5 +1,6 @@
+import {Select} from './Select.tsx';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {ArrowDown,ArrowUp,ImagePlus,MapPin,Plus,Trash2,X} from 'lucide-react';
+import {ArrowDown,ArrowUp,ImagePlus,Image as ImageIcon,Film,MapPin,Plus,Trash2,X} from 'lucide-react';
 import {coverPosition,date,permitted,trip as schema,type Activity,type Asset,type Day,type Route,type Trip} from '../../../packages/domain.ts';
 import {copyActivity,copyDay} from '../../../packages/editor.ts';
 import {checkSignature,checksum} from './library.ts';
@@ -23,6 +24,18 @@ export function makeDay(published=false,date=localDay()):Day{
 }
 function reorder<T>(items:T[],index:number,delta:number){
   const copy=[...items];[copy[index],copy[index+delta]]=[copy[index+delta],copy[index]];return copy;
+}
+function EditorPreview({asset,file,loadMedia,tripId,local}:{asset:Asset;file?:File;loadMedia?:(id:string)=>Promise<Blob|undefined>;tripId:string;local:boolean}){
+  const [url,setURL]=useState<string>();
+  useEffect(()=>{
+    if(!asset.type.startsWith('photo'))return;
+    let active=true,created:string|undefined;
+    const get=file?Promise.resolve(file):loadMedia?.(asset.id);
+    if(get)void get.then(blob=>{if(blob&&active){created=URL.createObjectURL(blob);setURL(created);}}).catch(()=>{});
+    return ()=>{active=false;if(created)URL.revokeObjectURL(created);};
+  },[asset.id,asset.type,file,loadMedia]);
+  const source=url??(!file&&!local&&asset.type.startsWith('photo')&&asset.status==='ready'?'/api/v1/trips/'+tripId+'/assets/'+asset.id:undefined);
+  return <span className="editor-preview" aria-hidden="true">{source?<img loading="lazy" src={source} alt=""/>:asset.type.startsWith('video')?<Film size={24}/>:<ImageIcon size={24}/>}</span>;
 }
 export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly=false,close,save}:{initial:Trip;initialFiles?:Map<string,File>;loadMedia?:(id:string)=>Promise<Blob|undefined>;local:boolean;contributor?:string;dayOnly?:boolean;close:()=>void;save:(trip:Trip,files:Map<string,File>,control:UploadControl,mode:'save'|'draft'|'queue'|'offline')=>Promise<void>}){
   const [trip,setTrip]=useState(initial);
@@ -263,7 +276,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     <fieldset className="editor-fields" disabled={busy||selectingFiles}>
     {undo.length>0&&<button type="button" className="button outline small" onClick={()=>{setTrip(undo.at(-1)!);setUndo(items=>items.slice(0,-1));}}>Laatste verwijdering of verplaatsing herstellen</button>}
     {!dayOnly&&(initial.title||trip.days.length>0)&&<div className="inline"><button type="button" className="button outline small" aria-pressed={!showMedia} onClick={()=>setShowMedia(false)}>Reisgegevens</button><button type="button" className="button outline small" aria-pressed={showMedia} onClick={()=>setShowMedia(true)}>Mediaoverzicht</button></div>}
-    {showMedia?<TripMedia trip={trip} selection={{ids:selected,canEdit:canEditActivity,toggle:(id,checked)=>setSelected(items=>checked?[...items,id]:items.filter(item=>item!==id))}}/>:<>
+    {showMedia?<TripMedia trip={trip} thumbnail={asset=><EditorPreview asset={asset} file={files.get(asset.id)} loadMedia={loadMedia} tripId={trip.id} local={local}/>} selection={{ids:selected,canEdit:canEditActivity,toggle:(id,checked)=>setSelected(items=>checked?[...items,id]:items.filter(item=>item!==id))}}/>:<>
     {!dayOnly&&(initial.title||trip.days.length>0)&&<label>Zoek in deze editor<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Dag, activiteit of bijschrift"/></label>}
     {!dayOnly&&!contributor&&<div className="form-grid">
       <div className="span-all trip-form-heading"><h3>Reisgegevens</h3><p>Geef je reis een naam. De bestemming en beschrijving zijn optioneel.</p></div>
@@ -271,10 +284,10 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
       <label>Bestemming<input maxLength={160} value={trip.location} onChange={event=>patch({location:event.target.value})} placeholder="Stad, regio of land"/></label>
       <label className="span-all">Beschrijving<textarea rows={3} value={trip.description} onChange={event=>patch({description:event.target.value})} placeholder="Waar gaat deze reis over?"/></label>
       <div className="span-all trip-form-heading"><h3>Wanneer ga je op reis?</h3></div>
-      <label>{initial.title?'Status':'Soort reis'}<select value={trip.status} onChange={event=>{
+      <label>{initial.title?'Status':'Soort reis'}<Select value={trip.status} onChange={event=>{
         const status=event.target.value as Trip['status'];
         patch({status,...(!initial.title?{startDate:status==='active'?localDay():undefined,endDate:undefined}:{})});
-      }}>{Object.entries(initial.title?nl.status:{planned:'Toekomstige reis',active:'Huidige reis',complete:'Reis uit het verleden'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+      }}>{Object.entries(initial.title?nl.status:{planned:'Toekomstige reis',active:'Huidige reis',complete:'Reis uit het verleden'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</Select></label>
       <p className="trip-field-help">{trip.status==='planned'?'De reis begint later. Een startdatum is verplicht.':trip.status==='active'?'Je reis is begonnen. Voor een nieuwe reis wordt vandaag ingevuld als startdatum.':'Je reis is al geweest. Vul beide datums in.'}</p>
       {trip.gpsMode&&<>
         <label>Startdatum<input type="date" required
@@ -283,16 +296,16 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         <label>Einddatum{trip.status==='planned'?' (optioneel)':''}<input type="date" required={trip.status!=='planned'} min={trip.startDate} max={!initial.title&&trip.status==='complete'?localDay():undefined}
           value={trip.endDate??''} onChange={event=>patch({endDate:event.target.value||undefined})}/></label>
         <div className="span-all trip-form-heading"><h3>Locatie op de kaart</h3></div>
-        <label>GPS<select disabled={!!initial.title} value={trip.gpsMode} aria-describedby="photo-gps-help" onChange={event=>void changeGPS(event.target.value as Trip['gpsMode'])}><option value="none">Geen GPS</option><option value="photos">GPS uit foto’s halen</option><option value="android">GPS met Android-app</option></select></label>
+        <label>GPS<Select variant="gps" disabled={!!initial.title} value={trip.gpsMode} aria-describedby="photo-gps-help" onChange={event=>void changeGPS(event.target.value as Trip['gpsMode'])}><option value="none">Geen GPS</option><option value="photos">GPS uit foto’s halen</option><option value="android">GPS met Android-app</option></Select></label>
         <p id="photo-gps-help" className="trip-field-help">{trip.gpsMode==='photos'?'Je ziet alleen fotoplekken op de kaart. Deze reis krijgt geen routeanimatie. Iedereen met toegang tot de foto kan de fotolocatie zien.':trip.gpsMode==='android'?'Leg je route vast met de Android-app zodra die beschikbaar is.':'Er worden geen GPS-gegevens uit je foto’s toegevoegd aan de kaart.'}</p>
       </>}
-       <div className="span-all trip-form-heading"><h3>Zichtbaarheid</h3></div><label>Wie mag meekijken?<select value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
+       <div className="span-all trip-form-heading"><h3>Zichtbaarheid</h3></div><label>Wie mag meekijken?<Select privacy value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</Select></label>
       <div className="span-all trip-form-heading"><h3>Extra instellingen</h3><p>Je kunt deze later aanpassen.</p></div>
       <label>Tijdzone<input required value={trip.timeZone} onChange={event=>patch({timeZone:event.target.value})}/></label>
       <label>Reistags<input defaultValue={trip.tags?.join(', ')} maxLength={380} onChange={event=>patch({tags:[...new Set(event.target.value.split(',').map(tag=>tag.trim().slice(0,30)).filter(Boolean))].slice(0,12)})} placeholder="Wandelen, weekend"/></label>
       <div className="span-all"><label className="button outline upload-label"><ImagePlus size={16}/> Reiscover uploaden<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" onChange={event=>void addCover(event.target.files?.[0])}/></label>
        {trip.coverAsset&&<div className="inline"><span>{files.get(trip.coverAsset.id)?.name??'Cover geselecteerd'}</span><button type="button" className="button flat small" onClick={()=>patch({coverAsset:undefined})}>Cover verwijderen</button></div>}</div>
-       {initial.title&&!trip.coverAsset&&<label className="span-all">Reiscover<select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</select></label>}
+       {initial.title&&!trip.coverAsset&&<label className="span-all">Reiscover<Select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</Select></label>}
     </div>}
     {!dayOnly&&!!initial.title&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(trip.published||local,trip.days.at(-1)?.date??trip.startDate)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
     {!dayOnly&&!contributor&&!trip.days.length&&<p className="muted">Je kunt de reis alvast opslaan. Voeg na het opslaan een reisdag toe met activiteiten, verhalen en foto’s.</p>}
@@ -315,14 +328,14 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         <label>Dagnaam<input required value={day.title} onChange={event=>changeDay(day.id,value=>({...value,title:event.target.value}))}/></label>
         <label>Datum<input required type="date" value={day.date} onChange={event=>{if(date.safeParse(event.target.value).success)changeDay(day.id,value=>({...value,date:event.target.value}));}}/></label>
         <label className="span-all">Dagtekst<textarea rows={3} value={day.description} onChange={event=>changeDay(day.id,value=>({...value,description:event.target.value}))}/></label>
-        <label>Dagcover<select value={day.coverId??''} onChange={event=>changeDay(day.id,value=>({...value,coverId:event.target.value||undefined}))}><option value="">Automatisch kiezen</option>{day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,photoIndex)=><option value={media.id} key={media.id}>{activity.title} · foto {photoIndex+1}</option>))}</select></label>
+        <label>Dagcover<Select value={day.coverId??''} onChange={event=>changeDay(day.id,value=>({...value,coverId:event.target.value||undefined}))}><option value="">Automatisch kiezen</option>{day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,photoIndex)=><option value={media.id} key={media.id}>{activity.title} · foto {photoIndex+1}</option>))}</Select></label>
       </div>
       </>}
       {canRoute&&(!trip.gpsMode||trip.gpsMode==='android')&&<>
       {(day.routes.length>0)&&<div className="route-edit-list">{day.routes.map((route,index)=><div className="route-edit-row" key={route.id}>
         <div><strong>Route {index+1}</strong><small>{route.points.length} punten · {route.source==='recorded'?'Opgenomen':'Handmatig'}</small></div>
         {route.source==='recorded'&&!local?<span>{nl.modes[route.mode]} · Aanpassen via GPS beheren</span>:<>
-          <label>Vervoer<select value={route.mode} onChange={event=>changeDay(day.id,value=>({...value,routes:value.routes.map(item=>item.id===route.id?{...item,mode:event.target.value as Route['mode'],networkMatch:undefined}:item)}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label>
+          <label>Vervoer<Select value={route.mode} onChange={event=>changeDay(day.id,value=>({...value,routes:value.routes.map(item=>item.id===route.id?{...item,mode:event.target.value as Route['mode'],networkMatch:undefined}:item)}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</Select></label>
           {route.source==='estimated'&&route.points.length>=3&&day.routes.length<90&&<div className="inline">
             <label>Splits bij routepunt<input type="number" min={2} max={route.points.length-1} value={splitAt[route.id]??Math.ceil(route.points.length/2)} onChange={event=>setSplitAt(current=>({...current,[route.id]:event.target.valueAsNumber}))}/></label>
             <button type="button" className="button outline small" onClick={()=>splitRoute(day,route)}>Routesegment splitsen</button>
@@ -349,38 +362,38 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         {!activity.dayMedia&&<><label>Naam activiteit<input required value={activity.title} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,title:event.target.value}))}/></label>
         {!local&&canPublish&&<label className="switch"><input type="checkbox" checked={activity.published!==false} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,published:event.target.checked}))}/> Activiteit publiceren</label>}
         <small>Door {trip.members.find(member=>member.uid===activity.authorId)?.name??'Voormalige reisgenoot'}</small>
-        <label>Verplaatsen naar dag<select value={day.id} onChange={event=>moveActivity(activity.id,event.target.value)}>{trip.days.map(target=><option key={target.id} value={target.id}>{target.title||'Naamloze dag'}</option>)}</select></label>
+        <label>Verplaatsen naar dag<Select value={day.id} onChange={event=>moveActivity(activity.id,event.target.value)}>{trip.days.map(target=><option key={target.id} value={target.id}>{target.title||'Naamloze dag'}</option>)}</Select></label>
         <div className="form-grid"><label>Locatie<input maxLength={160} value={activity.location?.name??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,location:event.target.value?{...value.location,name:event.target.value}:undefined}))}/></label>
           <label>Tijdstip<input type="time" value={activity.time??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,time:event.target.value||undefined}))}/></label>
           <label>Breedtegraad<input type="number" step="any" min="-90" max="90" value={activity.location?.coordinates?.[1]??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,location:{name:value.location?.name??'',coordinates:event.target.value===''?undefined:[value.location?.coordinates?.[0]??0,Number(event.target.value)]}}))}/></label>
           <label>Lengtegraad<input type="number" step="any" min="-180" max="180" value={activity.location?.coordinates?.[0]??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,location:{name:value.location?.name??'',coordinates:event.target.value===''?undefined:[Number(event.target.value),value.location?.coordinates?.[1]??0]}}))}/></label>
         </div>
         <label>Activiteittekst<textarea rows={2} value={activity.description} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,description:event.target.value}))}/></label>
-        <label>Activiteitcover<select value={activity.coverId??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,coverId:event.target.value||undefined}))}><option value="">Automatisch kiezen</option>{activity.media.filter(media=>media.type==='photo').map((media,index)=><option key={media.id} value={media.id}>{files.get(media.id)?.name||media.caption||`Foto ${index+1}`}</option>)}</select></label></>}
+        <label>Activiteitcover<Select value={activity.coverId??''} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,coverId:event.target.value||undefined}))}><option value="">Automatisch kiezen</option>{activity.media.filter(media=>media.type==='photo').map((media,index)=><option key={media.id} value={media.id}>{files.get(media.id)?.name||media.caption||`Foto ${index+1}`}</option>)}</Select></label></>}
         {activity.media.map((asset,assetIndex)=><div className="media-edit" key={asset.id}>
           <label className="switch"><input type="checkbox" checked={selected.includes(asset.id)} onChange={event=>setSelected(items=>event.target.checked?[...items,asset.id]:items.filter(id=>id!==asset.id))}/> Media selecteren</label>
-          <div className="inline"><span className="media-name">{files.get(asset.id)?.name??'Media '+(assetIndex+1)}</span>
+          <div className="inline media-edit-heading"><EditorPreview asset={asset} file={files.get(asset.id)} loadMedia={loadMedia} tripId={trip.id} local={local}/><span className="media-name"><strong>{files.get(asset.id)?.name??'Media '+(assetIndex+1)}</strong><small>{nl.media[asset.type]}{files.get(asset.id)?' · '+(files.get(asset.id)!.size/1024/1024).toFixed(1)+' MB':''}</small></span>
             <button type="button" className="button flat small" draggable onDragStart={()=>setDrag({kind:'media',id:asset.id})}>Media slepen</button>
             <button type="button" className="icon-btn" aria-label="Media omhoog" disabled={assetIndex===0} onClick={()=>changeActivity(day.id,activity.id,value=>({...value,media:reorder(value.media,assetIndex,-1)}))}><ArrowUp size={15}/></button>
             <button type="button" className="icon-btn" aria-label="Media omlaag" disabled={assetIndex===activity.media.length-1} onClick={()=>changeActivity(day.id,activity.id,value=>({...value,media:reorder(value.media,assetIndex,1)}))}><ArrowDown size={15}/></button>
             <button type="button" className="icon-btn" aria-label="Media verwijderen" onClick={()=>{remember();changeActivity(day.id,activity.id,value=>({...value,media:value.media.filter(item=>item.id!==asset.id)}));}}><Trash2 size={15}/></button>
           </div>
-          <label>Projectie<select value={asset.type} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,type:event.target.value as Asset['type']}:item)}))}>{Object.entries(nl.media).filter(([key])=>key.startsWith(asset.mime.startsWith('video')?'video':'photo')).map(([key,name])=><option value={key} key={key}>{name}</option>)}</select></label>
+          <label>Projectie<Select value={asset.type} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,type:event.target.value as Asset['type']}:item)}))}>{Object.entries(nl.media).filter(([key])=>key.startsWith(asset.mime.startsWith('video')?'video':'photo')).map(([key,name])=><option value={key} key={key}>{name}</option>)}</Select></label>
           <label>Bijschrift<input value={asset.caption} maxLength={800} onChange={event=>changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,caption:event.target.value}:item)}))}/></label>
           {asset.photoLocation&&<button type="button" className="button flat small" onClick={()=>{remember();changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,photoLocation:undefined}:item)}));}}>Verberg op de kaart</button>}
-          {asset.type==='photo'&&<label>Focus bij gebruik als cover<select value={asset.coverPosition??'center center'} onChange={event=>{
+          {asset.type==='photo'&&<label>Focus bij gebruik als cover<Select value={asset.coverPosition??'center center'} onChange={event=>{
             const position=coverPosition.parse(event.target.value);
             changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,coverPosition:position}:item)}));
           }}>{coverPosition.options.map((position,index)=><option value={position} key={position}>
             {['Linksboven','Boven midden','Rechtsboven','Links','Midden','Rechts','Linksonder','Onder midden','Rechtsonder'][index]}
-          </option>)}</select></label>}
-          {asset.type==='video'&&<label>Video-omslag<select value={asset.posterId??''} onChange={event=>{
+          </option>)}</Select></label>}
+          {asset.type==='video'&&<label>Video-omslag<Select value={asset.posterId??''} onChange={event=>{
             const posterId=event.target.value||undefined;
             changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,posterId}:item)}));
           }}><option value="">Automatisch</option>
             {activity.media.filter(item=>item.type==='photo').map((item,index)=>
               <option key={item.id} value={item.id}>{item.caption||files.get(item.id)?.name||`Foto ${index+1}`}</option>)}
-          </select></label>}
+          </Select></label>}
           {asset.type.startsWith('video')&&<div className="inline">
             <label className="button outline small upload-label">{asset.captionsVtt?'Ondertiteling vervangen':'Ondertiteling toevoegen'}<input type="file" accept=".vtt,text/vtt" onChange={event=>{
               const input=event.currentTarget;
@@ -407,13 +420,13 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
               const end=Number.isFinite(event.target.valueAsNumber)?event.target.valueAsNumber:undefined;
               changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,clip:{start:item.clip?.start??0,...item.clip,end}}:item)}));
             }}/></label>
-            {asset.type==='video'&&<label>Rotatie<select value={asset.clip?.rotation??0} onChange={event=>{
+            {asset.type==='video'&&<label>Rotatie<Select value={asset.clip?.rotation??0} onChange={event=>{
               const rotation=Number(event.target.value) as 0|90|180|270;
               changeActivity(day.id,activity.id,value=>({...value,media:value.media.map(item=>item.id===asset.id?{...item,clip:{start:item.clip?.start??0,...item.clip,rotation}}:item)}));
-            }}>{[0,90,180,270].map(angle=><option key={angle} value={angle}>{angle}°</option>)}</select></label>}
+            }}>{[0,90,180,270].map(angle=><option key={angle} value={angle}>{angle}°</option>)}</Select></label>}
             <p>Deze bewerking geldt voor het verhaal. De speler en het reisarchief gebruiken het volledige mediabestand.</p>
           </details>}
-          <label>Media verplaatsen naar<select value={activity.id} onChange={event=>moveMedia(asset.id,event.target.value)}>{trip.days.flatMap(day=>day.activities.filter(canEditActivity).map(item=><option key={item.id} value={item.id}>{day.title} · {item.title}</option>))}</select></label>
+          <label>Media verplaatsen naar<Select value={activity.id} onChange={event=>moveMedia(asset.id,event.target.value)}>{trip.days.flatMap(day=>day.activities.filter(canEditActivity).map(item=><option key={item.id} value={item.id}>{day.title} · {item.title}</option>))}</Select></label>
         </div>)}
         <label className="button outline small upload-label"><ImagePlus size={16}/> Media toevoegen<input type="file" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,video/mp4" onChange={event=>pickMedia(day.id,activity.id,event.currentTarget)}/></label>
         <label className="button outline small upload-label">Map importeren<input type="file" multiple {...{webkitdirectory:''}} onChange={event=>pickMedia(day.id,activity.id,event.currentTarget,true)}/></label>
@@ -422,7 +435,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
     </fieldset>)}
     </>}
     {selected.length>0&&<div className="bulk-actions"><span>{selected.length} geselecteerd</span>
-      <label>Doelactiviteit<select value={destination??''} onChange={event=>setBulkTarget(event.target.value)}>{destinations.map(activity=><option key={activity.id} value={activity.id}>{activity.label}</option>)}</select></label>
+      <label>Doelactiviteit<Select value={destination??''} onChange={event=>setBulkTarget(event.target.value)}>{destinations.map(activity=><option key={activity.id} value={activity.id}>{activity.label}</option>)}</Select></label>
       <button type="button" className="button outline small" onClick={moveSelection}>Selectie verplaatsen</button>
       <button type="button" className="button outline small" onClick={()=>void copySelection().catch(error=>setError(error.message))}>Selectie kopiëren</button>
       <button type="button" className="button outline small" onClick={()=>{remember();patch({days:trip.days.map(day=>({...day,activities:day.activities.map(activity=>({...activity,media:activity.media.filter(media=>!selected.includes(media.id))}))}))});setSelected([]);}}>Selectie verwijderen</button>

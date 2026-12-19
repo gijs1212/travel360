@@ -1,3 +1,4 @@
+import {Select} from './Select.tsx';
 import {useState,type ReactNode} from 'react';
 import {Film,Image,Play} from 'lucide-react';
 import type {Activity,Asset,Trip} from '../../../packages/domain.ts';
@@ -16,8 +17,8 @@ export function TripMedia({trip,show,thumbnail,selection}:{
   ));
   return <section className="trip-media" aria-label="Mediaoverzicht">
     <div className="inline media-filters">
-      <label>Reisdag<select value={dayId} onChange={event=>setDayId(event.target.value)}><option value="">Alle dagen</option>{trip.days.map(day=><option key={day.id} value={day.id}>{day.title||day.date}</option>)}</select></label>
-      <label>Mediatype<select value={type} onChange={event=>setType(event.target.value)}><option value="">Alle typen</option>{Object.entries(nl.media).map(([key,title])=><option key={key} value={key}>{title}</option>)}</select></label>
+      <label>Reisdag<Select value={dayId} onChange={event=>setDayId(event.target.value)}><option value="">Alle dagen</option>{trip.days.map(day=><option key={day.id} value={day.id}>{day.title||day.date}</option>)}</Select></label>
+      <label>Mediatype<Select value={type} onChange={event=>setType(event.target.value)}><option value="">Alle typen</option>{Object.entries(nl.media).map(([key,title])=><option key={key} value={key}>{title}</option>)}</Select></label>
     </div>
     {!items.length&&<p>Geen media voor deze selectie.</p>}
     <ul className="trip-media-list">{items.map(({day,activity,asset},index)=>{
