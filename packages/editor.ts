@@ -1,7 +1,8 @@
 import type {Activity,Day} from './domain.ts';
 export function copyActivity(activity:Activity,uid:string):Activity{
+  const media=activity.media.map(media=>({...media,id:crypto.randomUUID(),sourceId:media.sourceId??media.id}));
   return {...structuredClone(activity),id:crypto.randomUUID(),authorId:uid,
-    title:activity.title+' (kopie)',media:activity.media.map(media=>({...media,id:crypto.randomUUID(),sourceId:media.sourceId??media.id}))};
+    title:activity.title+' (kopie)',media,coverId:media[activity.media.findIndex(asset=>asset.id===activity.coverId)]?.id};
 }
 export function copyDay(day:Day,uid:string):Day{
   const activities=day.activities.map(activity=>copyActivity(activity,uid));

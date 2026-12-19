@@ -1,7 +1,7 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Archive,ArrowDownToLine,ArrowLeft,ArrowRight,Bell,BookOpen,Check,Compass,FolderOpen,House,MapPin,Monitor,MoreHorizontal,Play,Plus,Search,Settings,Share2,Upload,UserRound,Wifi,WifiOff,X} from 'lucide-react';
-import {canManage,forViewer,permitted,photoPlaces,type Asset,type Trip} from '../../../packages/domain.ts';
+import {canManage,forViewer,permitted,photoPlaces,tripAssets,type Asset,type Trip} from '../../../packages/domain.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
 import {conflictLabel,conflictValue} from './conflict-copy.ts';
 import {defaults,estimatedDuration,progressKey,story,togetherTextBudget,unseenStory,type Progress,type Settings as PlaybackSettings,type Slide,type WatchState} from '../../../packages/story.ts';
@@ -19,7 +19,7 @@ import {QRCode} from './QRCode.tsx';
 import {IncomingInvitations} from './IncomingInvitations.tsx';
 import {AdminPanel} from './AdminPanel.tsx';
 import {uploadAllowed,type UploadPolicy} from './network.ts';
-import {setBackgroundUpload,stageDay,stageTrip,storeJob,type UploadJob} from './outbox.ts';
+import {queued,setBackgroundUpload,stageDay,stageTrip,storeJob,type UploadJob} from './outbox.ts';
 import {defaultNotifications,notificationSettings,playbackSettings} from '../../../packages/preferences.ts';
 import {NotificationPreferences} from './NotificationPreferences.tsx';
 import {GPSSettings} from './GPSSettings.tsx';
@@ -79,7 +79,7 @@ function usePhoto(item:Item,cover?:Asset){
   return cover&&(item.local?url:assetURL(item.trip.id,cover.id));
 }
 function photosFor(item:Item){
-  return item.trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media)).filter(asset=>asset.type==='photo'&&asset.status==='ready');
+  return tripAssets(item.trip).filter(asset=>asset.type==='photo'&&asset.status==='ready');
 }
 function MediaThumbnail({item,asset}:{item:Item;asset:Asset}){
   const url=usePhoto(item,asset);
@@ -91,7 +91,7 @@ const memberRights=[
 ] as const;
 function TripCover({item}:{item:Item}){
   const photos=photosFor(item);
-  const cover=photos.find(asset=>asset.id===item.trip.coverId)??photos[0];
+  const cover=photos.find(asset=>asset.id===(item.trip.coverAsset?.id??item.trip.coverId))??photos[0];
   const image=usePhoto(item,cover);
   return <div className="card-cover">{image?<img loading="lazy" src={image} alt={cover.caption} style={{objectPosition:cover.coverPosition}}/>:<Compass size={32} strokeWidth={1.2}/>}</div>;
 }
@@ -157,7 +157,7 @@ function App(){
   const [problem,setProblem]=useState('');
   const [busy,setBusy]=useState('');
   const [confirmDelete,setConfirmDelete]=useState<Entry>();
-  const [showNew,setShowNew]=useState(false);
+  const [pendingJobs,setPendingJobs]=useState<UploadJob[]>([]);
   const [inboxOpen,setInboxOpen]=useState(false);
   const [inbox,setInbox]=useState<Notice[]>([]);
   const [inboxProblem,setInboxProblem]=useState('');
@@ -331,6 +331,13 @@ function App(){
     return ()=>{active=false;};
   },[account?.id]);
 
+  useEffect(()=>{
+    let live=true;
+    const update=()=>{if(queueUID)void queued(queueUID).then(jobs=>{if(live)setPendingJobs(jobs);}).catch(()=>{});else setPendingJobs([]);};
+    update();
+    window.addEventListener('travel360-outbox',update);
+    return ()=>{live=false;window.removeEventListener('travel360-outbox',update);};
+  },[queueUID]);
   const items:Item[]=[...feed.trips.map(trip=>({key:trip.id,trip})),...library.map(local=>({key:local.key,trip:local.trip,local}))];
   const cloudItems=items.filter(item=>!item.local);
   const myTrips=items.filter(item=>item.local||item.trip.members.some(member=>member.uid===account?.id));
@@ -373,7 +380,6 @@ function App(){
     else navigate(page,true);
   }
   function newTrip(local:boolean){
-    setShowNew(false);
     const owner=account??(!local&&queueUID?{id:queueUID,name:draftName}:undefined);
     if(!owner){setAuth(true);return;}
     setEditing({trip:makeTrip(owner.id,owner.name),local});
@@ -402,30 +408,34 @@ function App(){
       trip={...base,days:[...base.days,day]};
     }
     if(mode==='draft')trip={...trip,published:false};
-    if(editing.local){
+    if(editing.local||mode==='offline'||(!editing.item&&!editing.queued)){
       const adjusted={...trip,revision:editing.item?trip.revision+1:trip.revision,updatedAt:new Date().toISOString()};
       const key=editing.item?.key??crypto.randomUUID();
       const entry:Entry={key,trip:adjusted,origin:'draft',savedAt:new Date().toISOString()};
-      const kept=new Set(trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
+      const kept=new Set(tripAssets(trip).map(media=>media.id));
       await saveLocal(entry,new Map([...files].filter(([id])=>kept.has(id))));
       await refreshLocal();open({key,local:entry,trip:entry.trip});setEditing(undefined);setNotice('Reis lokaal opgeslagen.');
+      if(!editing.local&&mode==='save'&&queueUID){
+        try{await stageTrip(queueUID,adjusted,files,false);setNotice('Reis opgeslagen. Synchronisatie start automatisch.');}
+        catch(error){setProblem('De reis is lokaal bewaard. '+(error as Error).message);}
+      }
       return;
     }
     const jobOwner=editing.queued?.uid??(!editing.item?trip.ownerId:undefined);
     const uid=account?.id??(jobOwner===queueUID?queueUID:undefined);
     if(!uid||(jobOwner&&jobOwner!==uid))throw new Error('Log in met het account waarvoor je deze reis klaarmaakt.');
-    if(editing.queued||mode==='queue'||mode==='offline'||offlinePreparing||files.size>0){
+    if(editing.queued||mode==='queue'||offlinePreparing||files.size>0){
       if(appleMobile&&homeScreen())void navigator.storage?.persist?.().catch(()=>{});
       await stageTrip(uid,trip,files,editing.queued?.existing??!!editing.item,editing.queued?.id,
-        editing.queued?.base??editing.item?.trip,mode==='offline'?'paused':'waiting');
-      setEditing(undefined);navigate('settings');
-      setNotice(mode==='offline'?'Offline concept bewaard. Open het bij je klaargezette uploads.':'Klaargezet op dit apparaat. De upload start zodra je toegestane verbinding beschikbaar is.');
+        editing.queued?.base??editing.item?.trip,'waiting');
+      setEditing(undefined);
+      setNotice('Klaargezet op dit apparaat. De upload start zodra je toegestane verbinding beschikbaar is.');
       return;
     }
     const base='/trips/'+trip.id;
     let revision=trip.revision;
     if(!editing.item){
-      const created=await api<Trip>('/trips','POST',{...trip,days:[],coverId:undefined,published:false});
+      const created=await api<Trip>('/trips','POST',{...trip,days:[],coverId:undefined,coverAsset:undefined,published:false});
       const item={key:created.id,trip:created};
       setEditing({...editing,item});revision=created.revision;
     }
@@ -442,12 +452,37 @@ function App(){
     await refreshCloud();open({key:saved.id,trip:saved});setEditing(undefined);setNotice('Reis opgeslagen.');
   }
   function uploadCompleted(job:UploadJob){
-    void refreshCloud();
-    if(active?.local||active?.trip.id!==job.trip.id)return;
     const request=navigation.current;
-    void api<Trip>('/trips/'+job.trip.id).then(trip=>{
-      if(request===navigation.current)setActive(current=>current?.key===trip.id&&!current.local?{...current,trip}:current);
-    }).catch(()=>{});
+    void (async()=>{
+      await refreshCloud();
+      const cached=(await listLocal()).find(entry=>entry.origin==='draft'&&entry.trip.id===job.trip.id&&entry.trip.ownerId===job.uid&&entry.trip.updatedAt===job.trip.updatedAt);
+      const trip=await api<Trip>('/trips/'+job.trip.id);
+      if(cached){await removeLocal(cached.key);await refreshLocal();}
+      if(request===navigation.current&&active?.trip.id===trip.id&&(!active.local||active.local.key===cached?.key)){
+        history.replaceState(history.state,'',cloudTripPath(trip));
+        setActive({key:trip.id,trip});
+      }
+    })().catch(()=>{});
+  }
+  async function publishTrip(item:Item){
+    if(!account||!canManage(item.trip,account.id))return;
+    try{
+      const trip={...item.trip,published:true,scheduledAt:undefined,days:item.trip.days.map(day=>({...day,published:true,scheduledAt:undefined}))};
+      if(item.local){
+        const files=new Map<string,File>();
+        for(const asset of tripAssets(trip)){
+          const blob=await getBlob(item.key,asset.id);
+          if(!blob)throw new Error('Een lokaal mediabestand ontbreekt.');
+          files.set(asset.id,new File([blob],asset.id,{type:asset.mime}));
+        }
+        const existing=feed.trips.find(value=>value.id===trip.id);
+        await stageTrip(account.id,existing?{...trip,revision:existing.revision}:trip,files,!!existing,undefined,existing);
+        setNotice('Reis staat klaar om online te zetten.');
+      }else{
+        const saved=await api<Trip>('/trips/'+trip.id,'PUT',trip);
+        setActive({key:saved.id,trip:saved});await refreshCloud();setNotice('Reis staat online.');
+      }
+    }catch(error){setProblem((error as Error).message);}
   }
   async function compareDraft(job:UploadJob,files:Map<string,File>){
     if(!account||job.uid!==account.id||!job.base)throw new Error('Log in en ga online om wijzigingen te vergelijken.');
@@ -673,7 +708,7 @@ function App(){
     finally{setSavingFavorite(false);}
   }
   const links=[['home','Overzicht',House],['trips','Mijn reizen',BookOpen],['local','Bibliotheek',Archive]] as const;
-  const openNew=()=>account?setShowNew(true):queueUID?newTrip(false):setAuth(true);
+  const openNew=()=>account||queueUID?newTrip(false):setAuth(true);
   const localClock=new Date().toTimeString().slice(0,5);
   const quiet=noticeConfig.quiet&&(noticeConfig.quietStart<noticeConfig.quietEnd?
     localClock>=noticeConfig.quietStart&&localClock<noticeConfig.quietEnd:localClock>=noticeConfig.quietStart||localClock<noticeConfig.quietEnd);
@@ -790,12 +825,13 @@ function App(){
             {photosFor(active).length>0&&<TripCover item={active}/>}
           </div>
           <div className="inline detail-actions">
+            {(active.local?.origin==='draft'||!active.trip.published&&!active.local)&&canManage(active.trip,account?.id)&&<button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Online zetten</button>}
             <button className="button primary" onClick={()=>active&&playTrip(active)}><Play size={16}/> Verhaal afspelen</button>
             {!!highlights.length&&<button className="button outline" onClick={()=>launch([active],highlights,0,true)}>Hoogtepunten afspelen</button>}
             {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account)setShowWatch(!showWatch);else setAuth(true);}}>Samen kijken</button>}
             <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(!showMedia)}>Mediaoverzicht</button>
             {!active.local&&account&&<button className="button outline" aria-pressed={!!isFavorite} disabled={savingFavorite} onClick={()=>void toggleFavorite(active.trip)}>{isFavorite?'Favoriet opgeslagen':'Opslaan als favoriet'}</button>}
-            {(active.local?.origin==='draft'||(!active.local&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,account?.id,permission))))&&<button className="button outline" onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
+            {(active.local?.origin==='draft'||(!active.local&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,account?.id,permission))))&&<button className="button outline" disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
             {!active.local&&<button className="button flat" onClick={()=>setThread(thread&&!thread.target?undefined:{title:'Reacties'})} aria-expanded={!!thread&&!thread.target}>Reacties</button>}
             <details className="trip-actions"><summary className="button flat"><MoreHorizontal size={20}/> Meer</summary><div>
               {(active.local||permitted(active.trip,account?.id,'export'))&&<button onClick={()=>void download(active)}><ArrowDownToLine size={17}/> Downloaden</button>}
@@ -840,16 +876,17 @@ function App(){
           <div className="section-line detail-title"><h2>Tijdlijn</h2><div className="inline">
             <span className="muted">{active.trip.days.length} reisdagen</span>
             {(active.local?.origin==='draft'||(!active.local&&canManage(active.trip,queueUID)))&&
-              <button className="button outline small" onClick={()=>newDay(active)}><Plus size={16}/> Dag toevoegen</button>}
+              <button className="button outline small" disabled={!!active.local&&pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>newDay(active)}><Plus size={16}/> Dag toevoegen</button>}
           </div></div>
+          {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
           <div className="timeline">{active.trip.days.map((day,index)=>{
-            const photos=day.activities.flatMap(activity=>activity.media).filter(asset=>asset.type==='photo'&&asset.status==='ready').slice(0,3);
+            const photos=day.activities.flatMap(activity=>activity.media).filter(asset=>asset.type==='photo'&&asset.status==='ready').sort((a,b)=>Number(b.id===day.coverId)-Number(a.id===day.coverId)).slice(0,3);
             const photoLocations=locationsByDay.get(day.id);
             return <article key={day.id}><div className="day-date"><strong>Dag {index+1}</strong><time dateTime={day.date}>{new Date(day.date+'T12:00:00').toLocaleDateString('nl-NL',{day:'numeric',month:'long',year:'numeric'})}</time></div>
               <div className="day-body"><h3>{day.title}</h3>{day.description&&<p>{day.description}</p>}
                 {photos.length>0&&<div className={'day-photos photos-'+photos.length}>{photos.map(photo=><DayPhoto key={photo.id} item={active} photo={photo}/>)}</div>}
-                {day.activities.map(activity=><div className="day-activity" key={activity.id} id={'activiteit-'+activity.id} tabIndex={-1}><h4>{activity.title}</h4>
+                {day.activities.map(activity=><div className="day-activity" key={activity.id} id={'activiteit-'+activity.id} tabIndex={-1}><h4>{activity.title}</h4>{activity.coverId&&activity.media.find(asset=>asset.id===activity.coverId&&asset.type==='photo'&&asset.status==='ready')&&<DayPhoto item={active} photo={activity.media.find(asset=>asset.id===activity.coverId)!}/>}
                   <small>{[activity.time,activity.location?.name,'Door '+(active.trip.members.find(member=>member.uid===activity.authorId)?.name??'Voormalige reisgenoot')].filter(Boolean).join(' · ')}</small>
                   {activity.description&&<p>{activity.description}</p>}
                   {!active.local&&<button className="button flat small" aria-expanded={thread?.target===activity.id} onClick={()=>setThread(thread?.target===activity.id?undefined:{title:activity.title,target:activity.id})}>Reacties op activiteit</button>}
@@ -857,7 +894,7 @@ function App(){
                 </div>)}
                 <div className="inline"><button className="button flat small" onClick={()=>playTrip(active,day.id)}><Play size={14}/> Bekijk deze dag</button>
                   {day.routes.length>0&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(routeDay===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
-                  {!active.local&&!active.trip.gpsMode&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(gpsDay===day.id?'':day.id)}>GPS beheren</button>}
+                  {!active.local&&(!active.trip.gpsMode||active.trip.gpsMode==='android')&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(gpsDay===day.id?'':day.id)}>GPS beheren</button>}
                   {!active.local&&<button className="button flat small" aria-expanded={thread?.target===day.id} onClick={()=>setThread(thread?.target===day.id?undefined:{title:day.title,target:day.id})}>Reacties op dag</button>}
                   {(active.local||account)&&<button className="button flat small" onClick={()=>void markDaySeen(active,day)}>Markeer als gezien</button>}
                   {day.routes.length>0&&(active.local||permitted(active.trip,account?.id,'export'))&&<button className="button flat small" onClick={()=>saveDownload(writeGPX(day.title,day.routes),downloadName(day.title)+'.gpx')}>GPX downloaden</button>}
@@ -930,7 +967,7 @@ function App(){
               <label>Toegestane verbinding<select value={prefs.uploadPolicy} onChange={event=>setPrefs({...prefs,uploadPolicy:event.target.value as UploadPolicy})}>
                 <option value="wifi">Alleen wifi</option><option value="all">Wifi en mobiele data</option>
               </select></label>
-              <p>Bij alleen wifi worden ook vaste netwerkverbindingen gebruikt. Als je browser het verbindingstype niet herkent, kun je een klaargezette upload zelf starten.</p>
+              <p>Bij alleen wifi worden ook vaste netwerkverbindingen gebruikt. Als je browser het verbindingstype niet herkent, start de upload bij een internetverbinding.</p>
               {account&&'SyncManager' in window&&<label className="switch"><input type="checkbox" checked={prefs.backgroundUploads&&prefs.uploadPolicy==='all'} disabled={prefs.uploadPolicy!=='all'} onChange={event=>setPrefs({...prefs,backgroundUploads:event.target.checked})}/> Klaargezette uploads ook met gesloten website proberen</label>}
             </section>
             <section className="surface preferences"><h2><UserRound aria-hidden="true"/> Account</h2>
@@ -954,16 +991,6 @@ function App(){
     </main>
     {queueUID&&<div className={page==='settings'&&!active&&!profileUID?'queue-container':'queue-hidden'}><UploadQueue uid={queueUID} policy={prefs.uploadPolicy} completed={uploadCompleted} visible={page==='settings'&&!active&&!profileUID} edit={(job,files)=>setEditing({trip:job.trip,local:false,queued:job,files})} compare={compareDraft}/></div>}
     {notice&&<div className="toast" role="status"><Check size={18}/>{notice}<button className="icon-btn inverse" onClick={()=>setNotice('')} aria-label="Melding sluiten"><X size={16}/></button></div>}
-    {showNew&&account&&<Modal close={()=>setShowNew(false)}><div className="account-form new-trip-picker">
-      <div className="dialog-heading"><h2>Nieuwe reis</h2><button className="icon-btn" onClick={()=>setShowNew(false)} aria-label="Sluiten"><X/></button></div>
-      <p>Waar wil je je reis bewaren?</p>
-      <button className="trip-choice" aria-label="Gedeelde reis maken" aria-describedby="shared-trip-help" onClick={()=>newTrip(false)}>
-        <span className="trip-choice-icon"><Upload size={23}/></span><span><strong>Gedeelde reis maken</strong><small id="shared-trip-help">In je Travel360-account. Op meerdere apparaten beschikbaar, met de mogelijkheid om samen te werken. Je bepaalt zelf wie de reis mag zien.</small></span><ArrowRight size={17}/>
-      </button>
-      <button className="trip-choice" aria-label="Lokaal concept maken" aria-describedby="local-trip-help" onClick={()=>newTrip(true)}>
-        <span className="trip-choice-icon"><Monitor size={23}/></span><span><strong>Lokaal concept maken</strong><small id="local-trip-help">Alleen op dit apparaat. Je kunt alles offline voorbereiden en later online zetten.</small></span><ArrowRight size={17}/>
-      </button>
-    </div></Modal>}
     {editing&&<Modal close={()=>setEditing(undefined)} wide><Editor key={editing.trip.id+'-'+editing.trip.revision} initial={editing.trip} initialFiles={editing.files} loadMedia={editing.item?.local?(id=>getBlob(editing.item!.key,id)):undefined} local={editing.local} dayOnly={editing.dayOnly} contributor={editing.trip.members.find(member=>member.uid===account?.id&&member.role==='companion')?.uid} close={()=>setEditing(undefined)} save={save}/></Modal>}
     {connectionKind&&account&&page==='home'&&!active&&<Modal label={connectionLabels[connectionKind]} close={()=>setConnectionKind(undefined)}>
       <div className="account-form">

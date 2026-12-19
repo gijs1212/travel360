@@ -47,7 +47,7 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   }
   addText(day.id,day.title,day.description);
   for(const activity of day.activities){
-    addText(activity.id,activity.title,activity.description,activity.id);
+    if(!activity.dayMedia)addText(activity.id,activity.title,activity.description,activity.id);
     for(const asset of activity.media.filter(item=>item.status==='ready')){
       slides.push({...base,id:asset.id+':media',kind:'asset',title:activity.title,asset,activityId:activity.id});
     }
@@ -65,8 +65,8 @@ export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:P
   });
   if(selectedDays && !days.length) return [];
   const coverDays=selectedDays?trip.days.filter(day=>selectedDays.has(day.id)):trip.days;
-  const assets=coverDays.flatMap(day=>day.activities.flatMap(activity=>activity.media));
-  return [{id:trip.id+':cover',tripId:trip.id,kind:'cover',title:trip.title,subtitle:trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · '),...cover(assets,trip.coverId)},...days];
+  const assets=[...(trip.coverAsset?[trip.coverAsset]:[]),...coverDays.flatMap(day=>day.activities.flatMap(activity=>activity.media))];
+  return [{id:trip.id+':cover',tripId:trip.id,kind:'cover',title:trip.title,subtitle:trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · '),...cover(assets,trip.coverAsset?.id??trip.coverId)},...days];
 }
 export function unseenStory(trips:Trip[],progress:Progress,budget=430):Slide[] {
   return [...trips].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id)).flatMap(trip=>{

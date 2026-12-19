@@ -3,9 +3,9 @@ import {test} from 'node:test';
 import {UploadControl,uploadFile} from '../apps/web/src/uploads.ts';
 import {mayUpload} from '../apps/web/src/network.ts';
 
-test('wifi-beleid wacht bij mobiele of onbekende verbinding en start op wifi of vast netwerk',()=>{
+test('wifi-beleid wacht bij mobiele verbinding en start op wifi of vast netwerk',()=>{
   equal(mayUpload('wifi','cellular',true),false);
-  equal(mayUpload('wifi',undefined,true),false);
+  equal(mayUpload('wifi',undefined,true),true);
   equal(mayUpload('wifi','wifi',true),true);
   equal(mayUpload('wifi','ethernet',true),true);
   equal(mayUpload('all','cellular',true),true);

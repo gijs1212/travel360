@@ -25,3 +25,24 @@ export async function heicAsJpeg(file:File){
     throw new Error('Deze browser kan deze HEIC-foto niet openen. Kies een JPEG-bestand of probeer Safari.');
   }finally{URL.revokeObjectURL(source);}
 }
+
+export async function detectMedia(file:File):Promise<'photo'|'photo360'|'video'|'video360'>{
+  const video=file.type.startsWith('video/');
+  const sample=await Promise.all([file.slice(0,512*1024).text(),file.slice(-512*1024).text()]);
+  if(sample.some(text=>/equirectangular|GPano:ProjectionType|sv3d/i.test(text)))return video?'video360':'photo360';
+  const url=URL.createObjectURL(file);
+  try{
+    const dimensions=await new Promise<[number,number]>(resolve=>{
+      const element=video?document.createElement('video'):new Image();
+      const done=(value:[number,number])=>{clearTimeout(timer);resolve(value);};
+      const timer=setTimeout(()=>done([0,0]),3000);
+      element.onerror=()=>done([0,0]);
+      if(element instanceof HTMLVideoElement){
+        element.preload='metadata';element.onloadedmetadata=()=>done([element.videoWidth,element.videoHeight]);
+      }else element.onload=()=>done([element.naturalWidth,element.naturalHeight]);
+      element.src=url;
+    });
+    const spherical=dimensions[1]>0&&Math.abs(dimensions[0]/dimensions[1]-2)<0.015;
+    return video?(spherical?'video360':'video'):(spherical?'photo360':'photo');
+  }finally{URL.revokeObjectURL(url);}
+}

@@ -428,3 +428,20 @@ body,.masthead,.surface,.story-feature,button,input,select,textarea{
 @keyframes nav-enter{from{opacity:0;transform:scaleX(.45)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation-duration:0.01ms!important}}
 
+
+/* Form controls use the same rounded treatment in both themes. */
+select{
+  appearance:none;border-radius:12px;padding:11px 36px 11px 12px;min-height:44px;
+  background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
+  background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;
+  background-size:5px 5px;background-repeat:no-repeat;cursor:pointer;
+}
+select:hover{border-color:var(--primary)}
+select option{background:var(--surface);color:var(--text)}
+.editor input:not([type=checkbox]):not([type=file]),.editor textarea{border-radius:11px}
+.edit-day,.edit-activity,.media-edit,.pending-day,.timeline article{animation:interface-enter 280ms ease-out both}
+@media(hover:hover){
+  .edit-activity:focus-within,.media-edit:focus-within{border-color:var(--primary);transition:border-color 180ms ease}
+  .button:hover:not(:disabled){filter:brightness(.96)}
+}
+@media(prefers-reduced-motion:reduce){.edit-day,.edit-activity,.media-edit,.pending-day,.timeline article{animation:none}}

@@ -638,6 +638,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   if(group==='trips'&&!second&&method==='POST'){
     const signedIn=actor(account);
     const input=await body(req,tripSchema);
+    if(input.gpsMode){
+      need(!!input.startDate,400,'Kies een startdatum.');
+      need(input.status==='planned'||!!input.endDate,400,'Kies een einddatum.');
+    }
+    need(!input.coverAsset,400,'Upload de cover nadat de reis is aangemaakt.');
     need(input.days.length===0,400,'Sla eerst de reis op en voeg daarna reisdagen toe.');
     const trip:Trip={...input,ownerId:signedIn.id,members:[{uid:signedIn.id,name:signedIn.name,role:'owner'}],published:false,revision:1,updatedAt:new Date().toISOString()};
     return json(res,await createLinkedTrip(trip,signedIn.name),201);
@@ -777,7 +782,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     need(await canSee(before,signedIn.id),404,'Deze reis is niet beschikbaar.');
     if(action==='gps'&&!resource&&method==='POST'){
       need(tripRole(before,signedIn.id),403,'Je bent geen lid van deze reis.');
-      need(!before.gpsMode,409,'Deze reis neemt geen GPS-route op.');
+      need(!before.gpsMode||before.gpsMode==='android',409,'Deze reis neemt geen GPS-route op.');
       const {batchId,...input}=await body(req,batchInput);
       const key=keyFor(tripId,signedIn.id,batchId);
       if(!await row('gps',key))await create<Batch>('gps',key,input,{scope:tripId,actor:signedIn.id,state:'raw'}).catch(error=>{if(!(error instanceof HttpError)||error.status!==409)throw error;});
@@ -820,7 +825,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     const host=canManage(before,signedIn.id);
     if(action==='gps'&&resource&&(['GET','PUT'].includes(method??'')||(method==='POST'&&url.searchParams.get('preview')==='1'))){
       need(host,403,'Alleen hosts en de eigenaar beheren gezamenlijke GPS-routes.');
-      need(!before.gpsMode,409,'Deze reis gebruikt geen gezamenlijke GPS-route.');
+      need(!before.gpsMode||before.gpsMode==='android',409,'Deze reis gebruikt geen gezamenlijke GPS-route.');
       const day=before.days.find(day=>day.id===safeId(resource));
       need(day,404,'Deze reisdag bestaat niet.');
       const tracks=await dayTracks(before,day);
@@ -951,6 +956,13 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         }
         return {...item,revision:old?(JSON.stringify({...old,revision:0})===JSON.stringify({...item,revision:0})?old.revision:old.revision+1):1};
       }));
+      const coverAsset=input.coverAsset;
+      if(coverAsset){
+        const upload=known.get(coverAsset.id);
+        need(upload&&upload.state!=='receiving'&&upload.mime.startsWith('image/')&&coverAsset.type==='photo',400,'Rond de upload van de reiscover af.');
+        need(getAsset(before,coverAsset.id)||upload.owner===signedIn.id,403,'Je mag deze cover niet gebruiken.');
+        coverAsset.mime=upload.mime as typeof coverAsset.mime;
+      }
       const next=tripSchema.parse({...input,id:tripId,ownerId:before.ownerId,members:before.members,days,revision:before.revision+1,updatedAt:new Date().toISOString()});
       await mutate(before,next,async tx=>{
         for(const alias of awaitAlias)await create('uploads',alias.id,alias.value,{scope:tripId,actor:alias.value.owner,state:alias.value.state},tx);

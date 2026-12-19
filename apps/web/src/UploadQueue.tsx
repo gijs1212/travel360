@@ -80,7 +80,7 @@ export function UploadQueue({uid,policy,completed,visible,edit,compare}:{uid:str
   return <section className="surface upload-queue"><h2>Klaargezette uploads</h2>
     <p>Bestanden blijven op dit apparaat staan totdat de upload is afgerond. Bij wifi-only moet Travel360 open zijn. Ondersteunde browsers kunnen met je toestemming ook op de achtergrond uploaden.</p>
     {!navigator.onLine&&<p>{policy==='wifi'?'Wacht op een internetverbinding en wifi.':'De upload start zodra internet terug is en Travel360 open is.'}</p>}
-    {policy==='wifi'&&!allowed&&navigator.onLine&&<p>Wacht op wifi. Als deze browser wifi niet kan herkennen, kun je de upload zelf starten of wifi en mobiele data toestaan.</p>}
+    {policy==='wifi'&&!allowed&&navigator.onLine&&<p>Wacht op wifi. Je verbinding is als mobiel netwerk herkend.</p>}
     {error&&<p className="error" role="alert">{error}</p>}
     {!jobs.length&&<p>Er staan geen uploads klaar.</p>}
     <ul>{jobs.map(job=><li key={job.id}><div>

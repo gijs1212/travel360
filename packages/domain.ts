@@ -36,7 +36,7 @@ export const asset = z.object({
   status:z.enum(['processing','ready','failed']).default('ready'),
 });
 export const activity = z.object({id,title,description,authorId:id,
-  published:z.boolean().optional(),
+  published:z.boolean().optional(),dayMedia:z.boolean().optional(),coverId:id.optional(),
   location:z.object({name:z.string().max(160),coordinates:point.optional()}).optional(),
   time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),media:z.array(asset).max(100)});
 export const day = z.object({
@@ -49,22 +49,23 @@ export const trip = z.object({
   highlights:z.array(id).max(100).optional(),
   linkSlug:tripSlug.optional(),creatorName:title.optional(),
   status:z.enum(['planned','active','complete']),privacy,published:z.boolean(),
-  startDate:date.optional(),endDate:date.optional(),gpsMode:z.enum(['none','photos']).optional(),
+  startDate:date.optional(),endDate:date.optional(),gpsMode:z.enum(['none','photos','android']).optional(),
   revision:z.number().int().positive(),updatedAt:z.iso.datetime(),
   scheduledAt:z.iso.datetime().optional(),members:z.array(z.object({uid:id,name:title,role,permissions:memberPermissions.optional()})).max(100),coverId:id.optional(),
-  days:z.array(day).max(365),
+  coverAsset:asset.optional(),days:z.array(day).max(365),
 }).superRefine((trip,ctx)=>{
   if(trip.gpsMode&&trip.status!=='complete'&&!trip.startDate)
     ctx.addIssue({code:'custom',path:['startDate'],message:'Kies een startdatum.'});
   if(trip.startDate&&trip.endDate&&trip.endDate<trip.startDate)
     ctx.addIssue({code:'custom',path:['endDate'],message:'De einddatum valt vóór de startdatum.'});
-  if(trip.gpsMode&&trip.days.some(day=>day.routes.length))
+  if(trip.gpsMode&&trip.gpsMode!=='android'&&trip.days.some(day=>day.routes.length))
     ctx.addIssue({code:'custom',path:['days'],message:'Deze reis gebruikt geen GPS-route.'});
   if(trip.days.some(day=>day.activities.some(activity=>activity.media.some(asset=>asset.photoLocation&&
     (trip.gpsMode!=='photos'||!asset.type.startsWith('photo'))))))
     ctx.addIssue({code:'custom',path:['days'],message:'Fotolocaties horen bij foto’s in een reis met GPS uit foto’s.'});
   const ids = new Set<string>();
   const check = (key:string)=>{if(ids.has(key)) ctx.addIssue({code:'custom',message:'Dubbel reisitem-ID'}); ids.add(key);};
+  if(trip.coverAsset)check(trip.coverAsset.id);
   for(const day of trip.days){check(day.id); for(const route of day.routes) check(route.id);
     for(const activity of day.activities){check(activity.id); for(const media of activity.media) check(media.id);}
   }
@@ -111,12 +112,15 @@ export function forViewer(trip:Trip, uid?:string):Trip {
   const days = trip.days.filter(day=>trip.published&&day.published).map(day=>({...day,activities:day.activities.filter(activity=>activity.published!==false).map(activity=>
     ({...activity,media:activity.media.filter(media=>media.status==='ready')}))}));
   const assets = new Set(days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
-  return {...trip,members:trip.members.filter(member=>member.role!=='companion'),days:days.map(day=>({
+  return {...trip,coverAsset:trip.published&&trip.coverAsset?.status==='ready'?trip.coverAsset:undefined,members:trip.members.filter(member=>member.role!=='companion'),days:days.map(day=>({
     ...day,coverId:day.activities.some(activity=>activity.media.some(media=>media.id===day.coverId))?day.coverId:undefined,
   })),coverId:trip.coverId && assets.has(trip.coverId)?trip.coverId:undefined,highlights:trip.highlights?.filter(id=>assets.has(id))};
 }
+export function tripAssets(trip:Trip):Asset[]{
+  return [...(trip.coverAsset?[trip.coverAsset]:[]),...trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media))];
+}
 export function getAsset(trip:Trip,assetId:string) {
-  return trip.days.flatMap(day=>day.activities).flatMap(activity=>activity.media).find(asset=>asset.id===assetId);
+  return tripAssets(trip).find(asset=>asset.id===assetId);
 }
 export function companionEdits(before:Trip,input:Trip,uid:string):Trip {
   const publish=permitted(before,uid,'publish'),editOthers=permitted(before,uid,'editOthers');

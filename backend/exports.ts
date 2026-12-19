@@ -6,7 +6,7 @@ import {Writable} from 'node:stream';
 import {finished,pipeline} from 'node:stream/promises';
 import {TextReader,ZipWriter} from '@zip.js/zip.js';
 import {manifest,type Manifest} from '../packages/archive.ts';
-import {permitted,type Trip} from '../packages/domain.ts';
+import {permitted,tripAssets,type Trip} from '../packages/domain.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,keyFor,listAll,need} from './appwrite.ts';
 import {fileExt,originalBucket,playbackBucket,serve} from './media.ts';
@@ -55,7 +55,7 @@ async function authorized(trip:Trip,account:Account){
 
 async function prepareArchive(path:string,trip:Trip,account:Account,job?:Job){
   const cleaned=await decorate(trip);
-  const items=cleaned.days.flatMap(day=>day.activities.flatMap(activity=>activity.media));
+  const items=tripAssets(cleaned);
   need(items.every(asset=>asset.status==='ready'),409,'Wacht totdat alle bestanden klaar zijn met verwerken.');
   const uploads=new Map((await listAll<Upload>('uploads',{scope:trip.id})).map(row=>[row.value.mediaId,row.value]));
   const data:Manifest={schemaVersion:1,trip:cleaned,files:[],originals:[]};

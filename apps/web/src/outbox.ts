@@ -1,6 +1,6 @@
 import {api,ApiError} from './api.ts';
 import {uploadFile,UploadControl} from './uploads.ts';
-import type {Day,Trip} from '../../../packages/domain.ts';
+import {tripAssets,type Day,type Trip} from '../../../packages/domain.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
 import {rejectsBlobStorage} from './library.ts';
 
@@ -85,7 +85,7 @@ export async function stageTrip(uid:string,trip:Trip,files:Map<string,File>,exis
   const replaced=jobs.find(job=>job.id===replaceID);
   if(jobs.some(job=>job.trip.id===trip.id&&job.id!==replaceID))throw new Error('Voor deze reis staat al een upload klaar. Rond die eerst af of verwijder hem uit Instellingen.');
   if(replaceID&&replaced?.state!=='paused')throw new Error('Pauzeer de klaargezette upload voordat je hem bewerkt.');
-  const selected=new Set(trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
+  const selected=new Set(tripAssets(trip).map(media=>media.id));
   const kept=[...files].filter(([id])=>selected.has(id));
   const job:UploadJob={id:replaceID??crypto.randomUUID(),uid,trip,base,existing,fileIDs:kept.map(([id])=>id),createdAt:new Date().toISOString(),state,
     dayIDs:replaced?.dayIDs?.filter(id=>trip.days.some(day=>day.id===id))};
@@ -142,7 +142,7 @@ export async function runJob(job:UploadJob,control:UploadControl){
     if(account.id!==job.uid)throw new Error('Log in met het account waarvoor de upload is klaargezet.');
     if(!job.existing){
       let created:Trip;
-      try{created=await api<Trip>('/trips','POST',{...job.trip,days:[],coverId:undefined,published:false});}
+      try{created=await api<Trip>('/trips','POST',{...job.trip,days:[],coverId:undefined,coverAsset:undefined,published:false});}
       catch(error){
         if(!(error instanceof ApiError)||error.status!==409)throw error;
         created=await api<Trip>('/trips/'+job.trip.id);
@@ -163,7 +163,7 @@ export async function runJob(job:UploadJob,control:UploadControl){
         await storeJob(job);
       }
     }
-    const referenced=new Set(job.trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.map(media=>media.id))));
+    const referenced=new Set(tripAssets(job.trip).map(media=>media.id));
     for(const id of job.fileIDs){
       if(!referenced.has(id))continue;
       await control.checkpoint();

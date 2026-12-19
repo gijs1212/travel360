@@ -2,7 +2,7 @@ import {BlobReader,BlobWriter,TextReader,ZipReader,ZipWriter} from '@zip.js/zip.
 import {sha256} from '@noble/hashes/sha2.js';
 import {bytesToHex} from '@noble/hashes/utils.js';
 import {manifest,type Manifest} from '../../../packages/archive.ts';
-import {getAsset} from '../../../packages/domain.ts';
+import {getAsset,tripAssets} from '../../../packages/domain.ts';
 
 import {checkSignature,checksum,extension,getBlob,removeLocal,saveLocal,stageLocalBlob,type Entry} from './library.ts';
 
@@ -57,7 +57,7 @@ export async function importArchive(file:File,options:{signal?:AbortSignal;progr
     const {blob:headerBlob}=await read('manifest.json','application/json',header.uncompressedSize);
     const data=manifest.parse(JSON.parse(utf8.decode(await headerBlob.arrayBuffer())));
     if(data.files.length+(data.originals?.length??0)+1!==files.size) throw new Error('Het archief bevat onverwachte bestanden.');
-    const referenced=data.trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media));
+    const referenced=tripAssets(data.trip);
     if(referenced.length!==data.files.length || referenced.some(asset=>asset.status!=='ready'))
       throw new Error('Het archief bevat onvolledige media.');
     const estimate=await navigator.storage?.estimate();
@@ -107,7 +107,7 @@ export async function exportLocal(entry:Entry):Promise<Blob>{
   const zip=new ZipWriter(new BlobWriter('application/zip'),{zip64:true,useWebWorkers:false});
   let total=0;
   try{
-    for(const asset of entry.trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media))){
+    for(const asset of tripAssets(entry.trip)){
       const blob=await getBlob(entry.key,asset.id);
       if(!blob || blob.size>maxEntry || (total+=blob.size)>maxArchive) throw new Error('Media ontbreekt of overschrijdt de archieflimiet.');
       const path='media/'+asset.id+'.'+extension[asset.mime];

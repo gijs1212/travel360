@@ -50,13 +50,21 @@ export async function stageLocalBlob(key:string,id:string,blob:Blob){
 }
 export async function saveLocal(entry:Entry,blobs:Map<string,Blob>=new Map()){
   const db=await database();
-  try{await new Promise<void>((resolve,reject)=>{
+  const write=(assets:Map<string,StoredAsset>)=>new Promise<void>((resolve,reject)=>{
     const txn=db.transaction(['trips','assets'],'readwrite');
     txn.objectStore('trips').put(entry);
-    for(const [id,blob] of blobs) txn.objectStore('assets').put(blob,entry.key+'/'+id);
+    for(const [id,blob] of assets)txn.objectStore('assets').put(blob,entry.key+'/'+id);
     txn.oncomplete=()=>resolve();
     txn.onabort=()=>reject(txn.error??new Error('Opslaan afgebroken.'));
-  });}finally{db.close();}
+  });
+  try{
+    if(navigator.vendor!=='Apple Computer, Inc.'){
+      try{await write(blobs);return;}catch(error){if(!rejectsBlobStorage(error))throw error;}
+    }
+    const assets=new Map<string,StoredAsset>();
+    for(const [id,blob] of blobs)assets.set(id,{bytes:await blob.arrayBuffer(),mime:blob.type});
+    await write(assets);
+  }finally{db.close();}
 }
 export async function removeLocal(key:string){
   const db=await database();
