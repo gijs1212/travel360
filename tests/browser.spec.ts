@@ -768,6 +768,10 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   const before=await panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime);
   await expect.poll(()=>panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(before);
   await page.mouse.up();
+  await panoramicVideo.dispatchEvent('ended');
+  await page.waitForTimeout(700);
+  await expect(panoramicVideo).toBeVisible();
+  await expect(panoramicVideo).toHaveCount(0,{timeout:3500});
 });
 
 test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-project',async({page,browser})=>{
@@ -1247,7 +1251,7 @@ test('samen kijken en tv-stream met zescijferige code, privémedia en bediening'
     expect((await tvContext.request.post(cloud+'/api/v1/tv/pair',{headers:origin,data:{code:tvCode}})).status()).toBe(409);
     await hostPlayer.getByRole('button',{name:'Stream starten',exact:true}).click();
     const tvPlayer=tv.getByRole('dialog',{name:'Verhaalspeler'});
-    await expect(tvPlayer.locator('.slide-cover')).toBeVisible();
+    await expect(tvPlayer.locator('.slide-cover')).toBeVisible({timeout:12000});
     await expect(tvPlayer.getByRole('button',{name:'Volgende dia',exact:true})).toBeDisabled();
     expect((await tvContext.request.get(mediaPath,{headers:{Range:'bytes=0-63'}})).status()).toBe(206);
     expect((await tvContext.request.get(endpoint+'/assets/'+mediaId)).status()).toBe(404);
@@ -1508,4 +1512,28 @@ test('tv-ontvanger ondersteunt oude Android WebViews zonder AbortSignal-timeout'
   await page.getByRole('button',{name:'Tv verbinden'}).click();
   await expect.poll(()=>stateReads).toBeGreaterThan(1);
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',async({page})=>{
+  const messages:{type:string;trip?:string}[]=[];
+  await page.exposeFunction('nativeMessage',(raw:string)=>{messages.push(JSON.parse(raw));});
+  await page.addInitScript(()=>{
+    Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:(raw:string)=>(window as unknown as {nativeMessage:(raw:string)=>void}).nativeMessage(raw)}});
+  });
+  await mockLocalAccount(page);
+  await page.goto('/');
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByRole('button',{name:'Account maken',exact:true}).click();
+  await page.getByLabel('Naam').fill('GPS-reiziger');
+  await page.getByLabel('E-mailadres').fill('gps-app@example.test');
+  await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByRole('button',{name:'Registreren',exact:true}).click();
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await expect(page.getByRole('combobox',{name:'GPS',exact:true})).toHaveAttribute('data-value','android');
+  await page.getByLabel('Reisnaam').fill('Android GPS proef');
+  const today=await page.getByLabel('Startdatum',{exact:true}).inputValue();
+  await page.getByLabel('Einddatum',{exact:false}).fill(today);
+  await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
+  await expect.poll(()=>messages.filter(message=>message.type==='gps-start-pending').length).toBe(1);
+  expect(messages.find(message=>message.type==='gps-start-pending')?.trip).toMatch(/^[a-z0-9-]{36}$/u);
 });

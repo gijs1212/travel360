@@ -13,7 +13,7 @@ object GpsUploadSync {
     fun network(context: Context): NetworkCapabilities? {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities) ?: return null
-        return capabilities.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
+        return capabilities.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
     }
 
     private fun connection(path: String, token: String): HttpURLConnection = (URL(BuildConfig.TRAVEL_API.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {

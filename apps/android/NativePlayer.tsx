@@ -50,6 +50,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
 }){
   const [index,setIndex]=useState(initial);
   const [ready,setReady]=useState(false);
+  const [videoEnded,setVideoEnded]=useState(false);
   const [error,setError]=useState(false);
   const [paused,setPaused]=useState(false);
   const [interacting,setInteracting]=useState(false);
@@ -73,7 +74,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
   const video=slide&&isMovie(slide);
   function go(next:number,mark=false){
     if(mark&&slide)progress(slide,true);
-    elapsed.current=0;rotation.current=0;setFraction(0);setReady(false);setError(false);setInteracting(false);setMenu(false);setChapters(false);
+    elapsed.current=0;rotation.current=0;setFraction(0);setVideoEnded(false);setReady(false);setError(false);setInteracting(false);setMenu(false);setChapters(false);
     setIndex(value=>next>=0?next:value);
   }
   useEffect(()=>{
@@ -101,6 +102,11 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
     },turning?30:60);
     return ()=>clearInterval(interval);
   },[timer,moving,ready,finished,index,turning]);
+  useEffect(()=>{
+    if(!videoEnded||!moving||!settings.autoplay||finished)return;
+    const timeout=setTimeout(()=>go(index+1),1000);
+    return ()=>clearTimeout(timeout);
+  },[videoEnded,moving,settings.autoplay,finished,index]);
   const headers=token&&!((assetUrl??coverUrl)?.startsWith('file:'))?{Authorization:'Bearer '+token,'X-Travel360-Native':'1'}:undefined;
 
   return <Modal visible animationType="fade" onRequestClose={close} statusBarTranslucent={false}><View style={styles.shell}>
@@ -127,8 +133,8 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
           {slide.kind==='route'&&<RouteMap routes={slide.routes} mapStyle={mapStyle} fraction={reduce||!settings.autoplay?1:fraction}/>}
           {slide.kind==='asset'&&assetUrl&&<>{slide.asset.type==='photo'?<Image accessibilityLabel={slide.asset.caption||slide.title} source={{uri:assetUrl,headers}} resizeMode="contain" style={styles.image} onLoad={()=>setReady(true)} onError={()=>setError(true)}/>:
             <Media mediaUrl={assetUrl} mediaType={slide.asset.type} sessionToken={headers?token:undefined} style={styles.image}
-              playing={!!video&&moving&&settings.autoplay} phase={turning?rotation.current:0} onTravelMediaReady={()=>setReady(true)} onTravelMediaError={()=>setError(true)}
-              onTravelMediaEnded={()=>settings.autoplay?go(index+1,true):progress(slide,true)}
+              playing={!!video&&!videoEnded&&moving&&settings.autoplay} phase={turning?rotation.current:0} onTravelMediaReady={()=>setReady(true)} onTravelMediaError={()=>setError(true)}
+              onTravelMediaEnded={()=>{progress(slide,true);setVideoEnded(true);}}
               onTravelMediaTouchStart={()=>setInteracting(true)} onTravelMediaTouchEnd={()=>setInteracting(false)}/>}
             {!!slide.asset.caption&&<Text style={styles.caption}>{slide.asset.caption}</Text>}</>}
           {error&&<View style={styles.options}><Text style={styles.text}>Dit onderdeel kon niet worden geladen.</Text><Option label="Terug" onPress={close}/></View>}

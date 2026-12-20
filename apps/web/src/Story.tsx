@@ -32,6 +32,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const [watchNotice,setWatchNotice]=useState('');
   const commentButton=useRef<HTMLButtonElement>(null);
   const clipEnded=useRef(false);
+  const [videoEnded,setVideoEnded]=useState(false);
   const [url,setURL]=useState<string>();
   const [pending,setPending]=useState<number|null>(index);
   const [paused,setPaused]=useState(watch?.paused??false);
@@ -90,7 +91,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     resolve(target).then(location=>{
       if(!current) return;
       const showSlide=()=>{
-        clipEnded.current=false;
+        clipEnded.current=false;setVideoEnded(false);
         elapsedSlide.current=0;rotation.current=0;setFraction(0);setURL(location);setIndex(pending);setActive(true);setPending(null);
         setSphereReady(false);setInteracting(false);
         setVideoBuffer(target.kind==='asset'&&videoOptions.includes(target.asset.type));
@@ -180,21 +181,27 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const clip=slide.kind==='asset'?slide.asset.clip:undefined;
   function startClip(video:HTMLVideoElement){
     if(clip?.start&&clip.start<video.duration&&video.currentTime<clip.start)video.currentTime=clip.start;
+    if(clipEnded.current&&video.currentTime<Math.min(clip?.end??Infinity,video.duration)-0.05){clipEnded.current=false;setVideoEnded(false);}
   }
   function endVideo(){
     if(clipEnded.current)return;
     clipEnded.current=true;
     complete(slide);
-    if(settings.autoplay)go(index+1);
+    setVideoEnded(true);
   }
   function watchClip(video:HTMLVideoElement){
     if(!clip?.end||clip.end>=video.duration)return;
-    if(video.currentTime<clip.end){clipEnded.current=false;return;}
+    if(video.currentTime<clip.end){clipEnded.current=false;setVideoEnded(false);return;}
     if(clipEnded.current)return;
     video.pause();endVideo();
   }
   const running=active&&!paused&&!interacting&&!menu&&!discuss&&!pairTV&&visible&&pending===null&&!finished;
   const following=!!watch&&!watch.leader;
+  useEffect(()=>{
+    if(!videoEnded||!settings.autoplay||!running||following)return;
+    const timeout=setTimeout(()=>go(index+1),1000);
+    return ()=>clearTimeout(timeout);
+  },[videoEnded,settings.autoplay,running,following,index,go]);
   useEffect(()=>{
     if(finished&&watch?.leader)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
   },[finished,watch]);
@@ -298,7 +305,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   },[go,index,running,settings,slide,reduce,spherePhoto,sphereReady,following,active,pending,paused]);
   useEffect(()=>{
     if(!videoElement) return;
-    if(running&&(settings.autoplay||following)) void videoElement.play().catch(()=>{});
+    if(running&&!clipEnded.current&&(settings.autoplay||following)) void videoElement.play().catch(()=>{});
     else videoElement.pause();
   },[running,settings.autoplay,videoElement,following]);
   useEffect(()=>{
@@ -471,7 +478,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} waypoints={slide.waypoints} styleURL={mapStyle} online={online} fraction={reduce||!following&&!settings.autoplay?1:fraction}/></Suspense>}
         {active&&slide.kind==='places'&&<Suspense fallback={null}><PhotoPlaces key={slide.id} places={slide.places} styleURL={mapStyle} online={online}/></Suspense>}
         {active&&slide.kind==='asset'&&url&&<div className="slide-media" key={slide.id}>
-          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'&&!following} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&(settings.autoplay||following))void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
+          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'&&!following} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&!clipEnded.current&&(settings.autoplay||following))void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
           {slide.asset.type==='photo'&&<div className="story-photo"><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></div>}
           {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere url={url} video={false} phase={reduce?0:rotation.current} yaw={slide.asset.view?.yaw} interaction={setInteracting} onReady={setSphereReady}/></Suspense>}
           {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere url={url} video phase={0} yaw={slide.asset.view?.yaw} element={videoElement}/></Suspense><div className="video-tools">

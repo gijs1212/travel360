@@ -12,7 +12,7 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
   const [room,setRoom]=useState<WatchState>();
   const [pairing,setPairing]=useState<Pairing>();
   const [castContext,setCastContext]=useState<CastContext>();
-  const [castStatus,setCastStatus]=useState('Google Cast laden�');
+  const [castStatus,setCastStatus]=useState('Google Cast laden…');
   const [filmPosition,setFilmPosition]=useState<ReturnType<typeof castPosition>>();
   const [casting,setCasting]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -54,7 +54,7 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
     try{
       const session=await connectCast(castContext);
       if(activeFilm){await api('/tv/movie/'+activeFilm.token,'DELETE');activeFilm=undefined;}
-      setCastStatus('Reisfilm voorbereiden� Dit kan even duren.');
+      setCastStatus('Reisfilm voorbereiden… Dit kan even duren.');
       const film=await api<{token:string;url:string}>('/tv/movie','POST',{tripId:trip.id});
       token=film.token;
       await loadCastMovie(session,film.url);
@@ -91,7 +91,10 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
     finally{if(alive.current)setBusy(false);}
   }
   return <section className="tv-pairing" aria-label="Tv-koppeling">
-    <h2>Televisie verbinden</h2>
+    <h2>Hoe wil je op tv kijken?</h2>
+    <div className="tv-choice">
+    <h3>1. Chromecast / Google Cast</h3>
+    <p>Speel een reisfilm af op een Cast-apparaat. Pauzeren en doorspoelen werken. Foto’s en 360°-media worden als film weergegeven. Maximaal 12 minuten en 80 media-items.</p>
     <div className="inline">
       <button type="button" className="button primary" disabled={busy||casting||!castContext} onClick={()=>void cast()}><Cast size={18}/> Cast reisfilm</button>
       {activeFilm&&castContext&&<button type="button" className="button outline" onClick={()=>void stopCast()}>Cast stoppen</button>}
@@ -101,9 +104,12 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
       <button type="button" className="button outline" onClick={()=>void controlCast(castContext,filmPosition.paused?'play':'pause').catch(error=>setError(error.message))}>{filmPosition.paused?'Hervatten':'Pauzeren'}</button>
       {filmPosition.duration>0&&<label>Filmpositie<input aria-label="Filmpositie" type="range" min={0} max={filmPosition.duration} value={Math.min(filmPosition.seconds,filmPosition.duration)} onChange={event=>void controlCast(castContext,'seek',Number(event.target.value)).catch(error=>setError(error.message))}/></label>}
     </div>}
-    <p>Google Cast speelt de reis als film af. Voor het interactieve verhaal gebruik je de Travel360-tv-app of de tv-code.</p>
-    <a className="button outline" href="https://github.com/gijs1212/travel360/releases/download/v1.3.1/Travel360-1.3.1.apk">Download Travel360 voor Android en Android TV</a>
-    <p>Open <strong>{location.host}/tv</strong> op je smart-tv. Vul de code in en start de stream hier.</p>
+    </div>
+    <div className="tv-choice">
+    <h3>2. Interactief verhaal op Android TV of smart-tv</h3>
+    <p>Bekijk het volledige verhaal met kaarten, tekst, foto’s en interactieve 360°-media. Open de Travel360-app op Android TV of de tv-pagina in de webbrowser van je smart-tv.</p>
+    <a className="button outline" href="https://github.com/gijs1212/travel360/releases/download/v1.4.0/Travel360-1.4.apk">Download Travel360 voor Android en Android TV</a>
+    <p>Open <strong>{location.host}/tv</strong> op de televisie. Maak hieronder een code, vul hem op de tv in en bevestig op je telefoon.</p>
     {!pairing&&<button type="button" className="button primary" disabled={busy||casting} onClick={()=>void create()}><Monitor size={17}/> Tv-code maken</button>}
     {pairing&&<>
       <output className="tv-code" aria-label="Tv-code">{pairing.code}</output>
@@ -113,6 +119,7 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
         <button type="button" className="button primary" disabled={busy||pairing.status!=='paired'} onClick={()=>void start()}>Stream starten</button>
       </div>
     </>}
+    </div>
     {error&&<p role="alert" className="error">{error}</p>}
   </section>;
 }

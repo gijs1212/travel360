@@ -3,7 +3,7 @@ import {TvReceiver} from './TvReceiver.tsx';
 import {pollNotifications} from './notification-poll.ts';
 import {Avatar} from './Avatar.tsx';
 import {PrivacyPage,DeleteAccountPage} from './PrivacyPage.tsx';
-import {dateTimeInZone,daysUntilStart,publication,newDayDate} from '../../../packages/publication.ts';
+import {dateTimeInZone,daysUntilStart,publication,newDayDate,dateInTrip,localTripDate} from '../../../packages/publication.ts';
 import {ActionMenu} from './ActionMenu.tsx';
 import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
@@ -180,6 +180,7 @@ function App(){
   const [publicationTime,setPublicationTime]=useState('');
   useEffect(()=>setPublicationTime(''),[active?.trip.id]);
   useEffect(()=>{if(account?.id)nativeAction('account');},[account?.id]);
+  useEffect(()=>{if(active&&!active.local&&active.trip.gpsMode==='android')nativeAction('gps-ready',active.trip.id);},[active?.trip.id,active?.local,active?.trip.gpsMode]);
   const [filter,setFilter]=useState<'all'|Trip['status']>('all');
   const [prefs,setPrefs]=useState(()=>({...personalDefault,...stored('preferences',personalDefault)}));
   const [localProgress,setLocalProgress]=useState<Progress>(()=>stored('local-progress',noProgress));
@@ -414,7 +415,7 @@ function App(){
   function newTrip(local:boolean){
     const owner=account??(!local&&queueUID?{id:queueUID,name:draftName}:undefined);
     if(!owner){setAuth(true);return;}
-    setEditing({trip:makeTrip(owner.id,owner.name),local});
+    setEditing({trip:{...makeTrip(owner.id,owner.name),gpsMode:nativeAvailable()?'android':'none'},local});
   }
   function newDay(item:Item){
     if(item.trip.days.length>=365){setProblem('Een reis kan maximaal 365 dagen bevatten.');return;}
@@ -440,6 +441,7 @@ function App(){
   }
   async function save(trip:Trip,files:Map<string,File>,control:UploadControl,mode:'save'|'draft'|'queue'|'offline'='save'){
     if(!editing)return;
+    const startGPS=!editing.item&&!editing.queued&&!editing.dayOnly&&trip.gpsMode==='android'&&trip.status==='active'&&dateInTrip(trip,localTripDate(trip.timeZone));
     if(editing.dayOnly&&editing.item){
       const base=editing.item.trip;
       const day=trip.days[0];
@@ -466,6 +468,7 @@ function App(){
         try{await stageTrip(queueUID,adjusted,files,false);setNotice(queuedNotice('Reis'));}
         catch(error){setProblem('De reis is lokaal bewaard. '+(error as Error).message);}
       }
+      if(startGPS)nativeAction('gps-start-pending',trip.id);
       return;
     }
     const jobOwner=editing.queued?.uid??(!editing.item?trip.ownerId:undefined);
@@ -500,6 +503,7 @@ function App(){
   }
   function uploadCompleted(job:UploadJob){
     setNotice('Upload voltooid: '+job.trip.title+'.');
+    if(job.trip.gpsMode==='android')nativeAction('gps-ready',job.trip.id);
     const request=navigation.current;
     void (async()=>{
       await refreshCloud();
@@ -952,7 +956,7 @@ function App(){
           </div></div>
           {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
-          {!active.local&&active.trip.gpsMode==='android'&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline"><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button><button className="button outline" onClick={()=>nativeAction('gps-pause')}>Pauzeren</button><button className="button outline" onClick={()=>nativeAction('gps-resume')}>Hervatten</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></div>}
+          {!active.local&&active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&dateInTrip(active.trip,localTripDate(active.trip.timeZone))&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline"><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button><button className="button outline" onClick={()=>nativeAction('gps-pause')}>Pauzeren</button><button className="button outline" onClick={()=>nativeAction('gps-resume')}>Hervatten</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></div>}
           {!active.local&&active.trip.gpsMode==='android'&&<Suspense fallback={<p>Kaart laden…</p>}><LiveTripMap key={active.trip.id} trip={active.trip} styleURL={feed.mapStyle}/></Suspense>}
           <div className="timeline">{active.trip.days.map((day,index)=>{
             const photos=day.activities.flatMap(activity=>activity.media).filter(asset=>asset.type==='photo'&&asset.status==='ready').sort((a,b)=>Number(b.id===day.coverId)-Number(a.id===day.coverId)).slice(0,3);

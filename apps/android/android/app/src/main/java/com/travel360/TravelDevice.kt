@@ -69,6 +69,9 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         val token = CookieManager.getInstance().getCookie(BuildConfig.TRAVEL_API.trimEnd('/') + "/account")
             ?.split(';')?.map { it.trim() }?.firstOrNull { it.startsWith("travel360_session=") }?.substringAfter('=')
             ?: throw IllegalStateException("Log eerst in op de website.")
+        val identity = context.getSharedPreferences("verified_web_account", Context.MODE_PRIVATE)
+        val cached = identity.getString("uid", null)
+        if (GpsUploadSync.network(context) == null && token == vault.read() && cached != null) return@execute cached
         val connection = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/account").openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
@@ -80,6 +83,7 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
             val account = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             vault.write(token)
             val uid = account.getString("id")
+            identity.edit().putString("uid", uid).apply()
             GpsUploadJob.schedule(context, uid)
             uid
         } finally { connection.disconnect() }
@@ -209,13 +213,32 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
     }
 
     @ReactMethod
-    fun startTracking(uid: String, trip: String, share: Boolean, promise: Promise) {
+    fun startTracking(uid: String, trip: String, share: Boolean, promise: Promise) = startTrackingInternal(uid, trip, share, false, promise)
+
+    @ReactMethod
+    fun startTrackingPending(uid: String, trip: String, share: Boolean, promise: Promise) = startTrackingInternal(uid, trip, share, true, promise)
+
+    @ReactMethod
+    fun readyTracking(trip: String, promise: Promise) {
+        try {
+            require(permittedId.matches(trip))
+            val shared = context.getSharedPreferences(TrackingService.PREFS, Context.MODE_PRIVATE)
+            shared.edit().putString("readyTrip", trip).apply()
+            val current = shared.getString("trip", null)
+            if (current == trip) context.startService(Intent(context, TrackingService::class.java).setAction(TrackingService.READY).putExtra("trip", trip))
+            promise.resolve(null)
+        } catch (_: Exception) { promise.reject("GPS", "GPS-synchronisatie kon niet starten.") }
+    }
+
+    private fun startTrackingInternal(uid: String, trip: String, share: Boolean, deferred: Boolean, promise: Promise) {
         try {
             require(permittedId.matches(uid) && permittedId.matches(trip)) { "Onbekende reis." }
+            val locations = context.getSystemService(android.location.LocationManager::class.java)
+            require(locations.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) || locations.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)) { "Zet locatievoorzieningen aan." }
             ContextCompat.startForegroundService(context, Intent(context, TrackingService::class.java).setAction(TrackingService.START)
-                .putExtra("uid", uid).putExtra("trip", trip).putExtra("share", share))
+                .putExtra("uid", uid).putExtra("trip", trip).putExtra("share", share).putExtra("deferred", deferred))
             promise.resolve(null)
-        } catch (error: Exception) { promise.reject("GPS", "GPS kon niet starten. Controleer je locatiemachtiging en GPS-instellingen.") }
+        } catch (error: Exception) { promise.reject("GPS", error.message ?: "GPS kon niet starten. Controleer je locatiemachtiging en GPS-instellingen.") }
     }
 
     @ReactMethod
