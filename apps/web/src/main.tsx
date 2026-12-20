@@ -1,5 +1,5 @@
 import {PrivacyPage,DeleteAccountPage} from './PrivacyPage.tsx';
-import {dateTimeInZone,daysUntilStart,publication,localTripDate} from '../../../packages/publication.ts';
+import {dateTimeInZone,daysUntilStart,publication,newDayDate} from '../../../packages/publication.ts';
 import {ActionMenu} from './ActionMenu.tsx';
 import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
@@ -420,10 +420,7 @@ function App(){
   }
   function newDay(item:Item){
     if(item.trip.days.length>=365){setProblem('Een reis kan maximaal 365 dagen bevatten.');return;}
-    const today=localTripDate(item.trip.timeZone);
-    const first=item.trip.startDate??today;
-    const preferred=[today,first,item.trip.days.at(-1)?.date??first].sort().at(-1)!;
-    const date=item.trip.status==='planned'?(item.trip.endDate&&preferred>item.trip.endDate?item.trip.endDate:preferred):undefined;
+    const date=newDayDate(item.trip);
     setEditing({trip:{...item.trip,coverId:undefined,days:[makeDay(!!item.local||item.trip.published,date,item.trip.gpsMode)]},
       local:!!item.local,item,dayOnly:true});
   }

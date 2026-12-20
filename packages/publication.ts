@@ -16,7 +16,15 @@ export function daysUntilStart(trip:Trip,now=Date.now()){
   return trip.status==='planned'&&trip.startDate?Math.max(0,Math.round((Date.parse(trip.startDate)-Date.parse(localTripDate(trip.timeZone,now)))/86400000)):0;
 }
 export function dateInTrip(trip:Trip,date:string){
-  return trip.status!=='planned'||(!trip.startDate||date>=trip.startDate)&&(!trip.endDate||date<=trip.endDate);
+  return (!trip.startDate||date>=trip.startDate)&&(!trip.endDate||date<=trip.endDate);
+}
+export function newDayDate(trip:Trip,now=Date.now()){
+  const today=localTripDate(trip.timeZone,now);
+  const preferred=trip.status==='complete'?trip.days.at(-1)?.date??trip.startDate??today:
+    [today,trip.startDate??today,trip.days.at(-1)?.date??today].sort().at(-1)!;
+  if(trip.startDate&&preferred<trip.startDate)return trip.startDate;
+  if(trip.endDate&&preferred>trip.endDate)return trip.endDate;
+  return preferred;
 }
 export function publication(trip:Trip,now=Date.now()):Trip{
   const scheduled=trip.scheduledAt&&Date.parse(trip.scheduledAt)>now;

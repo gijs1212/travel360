@@ -1,5 +1,5 @@
 import {mediaMimes,type MediaMime} from '../../../packages/media.ts';
-import {dateInTrip} from '../../../packages/publication.ts';
+import {dateInTrip,newDayDate} from '../../../packages/publication.ts';
 import {LocationPicker} from './LocationPicker.tsx';
 import {Select} from './Select.tsx';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -295,7 +295,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
        {trip.coverAsset&&<div className="inline"><span>{files.get(trip.coverAsset.id)?.name??'Cover geselecteerd'}</span><button type="button" className="button flat small" onClick={()=>patch({coverAsset:undefined})}>Cover verwijderen</button></div>}</div>
        {initial.title&&!trip.coverAsset&&<label className="span-all">Reiscover<Select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</Select></label>}
     </div>}
-    {!dayOnly&&!!initial.title&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(trip.published||local,trip.days.at(-1)?.date??trip.startDate,trip.gpsMode)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
+    {!dayOnly&&!!initial.title&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(trip.published||local,newDayDate(trip),trip.gpsMode)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
     {!dayOnly&&!contributor&&!trip.days.length&&<p className="muted">Je kunt de reis alvast opslaan. Voeg na het opslaan een reisdag toe met activiteiten, verhalen en foto’s.</p>}
     {trip.days.map((day,index)=>(!query||[day.title,day.description,...day.activities.flatMap(activity=>[activity.title,activity.description,...activity.media.map(media=>media.caption)])].join(' ').toLowerCase().includes(query.toLowerCase()))&&<fieldset className={'edit-day'+(dayOnly?' composer-day':'')} key={day.id}
       onDragOver={event=>event.preventDefault()} onDrop={event=>{
@@ -316,7 +316,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         {dayOnly&&<div className="span-all composer-section-heading"><h3>Waar en wanneer?</h3></div>}
         <label className={dayOnly?"span-all composer-title":undefined}>Dagnaam<input required placeholder="Geef je dag een naam" value={day.title} onChange={event=>changeDay(day.id,value=>({...value,title:event.target.value}))}/></label>
         <LocationPicker label="Locatie" value={day.location} change={place=>changeDay(day.id,value=>({...value,location:place?.name}))}/>
-        <label>Datum<input required type="date" min={trip.status==='planned'?trip.startDate:undefined} max={trip.status==='planned'?trip.endDate:undefined} value={day.date} onChange={event=>{if(date.safeParse(event.target.value).success)changeDay(day.id,value=>({...value,date:event.target.value}));}}/></label>
+        <label>Datum<input required type="date" min={trip.startDate} max={trip.endDate} value={day.date} onChange={event=>{if(date.safeParse(event.target.value).success)changeDay(day.id,value=>({...value,date:event.target.value}));}}/></label>
         <label className="span-all day-story-text">Dagtekst<textarea placeholder="Wat heb je vandaag meegemaakt?" rows={dayOnly?5:3} value={day.description} onChange={event=>changeDay(day.id,value=>({...value,description:event.target.value}))}/></label>
         {(!dayOnly||day.activities.some(activity=>activity.media.some(media=>media.type==='photo')))&&<label>Dagcover<Select value={day.coverId??''} onChange={event=>changeDay(day.id,value=>({...value,coverId:event.target.value||undefined}))}><option value="">Automatisch kiezen</option>{day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,photoIndex)=><option value={media.id} key={media.id}>{activity.title} · foto {photoIndex+1}</option>))}</Select></label>}
       </div>

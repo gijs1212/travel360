@@ -475,6 +475,38 @@ test('groot cloudarchief kan offline worden geannuleerd en met vier mediatypen w
   expect(requests.filter(url=>url.includes('/api/')||!url.startsWith('http://127.0.0.1:4173/'))).toEqual([]);
 });
 
+test('reisdagen van een afgelopen reis hebben een begrensde datumkiezer',async({page})=>{
+  await mockLocalAccount(page);
+  await page.goto('/');
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByRole('button',{name:'Account maken',exact:true}).click();
+  await page.getByLabel('Naam').fill('Lokale reiziger');
+  await page.getByLabel('E-mailadres').fill('kalender@example.test');
+  await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByRole('button',{name:'Registreren',exact:true}).click();
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByLabel('Reisnaam').fill('Kalenderproef');
+  await chooseOption(page.getByLabel('Soort reis'),'complete');
+  await page.getByLabel('Startdatum',{exact:true}).fill('2025-12-23');
+  await page.getByLabel('Einddatum',{exact:true}).fill('2025-12-27');
+  await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
+  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  const day=page.getByLabel('Datum',{exact:true});
+  await expect(day).toHaveAttribute('min','2025-12-23');
+  await expect(day).toHaveAttribute('max','2025-12-27');
+  await expect(day).toHaveValue('2025-12-23');
+  await page.getByLabel('Dagnaam').fill('Reisdag');
+  await day.fill('2025-12-22');
+  expect(await day.evaluate((input:HTMLInputElement)=>input.validity.rangeUnderflow)).toBe(true);
+  await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await day.fill('2025-12-28');
+  expect(await day.evaluate((input:HTMLInputElement)=>input.validity.rangeOverflow)).toBe(true);
+  await day.fill('2025-12-27');
+  await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Reisdag'})).toBeVisible();
+});
+
 test('GPS aanpassen bewaart de oude locaties en de activiteitlocatie verschijnt in het verhaal',async({page})=>{
   await mockLocalAccount(page);
   await page.goto('/');
