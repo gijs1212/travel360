@@ -2,8 +2,8 @@ import type {FragmentLoaderContext,HlsConfig,Loader,LoaderCallbacks,LoaderConfig
 export type BufferedSegment={data:ArrayBuffer;elapsed:number};
 
 export function videoMaster(url:string){
-  const match=url.match(/^\/api\/v1\/trips\/([\w-]+)\/assets\/([\w-]+)$/u);
-  return match?'/api/v1/trips/'+match[1]+'/hls/'+match[2]+'/index.m3u8':undefined;
+  const match=url.match(/^(\/api\/v1\/(?:tv\/)?trips\/[\w-]+)\/assets\/([\w-]+)$/u);
+  return match?match[1]+'/hls/'+match[2]+'/index.m3u8':undefined;
 }
 
 export async function warmVideo(master:string,budget:number,signal:AbortSignal){

@@ -1,3 +1,5 @@
+import {TvPairing} from './TvPairing.tsx';
+import {TvReceiver} from './TvReceiver.tsx';
 import {pollNotifications} from './notification-poll.ts';
 import {Avatar} from './Avatar.tsx';
 import {PrivacyPage,DeleteAccountPage} from './PrivacyPage.tsx';
@@ -917,8 +919,8 @@ function App(){
               {active.local&&<button className="danger-action" onClick={()=>setConfirmDelete(active.local)}><Trash2 size={17}/> Reis verwijderen</button>}
             </ActionMenu>
           </div>
-          {showTV&&<section className="surface tv-options" aria-label="Op tv bekijken"><h2>Op tv bekijken</h2><p>Cast het hele browsertabblad naar je televisie. De foto's, video's, 360°-media, tekst en routekaart worden samen getoond.</p><button className="button primary" onClick={()=>playTrip(active,undefined,true)}><Monitor size={16}/> Hele reis op tv afspelen</button>
-            {!active.local&&active.trip.published&&account&&canManage(active.trip,account.id)&&<WatchTogether key={active.key+'-tv'} trip={active.trip} canHost tv join={(state,receiver)=>joinWatch(active,state,receiver)}/>}
+          {showTV&&<section className="surface tv-options" aria-label="Op tv bekijken">
+            {!active.local&&active.trip.published&&account&&canManage(active.trip,account.id)?<TvPairing key={active.key+'-tv'} trip={active.trip} join={state=>joinWatch(active,state)}/>:<p>Een host kan een gepubliceerde reis op de tv afspelen. Open <strong>{location.host}/tv</strong> op het televisiescherm.</p>}
           </section>}
           {showWatch&&!active.local&&(account?<WatchTogether key={active.key} trip={active.trip} canHost={canManage(active.trip,account.id)} receiver={tvReceiver} join={(state,receiver)=>joinWatch(active,state,receiver)}/>:<section className="surface" aria-label="Samen kijken"><h2>Samen kijken</h2><button className="button primary" onClick={()=>setAuth(true)}>Inloggen om mee te kijken</button></section>)}
           {showMedia&&<TripMedia key={active.key} trip={active.trip} thumbnail={asset=><MediaThumbnail item={active} asset={asset}/>} show={asset=>{
@@ -1124,14 +1126,17 @@ function App(){
     {confirmCloudDelete&&<Modal label="Reis verwijderen" close={()=>setConfirmCloudDelete(undefined)}><div className="account-form"><h2>Reis verwijderen?</h2><p>‘{confirmCloudDelete.title}’ wordt naar de prullenbak verplaatst.</p><div className="dialog-actions"><button className="button outline" onClick={()=>setConfirmCloudDelete(undefined)}>Annuleren</button><button className="button destructive" onClick={()=>void api('/trips/'+confirmCloudDelete.id,'DELETE').then(()=>{setConfirmCloudDelete(undefined);navigate(page,true);void refreshCloud();setNotice('Reis naar de prullenbak verplaatst.');}).catch(error=>setProblem(error.message))}><Trash2 size={16}/> Verwijderen</button></div></div></Modal>}
     {confirmDelete&&<Modal close={()=>setConfirmDelete(undefined)}><div className="account-form"><h2>Lokale reis verwijderen?</h2><p>De lokale kopie van ‘{confirmDelete.trip.title}’ wordt van dit apparaat verwijderd.</p><div className="dialog-actions"><button className="button outline" onClick={()=>setConfirmDelete(undefined)}>Annuleren</button><button className="button primary" onClick={()=>void removeLocal(confirmDelete.key).then(()=>{setConfirmDelete(undefined);navigate(page,true);return refreshLocal();}).catch(error=>setProblem(error.message))}>Verwijderen</button></div></div></Modal>}
     {cloudExport&&account&&<Modal label="Reisarchief" close={()=>setCloudExport(undefined)}><div className="account-form"><div className="dialog-heading"><h2>Reisarchief</h2><button className="icon-btn" aria-label="Sluiten" onClick={()=>setCloudExport(undefined)}><X/></button></div><ExportPreparation trip={cloudExport} offlineSaved={()=>{void refreshLocal();setCloudExport(undefined);setNotice('Reis offline beschikbaar in je bibliotheek.');}}/></div></Modal>}
-    {playing&&<Suspense fallback={<div className="story"><button className="icon-btn inverse" onClick={closeStory} aria-label="Verhaal sluiten"><X/></button></div>}><div data-position={position}><StoryMount slides={playing.slides} source={source} mapStyle={playing.local?undefined:feed.mapStyle} online={!playing.local} settings={prefs.playback} change={changePlayback} close={closeStory} complete={mark} position={locate} start={playing.start} tv={playing.tv} prefetch={prefs.prefetch} comments={playing.local||playing.preview||playing.tv&&playing.watch?undefined:slide=>{
+    {playing&&<Suspense fallback={<div className="story"><button className="icon-btn inverse" onClick={closeStory} aria-label="Verhaal sluiten"><X/></button></div>}><div data-position={position}><StoryMount key={playing.watch?.id??'verhaal'} slides={playing.slides} source={source} mapStyle={playing.local?undefined:feed.mapStyle} online={!playing.local} settings={prefs.playback} change={changePlayback} close={closeStory} complete={mark} position={locate} start={playing.start} tv={playing.tv} tvPair={account&&!playing.local&&!playing.preview&&(!playing.watch||playing.watch.leader)?(slide,done)=>{
+      const item=playing.lookup.get(slide.tripId);
+      return item&&item.trip.published&&canManage(item.trip,account.id)?<TvPairing trip={item.trip} roomId={playing.watch?.id} slideId={slide.id} join={state=>{done();if(playing.watch?.id!==state.id)joinWatch(item,state);}}/>:<p>Een host kan een gepubliceerde reis streamen.</p>;
+    }:undefined} prefetch={prefs.prefetch} comments={playing.local||playing.preview||playing.tv&&playing.watch?undefined:slide=>{
       const item=playing.lookup.get(slide.tripId);
       const target=slide.kind==='asset'?slide.asset.id:slide.activityId??slide.dayId;
       return item&&!item.local?<Comments key={slide.tripId+':'+(target??'trip')} tripId={slide.tripId} target={target} members={item.trip.members} uid={account?.id} moderate={canManage(item.trip,account?.id)} signIn={()=>{closeStory();setAuth(true);}}/>:null;
     }} moments={account&&!playing.local&&!(playing.tv&&playing.watch)?{toggle:rememberMoment,contains:slide=>slide.kind==='asset'&&!!saved.moments?.some(item=>item.tripId===slide.tripId&&item.assetId===slide.asset.id)}:undefined} watch={playing.watch}/></div></Suspense>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(location.pathname.replace(/\/$/,'')==='/tv'?<TvReceiver/>:<App/>);
 if(import.meta.env.PROD&&'serviceWorker' in navigator){
   const shell=()=>[...document.querySelectorAll<HTMLScriptElement|HTMLLinkElement>('script[src],link[rel="stylesheet"]')].map(node=>new URL(node instanceof HTMLScriptElement?node.src:node.href).pathname);
   void navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(registration=>registration.active?.postMessage({type:'cache-shell',assets:shell()})).catch(()=>{});

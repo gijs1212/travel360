@@ -727,11 +727,10 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await expect(player.getByRole('heading',{name:'Dag 1'})).toBeVisible();
   await next.click();
   await expect(player.locator('img')).toHaveCount(1);
-  await player.getByRole('button',{name:'Op televisie bekijken'}).click();
+  await player.getByRole('button',{name:'Presentatiemodus'}).click();
   await expect(player).toHaveClass(/presenting/);
   await page.keyboard.press('ArrowRight');
   await expect(player.locator('video.regular-video')).toBeVisible();
-  await player.getByRole('button',{name:'TV-melding sluiten'}).click();
   await player.getByRole('button',{name:'Presentatiemodus'}).click();
   await expect(player.locator('video.regular-video')).toHaveAttribute('poster',/^blob:/u);
   await expect.poll(()=>player.locator('video').evaluate(video=>(video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
@@ -1162,7 +1161,7 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   expect((await after.json()).revision).toBe(trip.revision);
 });
 
-test('samen kijken synchroniseert dia’s, pauze, video en tv op hetzelfde account',async({page,browser})=>{
+test('samen kijken en tv-stream met zescijferige code, privémedia en bediening',async({page,browser})=>{
   test.setTimeout(80000);
   const cloud=process.env.PW_CLOUD_URL;
   test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
@@ -1193,17 +1192,11 @@ test('samen kijken synchroniseert dia’s, pauze, video en tv op hetzelfde accou
     expect(saved.ok()).toBe(true);
     await expect.poll(async()=> (await (await page.request.get(endpoint)).json()).days[0].activities[0].media[0].status,{timeout:20000}).toBe('ready');
     await page.goto(cloud+'/reis/'+trip.id);
-    await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
-    await page.getByRole('button',{name:'Hele reis op tv afspelen'}).click();
-    await expect(page.locator('.story.presenting')).toBeVisible();
-    await expect(page.getByText(/Cast het tabblad/)).toBeVisible();
-    await page.getByRole('button',{name:'Verhaal sluiten',exact:true}).click();
     await page.getByRole('button',{name:'Samen kijken',exact:true}).click();
     await page.getByRole('button',{name:'Kijksessie aanmaken'}).click();
     const invite=page.getByLabel('Uitnodigingslink');
     await expect(invite).toBeVisible();
     const roomUrl=await invite.inputValue();
-    const tvUrl=await page.getByLabel('Tv-link').inputValue();
     const roomId=new URL(roomUrl).searchParams.get('samen')!;
     const watchPath=cloud+'/api/v1/watch/'+roomId;
     const anonymous=await request.newContext();
@@ -1213,19 +1206,32 @@ test('samen kijken synchroniseert dia’s, pauze, video en tv op hetzelfde accou
     await guest.goto(roomUrl);
     await guest.getByRole('button',{name:'Sessie openen'}).click();
     await guest.getByRole('button',{name:'Samen kijken starten'}).click();
-    const tv=await tvContext.newPage();
-    await tv.goto(tvUrl);
-    const login=tv.getByRole('dialog').filter({has:tv.getByRole('heading',{name:'Inloggen',exact:true})});
-    await expect(login).toBeVisible();
-    await login.getByLabel('E-mailadres').fill(credentials.email);
-    await login.getByLabel('Wachtwoord',{exact:true}).fill(credentials.password);
-    await login.getByRole('button',{name:'Inloggen',exact:true}).click();
-    const hostPlayer=page.getByRole('dialog',{name:'Verhaalspeler'}),guestPlayer=guest.getByRole('dialog',{name:'Verhaalspeler'}),tvPlayer=tv.getByRole('dialog',{name:'Verhaalspeler'});
-    await expect(tvPlayer.locator('.slide-cover')).toBeVisible();
-    await expect(tvPlayer.getByRole('button',{name:'Volgende dia',exact:true})).toBeDisabled();
     await page.getByRole('button',{name:'Samen kijken starten'}).click();
+    const hostPlayer=page.getByRole('dialog',{name:'Verhaalspeler'}),guestPlayer=guest.getByRole('dialog',{name:'Verhaalspeler'});
     await expect(hostPlayer.getByRole('button',{name:'Pauzeren',exact:true})).toBeVisible();
     await hostPlayer.getByRole('button',{name:'Pauzeren',exact:true}).click();
+    // Pair the television from inside the existing player.
+    await hostPlayer.getByRole('button',{name:'Op televisie bekijken'}).click();
+    await hostPlayer.getByRole('button',{name:'Tv-code maken'}).click();
+    const tvCode=await hostPlayer.getByLabel('Tv-code',{exact:true}).textContent();
+    expect(tvCode).toMatch(/^\d{6}$/);
+    const tv=await tvContext.newPage();
+    await tv.goto(cloud+'/tv');
+    await tv.getByLabel('Voer de 6-cijferige tv-code in').fill(tvCode!);
+    await tv.getByRole('button',{name:'Tv verbinden',exact:true}).click();
+    await expect(tv.getByText('Bevestig de stream op je telefoon.')).toBeVisible();
+    const mediaPath=cloud+'/api/v1/tv/trips/'+trip.id+'/assets/'+mediaId;
+    expect((await tvContext.request.get(mediaPath)).status()).toBe(404);
+    const beforeApproval=await (await tvContext.request.get(cloud+'/api/v1/tv/state')).json();
+    expect(beforeApproval).toEqual({status:'paired'});
+    expect((await tvContext.request.post(cloud+'/api/v1/tv/pair',{headers:origin,data:{code:tvCode}})).status()).toBe(409);
+    await hostPlayer.getByRole('button',{name:'Stream starten',exact:true}).click();
+    const tvPlayer=tv.getByRole('dialog',{name:'Verhaalspeler'});
+    await expect(tvPlayer.locator('.slide-cover')).toBeVisible();
+    await expect(tvPlayer.getByRole('button',{name:'Volgende dia',exact:true})).toBeDisabled();
+    expect((await tvContext.request.get(mediaPath,{headers:{Range:'bytes=0-63'}})).status()).toBe(206);
+    expect((await tvContext.request.get(endpoint+'/assets/'+mediaId)).status()).toBe(404);
+    expect((await tvContext.request.get(cloud+'/api/v1/tv/trips/'+crypto.randomUUID()+'/assets/'+mediaId)).status()).toBe(404);
     const progress=async(number:string)=>{
       await expect(guestPlayer.getByRole('progressbar')).toHaveAttribute('aria-valuenow',number,{timeout:8000});
       await expect(tvPlayer.getByRole('progressbar')).toHaveAttribute('aria-valuenow',number,{timeout:8000});
@@ -1261,20 +1267,20 @@ test('samen kijken synchroniseert dia’s, pauze, video en tv op hetzelfde accou
     }
     await hostPlayer.getByRole('button',{name:'Sessie stoppen'}).click();
     await expect(guestPlayer.getByText('Deze kijksessie is gestopt.')).toBeVisible({timeout:8000});
-    await expect(tvPlayer.getByText('Deze kijksessie is gestopt.')).toBeVisible({timeout:8000});
+    await expect(tv.getByRole('heading',{name:'Koppel je televisie'})).toBeVisible({timeout:8000});
     expect((await other.request.get(watchPath)).status()).toBe(404);
+    expect((await tvContext.request.get(mediaPath)).status()).toBe(404);
+    // Also start a new TV stream directly from the trip page.
     await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
-    await page.getByRole('button',{name:'Tv-sessie aanmaken'}).click();
-    const screenLink=await page.getByLabel('Tv-link').inputValue();
-    await page.evaluate(()=>{
-      Object.defineProperty(window,'PresentationRequest',{configurable:true,value:class {
-        constructor(public url:string){}
-        async start(){(window as Window&{testPresentationUrl?:string}).testPresentationUrl=this.url;return {};}
-      }});
-    });
-    await page.getByRole('button',{name:'Verbinden met scherm'}).click();
+    await page.getByRole('button',{name:'Tv-code maken'}).click();
+    const nextCode=await page.getByLabel('Tv-code',{exact:true}).textContent();
+    expect(nextCode).toMatch(/^\d{6}$/);
+    await tv.getByLabel('Voer de 6-cijferige tv-code in').fill(nextCode!);
+    await tv.getByRole('button',{name:'Tv verbinden',exact:true}).click();
+    await expect(tv.getByText('Bevestig de stream op je telefoon.')).toBeVisible();
+    await page.getByRole('button',{name:'Stream starten',exact:true}).click();
     await expect(hostPlayer).toBeVisible();
-    expect(await page.evaluate(()=>(window as Window&{testPresentationUrl?:string}).testPresentationUrl)).toBe(screenLink);
+    await expect(tvPlayer).toBeVisible();
     await hostPlayer.getByRole('button',{name:'Sessie stoppen'}).click();
   }finally{await other.close();await tvContext.close();}
 });

@@ -11,8 +11,8 @@ const PhotoPlaces=lazy(()=>import('./PhotoPlaces.tsx').then(module=>({default:mo
 const Sphere=lazy(()=>import('./Sphere.tsx').then(module=>({default:module.Sphere})));
 
 type MediaSource = (tripId:string,id:string)=>Promise<string|undefined>;
-type Watch={id:string;leader:boolean;paused:boolean};
-type Props={slides:Slide[];source:MediaSource;mapStyle?:string;online?:boolean;settings:Settings;change:(value:Settings)=>void;close:()=>void;complete:(slide:Slide)=>void;position:(slide:Slide)=>void;start?:number;prefetch?:boolean;tv?:boolean;comments?:(slide:Slide)=>import('react').ReactNode;moments?:{toggle:(slide:Slide)=>Promise<void>;contains:(slide:Slide)=>boolean};watch?:Watch};
+type Watch={id:string;leader:boolean;paused:boolean;receiver?:boolean};
+type Props={slides:Slide[];source:MediaSource;mapStyle?:string;online?:boolean;settings:Settings;change:(value:Settings)=>void;close:()=>void;complete:(slide:Slide)=>void;position:(slide:Slide)=>void;start?:number;prefetch?:boolean;tv?:boolean;tvPair?:(slide:Slide,done:()=>void)=>import('react').ReactNode;comments?:(slide:Slide)=>import('react').ReactNode;moments?:{toggle:(slide:Slide)=>Promise<void>;contains:(slide:Slide)=>boolean};watch?:Watch};
 const videoOptions=['video','video360'];
 const mediaId=(item:Slide)=>item.kind==='asset'?item.asset.id:item.kind==='cover'?item.image:undefined;
 const mediaKey=(item:Slide,id:string)=>item.tripId+'/'+id;
@@ -22,10 +22,10 @@ function imageLoaded(url:string){
   return image.decode();
 }
 
-export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true,tv=false,comments,moments,watch}:Props){
+export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true,tv=false,tvPair,comments,moments,watch}:Props){
   const [index,setIndex]=useState(Math.max(0,Math.min(start,slides.length-1)));
   const [presenting,setPresenting]=useState(tv);
-  const [tvNotice,setTvNotice]=useState(tv&&!watch?'Open Casten in Chrome of Edge en kies je tv. Cast het tabblad om het hele verhaal te tonen. Op mobiel kun je schermspiegeling of de tv-link gebruiken.':'');
+  const [pairTV,setPairTV]=useState(false);
   const [savingMoment,setSavingMoment]=useState(false);
   const [discuss,setDiscuss]=useState(false);
   const [watchNotice,setWatchNotice]=useState('');
@@ -128,7 +128,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     if(!online||!active||info?.saveData||!navigator.onLine||!('MediaSource' in window))return;
     const upcoming=slides.slice(index+1,index+5).find(item=>item.kind==='asset'&&videoOptions.includes(item.asset.type));
     if(!upcoming||upcoming.kind!=='asset')return;
-    const master=videoMaster('/api/v1/trips/'+upcoming.tripId+'/assets/'+upcoming.asset.id)!;
+    const master=videoMaster('/api/v1/'+(watch?.receiver?'tv/':'')+'trips/'+upcoming.tripId+'/assets/'+upcoming.asset.id)!;
     const budget=videoLimit*1024*1024-data.received;
     if(budget<16384||data.attempted.has(master))return;
     data.attempted.add(master);
@@ -140,7 +140,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         if(!controller.signal.aborted&&result.data&&result.url)data.segments.set(result.url,{data:result.data,elapsed:result.elapsed});
       }).catch(()=>{});
     return ()=>controller.abort();
-  },[active,index,online,slides,videoLimit]);
+  },[active,index,online,slides,videoLimit,watch?.receiver]);
   useEffect(()=>{
     if(error||(pending===null&&!videoBuffer))return;
     const timeout=setTimeout(()=>setError(pending===null?
@@ -192,7 +192,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     if(clipEnded.current)return;
     video.pause();endVideo();
   }
-  const running=active&&!paused&&!interacting&&!menu&&!discuss&&visible&&pending===null&&!finished;
+  const running=active&&!paused&&!interacting&&!menu&&!discuss&&!pairTV&&visible&&pending===null&&!finished;
   const following=!!watch&&!watch.leader;
   useEffect(()=>{
     if(finished&&watch?.leader)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
@@ -220,7 +220,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
           if(!current.active)return;
           await api('/watch/'+watch.id,'PATCH',{slideId:current.slideId,paused:current.paused||(current.video?.paused??false),seconds:current.video?.currentTime??0,fraction:current.fraction,durationMs:current.durationMs});
         }else{
-          const remote=await api<WatchState>('/watch/'+watch.id);
+          const remote=await api<WatchState>(watch.receiver?'/tv/watch':'/watch/'+watch.id);
           if(!active)return;
           const target=slides.findIndex(item=>item.id===remote.slideId);
           if(target<0){setWatchNotice('De reis is gewijzigd. Open de kijksessie opnieuw.');setPaused(true);return;}
@@ -240,7 +240,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       }catch(error){
         if(!active)return;
         if(error instanceof ApiError&&[401,403,404].includes(error.status)){
-          setWatchNotice('Deze kijksessie is gestopt.');pauseReceiver();active=false;clearInterval(timer);
+          setWatchNotice('Deze kijksessie is gestopt.');pauseReceiver();active=false;clearInterval(timer);if(watch.receiver)close();
         }else{setWatchNotice('Verbinding met de kijksessie herstellen…');if(!watch.leader)pauseReceiver();}
       }finally{sending=false;}
     }
@@ -249,7 +249,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     const reconnect=()=>void sync();
     window.addEventListener('online',reconnect);
     return ()=>{active=false;clearInterval(timer);window.removeEventListener('online',reconnect);};
-  },[watch,slides]);
+  },[watch,slides,close]);
   const hideControls=running&&settings.autoplay&&!reduce&&!error&&idle;
   const wake=useCallback(()=>{
     setIdle(false);
@@ -378,14 +378,6 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     if(document.fullscreenElement) void document.exitFullscreen();
     else void panel.current?.requestFullscreen?.().catch(()=>{});
   }
-  function castToTv(){
-    setPresenting(true);
-    setTvNotice('Open Casten in het menu van Chrome of Edge en kies je tv. Cast het hele tabblad voor foto’s, video’s, 360° en kaarten. Gebruik de pijltjes en OK op de afstandsbediening.');
-  }
-  async function castVideo(){
-    try{await videoElement?.remote?.prompt();}
-    catch{setTvNotice('De video kon niet worden verbonden. Cast het hele tabblad of open de tv-link.');}
-  }
   function closePlayer(){
     if(watch?.leader&&!finished)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
     close();
@@ -409,7 +401,8 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       wake();
       if(event.key==='Escape'){
         event.preventDefault();
-        if(discuss){setDiscuss(false);commentButton.current?.focus();}
+        if(pairTV){setPairTV(false);}
+        else if(discuss){setDiscuss(false);commentButton.current?.focus();}
         else if(menu){focusMenuTrigger(menu);setMenu(undefined);}
         else closePlayer();
         return;
@@ -422,6 +415,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
         return;
       }
+      if(pairTV)return;
       if(presenting&&!menu&&!discuss&&!((event.target as HTMLElement).closest('input,select,textarea'))){
         if(event.key==='ArrowRight'||event.key==='ArrowLeft'){event.preventDefault();go(index+(event.key==='ArrowRight'?1:-1),event.key==='ArrowRight');return;}
         if(event.key==='ArrowUp'||event.key==='ArrowDown'){
@@ -492,8 +486,8 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         {error&&<div className="story-error" role="alert"><p>{error}</p><button className="button light" onClick={retry}>Opnieuw proberen</button><button className="button ghost" onClick={closePlayer}>Terug</button></div>}
       </div>}
     {discuss&&comments&&<section className="story-discussion" aria-label="Reacties bij deze dia"><h2>Reacties</h2>{comments(slide)}</section>}
-    {tvNotice&&<div className="tv-notice" role="status"><span>{tvNotice}</span>{slide.kind==='asset'&&slide.asset.type==='video'&&videoElement?.remote&&<button className="button ghost small" onClick={()=>void castVideo()}>Alleen video casten</button>}<button className="icon-btn inverse" aria-label="TV-melding sluiten" onClick={()=>setTvNotice('')}><X size={16}/></button></div>}
-    {!finished&&!discuss&&<footer className="story-footer"><button className="icon-btn inverse" aria-label="Op televisie bekijken" title="Chromecast of televisie" onClick={castToTv}><Cast aria-hidden="true"/></button><button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(presenting&&document.fullscreenElement||!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
+    {pairTV&&tvPair&&<div className="story-menu tv-pair-panel"><button className="icon-btn inverse" aria-label="Tv-koppeling sluiten" onClick={()=>setPairTV(false)}><X size={18}/></button>{tvPair(slide,()=>setPairTV(false))}</div>}
+    {!finished&&!discuss&&<footer className="story-footer">{tvPair&&<button className="icon-btn inverse" aria-label="Op televisie bekijken" title="Televisie verbinden" onClick={()=>setPairTV(!pairTV)}><Cast aria-hidden="true"/></button>}<button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(presenting&&document.fullscreenElement||!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
       <button className="icon-btn inverse" disabled={following} onClick={()=>setPaused(!paused)} aria-label={paused?'Hervatten':'Pauzeren'}>{paused?<Play aria-hidden="true" size={20}/>:<Pause aria-hidden="true" size={20}/>}</button>
       <button className="icon-btn inverse" disabled={following} onClick={()=>go(index+1,true)} aria-label="Volgende dia"><ChevronRight aria-hidden="true"/></button>
       {watch?.leader&&<button type="button" className="button ghost small" onClick={()=>void api('/watch/'+watch.id,'DELETE').then(close).catch(()=>setWatchNotice('De kijksessie kon niet worden beëindigd.'))}>Sessie stoppen</button>}

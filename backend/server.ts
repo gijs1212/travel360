@@ -9,6 +9,7 @@ import {configure} from '@zip.js/zip.js';
 import {z} from 'zod';
 import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,companionChangesAllowed,companionEdits,tripContent,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
 import {gpsSettings,isGPSRoute,privateLeg} from '../packages/gps.ts';
+import {approvePairing,claimPairing,createPairing,hostPairing,receiverConnection,tvCookie,tvMediaTrip} from './tv.ts';
 import {progressKey,type Progress} from '../packages/story.ts';
 import {notificationSettings,playbackSettings} from '../packages/preferences.ts';
 import {drainDayNotifications,noticeSettings,notify,updatePushDevice,type Notice} from './day-notifications.ts';
@@ -153,7 +154,10 @@ async function commentList(trip:Trip,uid?:string,target?:string,cursor?:string,p
 }
 async function handle(req:IncomingMessage,res:ServerResponse){
   const url=new URL(req.url??'/','http://localhost');
-  const [,api,version,group,second,action,resource,tail]=url.pathname.split('/');
+  const tvMedia=url.pathname.startsWith('/api/v1/tv/trips/');
+  const path=tvMedia?url.pathname.replace('/api/v1/tv/trips/','/api/v1/trips/'):url.pathname;
+  const [,api,version,group,second,action,resource,tail]=path.split('/');
+  if(tvMedia)need(req.method==='GET'&&(action==='assets'||action==='hls'),404,'Deze pagina bestaat niet.');
   need(api==='api'&&version==='v1',404,'Deze pagina bestaat niet.');
   const method=req.method;
   if(group==='health'&&method==='GET'){
@@ -478,27 +482,59 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       return json(res,{ok:true});
     }
   }
+  if(group==='tv'){
+    if(second==='pair'&&method==='POST'){
+      const {code}=await body(req,z.object({code:z.string().regex(/^\d{6}$/u)}));
+      const token=await claimPairing(req,code);
+      tvCookie(res,token);
+      return json(res,{status:'paired'});
+    }
+    if(second==='session'&&method==='DELETE'){tvCookie(res,'');return json(res,{ok:true});}
+    if((second==='state'||second==='watch')&&method==='GET'){
+      let connection;
+      try{connection=await receiverConnection(req);}
+      catch(error){
+        if(second==='state'&&error instanceof HttpError&&[401,403,404].includes(error.status))return json(res,{status:'unpaired'});
+        throw error;
+      }
+      if(!connection.pairing.approved){
+        need(second==='state',403,'De host moet de tv nog bevestigen.');
+        return json(res,{status:'paired'});
+      }
+      if(second==='watch')return json(res,connection.watch);
+      const trip=forViewer(await decorate(connection.trip));
+      const mapStyle=process.env.MAP_STYLE_URL;
+      return json(res,{status:'connected',watch:connection.watch,trip,mapStyle:mapStyle?.startsWith('https://')?mapStyle:undefined});
+    }
+  }
   if(group==='watch'){
     const viewer=actor(account);
     const {story,togetherTextBudget}=await import('../packages/story.ts');
     const visibleStory=(trip:Trip)=>story(forViewer(trip),togetherTextBudget);
     if(!second&&method==='POST'){
-      const {tripId}=await body(req,z.object({tripId:id}));
+      const {tripId,slideId}=await body(req,z.object({tripId:id,slideId:z.string().max(100).optional()}));
       const trip=await readable(tripId,viewer.id);
       need(canManage(trip,viewer.id)&&trip.published,403,'Een host kan voor een gepubliceerde reis een kijksessie starten.');
       const slides=visibleStory(trip);
       need(slides.some(slide=>slide.dayId),409,'Publiceer minstens één reisdag voordat je samen kijkt.');
       const roomId='w'+randomBytes(18).toString('base64url');
-      const value={id:roomId,tripId,leader:viewer.id,slideId:slides[0].id,paused:true,seconds:0,fraction:0,durationMs:null,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString()};
+      const value={id:roomId,tripId,leader:viewer.id,slideId:slides.find(slide=>slide.id===slideId)?.id??slides[0].id,paused:true,seconds:0,fraction:0,durationMs:null,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString()};
       await create('settings',roomId,value,{scope:tripId,actor:viewer.id,state:'watch'});
       return json(res,value,201);
     }
-    if(second&&['GET','PATCH','DELETE'].includes(method??'')){
+    if(second&&(['GET','PATCH','DELETE'].includes(method??'')||action==='tv'&&method==='POST')){
       type Watch=import('../packages/story.ts').WatchState;
       const entry=await row<Watch>('settings',safeId(second));
       need(entry?.state==='watch'&&Date.parse(entry.value.expiresAt)>Date.now(),404,'Deze kijksessie is verlopen of gestopt.');
       const trip=await readable(entry.value.tripId,viewer.id);
       need(trip.published&&canManage(trip,entry.value.leader),404,'Deze kijksessie is gestopt.');
+      if(action==='tv'){
+        need(entry.actor===viewer.id&&canManage(trip,viewer.id),403,'Alleen de host kan een tv verbinden.');
+        if(method==='GET')return json(res,await hostPairing(entry.value));
+        if(method==='POST')return json(res,await createPairing(entry.value),201);
+        if(method==='PATCH')return json(res,await approvePairing(entry.value));
+        throw new HttpError(405,'Deze actie is niet beschikbaar.');
+      }
       if(method==='GET')return json(res,entry.value);
       need(entry.actor===viewer.id&&canManage(trip,viewer.id),403,'Alleen de host bedient deze kijksessie.');
       if(method==='DELETE'){
@@ -679,7 +715,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       return json(res,allowed);
     }
     if(action==='assets'&&resource&&method==='GET'){
-      const trip=await readable(tripId,account?.id);
+      const trip=tvMedia?await tvMediaTrip(req,tripId):await readable(tripId,account?.id);
       const asset=getAsset(trip,safeId(resource));
       need(asset&&asset.status==='ready',404,'Dit bestand is niet beschikbaar.');
       const file=(await row<Upload>('uploads',keyFor(tripId,asset.id)))?.value;
@@ -695,7 +731,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       return;
     }
     if(action==='hls'&&resource&&tail&&method==='GET'){
-      const trip=await readable(tripId,account?.id);
+      const trip=tvMedia?await tvMediaTrip(req,tripId):await readable(tripId,account?.id);
       const asset=getAsset(trip,safeId(resource));
       need(asset?.status==='ready'&&asset.type.startsWith('video'),404,'Deze video is niet beschikbaar.');
       const uploadId=keyFor(tripId,asset.id);
