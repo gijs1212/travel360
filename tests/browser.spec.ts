@@ -1162,7 +1162,7 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
 });
 
 test('samen kijken en tv-stream met zescijferige code, privémedia en bediening',async({page,browser})=>{
-  test.setTimeout(80000);
+  test.setTimeout(150000);
   const cloud=process.env.PW_CLOUD_URL;
   test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
   const origin={Origin:cloud!};
@@ -1191,6 +1191,26 @@ test('samen kijken en tv-stream met zescijferige code, privémedia en bediening'
     const saved=await page.request.put(endpoint,{headers:origin,data:{...trip,published:true,days:[{id:crypto.randomUUID(),date:new Date().toISOString().slice(0,10),title:'Samen op reis',description:'',published:true,revision:1,routes:[{id:crypto.randomUUID(),source:'estimated',mode:'plane',points:[[4.8,53],[5.3,53.1]]}],activities:[{id:crypto.randomUUID(),title:'Video',description:'',authorId:host.id,media:[{id:mediaId,type:'video',mime:'video/mp4',caption:'Haven',status:'ready'}]}]}]}});
     expect(saved.ok()).toBe(true);
     await expect.poll(async()=> (await (await page.request.get(endpoint)).json()).days[0].activities[0].media[0].status,{timeout:20000}).toBe('ready');
+    let streamedUrl='';
+    await page.exposeFunction('acceptCastMovie',async(url:string)=>{
+      streamedUrl=url;
+      const response=await tvContext.request.get(url,{headers:{Range:'bytes=0-63',Origin:'https://www.gstatic.com'}});
+      expect(response.status()).toBe(206);
+      expect(response.headers()['access-control-allow-origin']).toBe('*');
+      expect((await response.body()).length).toBe(64);
+    });
+    await page.route('https://www.gstatic.com/cv/js/sender/v1/cast_sender.js*',route=>route.fulfill({contentType:'application/javascript',body:`
+      window.chrome.cast={media:{DEFAULT_MEDIA_RECEIVER_APP_ID:'CC1AD845',
+        MediaInfo:class{constructor(url,mime){this.contentId=url;this.contentType=mime;}},
+        LoadRequest:class{constructor(media){this.media=media;}},
+        PauseRequest:class{},PlayRequest:class{},SeekRequest:class{}}};
+      let connected=false,position=0,paused=false;
+      const media={get playerState(){return paused?'PAUSED':'PLAYING'},media:{duration:6},getEstimatedTime:()=>position,
+        pause:(_r,done)=>{paused=true;done();},play:(_r,done)=>{paused=false;done();},seek:(r,done)=>{position=r.currentTime;done();}};
+      const session={loadMedia:request=>window.acceptCastMovie(request.media.contentId),getMediaSession:()=>media};
+      window.cast={framework:{CastContext:{getInstance:()=>({setOptions:()=>{},requestSession:async()=>{connected=true;},getCurrentSession:()=>connected?session:null,endCurrentSession:()=>{connected=false;}})}}};
+      window.__onGCastApiAvailable(true);
+    `}));
     await page.goto(cloud+'/reis/'+trip.id);
     await page.getByRole('button',{name:'Samen kijken',exact:true}).click();
     await page.getByRole('button',{name:'Kijksessie aanmaken'}).click();
@@ -1282,6 +1302,23 @@ test('samen kijken en tv-stream met zescijferige code, privémedia en bediening'
     await expect(hostPlayer).toBeVisible();
     await expect(tvPlayer).toBeVisible();
     await hostPlayer.getByRole('button',{name:'Sessie stoppen'}).click();
+    // The free Google receiver receives a real private, temporary MP4 URL.
+    expect((await other.request.post(cloud+'/api/v1/tv/movie',{headers:origin,data:{tripId:trip.id}})).status()).toBe(403);
+    if(!await page.getByRole('button',{name:'Cast reisfilm'}).isVisible())
+      await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
+    await page.getByRole('button',{name:'Cast reisfilm'}).click();
+    await expect(page.getByText('Reisfilm wordt op de televisie afgespeeld.')).toBeVisible({timeout:60000});
+    expect(streamedUrl).toContain('/api/v1/tv/movie/');
+    const movieHead=await tvContext.request.head(streamedUrl);
+    expect(movieHead.status()).toBe(200);
+    expect(movieHead.headers()['content-type']).toBe('video/mp4');
+    expect((await tvContext.request.get(streamedUrl,{headers:{Range:'bytes=-32'}})).status()).toBe(206);
+    const panel=page.getByRole('region',{name:'Tv-koppeling'});
+    await panel.getByRole('button',{name:'Pauzeren',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'Hervatten',exact:true})).toBeVisible();
+    await panel.getByRole('button',{name:'Hervatten',exact:true}).click();
+    await page.getByRole('button',{name:'Cast stoppen',exact:true}).click();
+    await expect.poll(async()=> (await tvContext.request.get(streamedUrl)).status()).toBe(404);
   }finally{await other.close();await tvContext.close();}
 });
 

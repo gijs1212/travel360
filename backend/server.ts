@@ -18,7 +18,7 @@ import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile
 import {bytes,originalBucket,playbackBucket,receive,serve,serveLogical} from './media.ts';
 import {exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
 import {adminAudit,adminUploads,adminUsers,adminSummary,changeUserStatus,retryUpload} from './admin.ts';
-import {exportMovie} from './movie.ts';
+import {exportMovie,prepareCastMovie,stopCastMovie,streamCastMovie} from './movie.ts';
 import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,privacyRequest,purgeAccount,relations,saveProfile} from './profiles.ts';
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
@@ -170,6 +170,9 @@ async function handle(req:IncomingMessage,res:ServerResponse){
   if(group==='feed'&&!available&&method==='GET')return json(res,{trips:[],progress:{},configured:false});
   need(available,503,'Er is nog geen geïsoleerd Appwrite-project aangesloten.');
   rate(req);
+  if(group==='tv'&&second==='movie'&&action&&/^[A-Za-z0-9_-]{43}\.mp4$/u.test(action)&&['GET','HEAD','OPTIONS'].includes(method??'')){
+    return streamCastMovie(req,res,action.slice(0,-4));
+  }
   const session=secret(req);
   browserWrite(req,session);
   const account=session?await call<AppwriteUser>('/account','GET',undefined,{session}).then(user).catch(error=>{
@@ -483,6 +486,14 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
   }
   if(group==='tv'){
+    if(second==='movie'&&method==='POST'){
+      const signedIn=actor(account);
+      const {tripId}=await body(req,z.object({tripId:id}));
+      return prepareCastMovie(res,await loadTrip(tripId),signedIn);
+    }
+    if(second==='movie'&&action&&method==='DELETE'){
+      await stopCastMovie(action,actor(account).id);return json(res,{ok:true});
+    }
     if(second==='pair'&&method==='POST'){
       const {code}=await body(req,z.object({code:z.string().regex(/^\d{6}$/u)}));
       const token=await claimPairing(req,code);

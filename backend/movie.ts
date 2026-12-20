@@ -1,24 +1,25 @@
+import {randomBytes} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {createReadStream,createWriteStream} from 'node:fs';
-import {mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
-import type {ServerResponse} from 'node:http';
+import {copyFile,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
+import type {IncomingMessage,ServerResponse} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
 import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {promisify} from 'node:util';
-import {permitted,type Trip} from '../packages/domain.ts';
+import {canManage,forViewer,permitted,type Trip} from '../packages/domain.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,listAll,need} from './appwrite.ts';
-import {fileExt,playbackBucket,serveLogical} from './media.ts';
+import {fileExt,playbackBucket,rangeForParts,serveLogical} from './media.ts';
 
 const run=promisify(execFile);
 const common=['-hide_banner','-v','error','-nostdin','-protocol_whitelist','file,pipe','-filter_threads','2'];
 let running=false;
 const escapeMetadata=(text:string)=>text.replace(/[\r\n]/gu,' ').replace(/[\\#;=]/gu,'\\$&');
 
-export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,yaw?:number){
+async function renderMovie(res:ServerResponse,trip:Trip,account:Account,yaw:number|undefined,ready:(movie:string)=>Promise<void>,publishedOnly=false){
   need(!running,429,'Er wordt al een MP4 gemaakt. Probeer het daarna opnieuw.');
   running=true;
   const cancelled=new AbortController();
@@ -31,10 +32,12 @@ export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,y
     const current=await loadTrip(trip.id);
     need(permitted(current,account.id,'export'),403,'De exporttoegang is gewijzigd.');
     need(current.revision===trip.revision,409,'De reis is gewijzigd tijdens de export.');
+    if(publishedOnly)need(current.published&&canManage(current,account.id),403,'De tv-toegang is gewijzigd.');
   }
   try{
     await check();
-    const source=await decorate(trip);
+    const decorated=await decorate(trip);
+    const source=publishedOnly?forViewer(decorated):decorated;
     const items=source.days.flatMap((day,index)=>day.activities.flatMap(activity=>activity.media.map(asset=>({asset,chapter:index,chapterTitle:day.title}))));
     const assets=items.map(item=>item.asset);
     need(assets.length>0&&assets.length<=80,400,'Een MP4-export bevat 1 tot 80 media-items.');
@@ -95,9 +98,7 @@ export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,y
     await run(process.env.FFMPEG||'ffmpeg',[...common,'-f','concat','-safe','1','-i',playlist,'-f','ffmetadata','-i',metadata,
       '-map','0:v:0','-map','0:a:0','-map_metadata:g','-1','-map_chapters','1','-c','copy','-movflags','+faststart',movie],{signal});
     await check();
-    const name=trip.title.replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'Travel360';
-    res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':(await stat(movie)).size,'Content-Disposition':`attachment; filename="${name}.mp4"`});
-    await pipeline(createReadStream(movie),res);
+    await ready(movie);
   }catch(error){
     if(res.destroyed)return;
     if(error instanceof HttpError)throw error;
@@ -107,4 +108,64 @@ export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,y
     res.off('close',onClose);
     if(directory)await rm(directory,{force:true,recursive:true}).catch(()=>{});
   }
+}
+
+export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,yaw?:number){
+  return renderMovie(res,trip,account,yaw,async movie=>{
+    const name=trip.title.replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'Travel360';
+    res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':(await stat(movie)).size,'Content-Disposition':`attachment; filename="${name}.mp4"`});
+    await pipeline(createReadStream(movie),res);
+  });
+}
+
+type CastMovie={directory:string;path:string;tripId:string;uid:string;revision:number;expiresAt:number};
+const castMovies=new Map<string,CastMovie>();
+async function discardMovie(token:string){
+  const entry=castMovies.get(token);
+  if(!entry)return;
+  castMovies.delete(token);
+  await rm(entry.directory,{recursive:true,force:true}).catch(()=>{});
+}
+const reap=setInterval(()=>{for(const [token,entry] of castMovies)if(entry.expiresAt<=Date.now())void discardMovie(token);},60000);
+reap.unref();
+export async function prepareCastMovie(res:ServerResponse,trip:Trip,account:Account){
+  need(trip.published&&canManage(trip,account.id),403,'Alleen een host kan een gepubliceerde reis casten.');
+  // ponytail: keep a few temporary films in the API process; restart expires them.
+  need(castMovies.size<3,429,'Er worden al drie reisfilms afgespeeld. Probeer later opnieuw.');
+  return renderMovie(res,trip,account,undefined,async movie=>{
+    const directory=await mkdtemp(join(tmpdir(),'travel360-cast-'));
+    const path=join(directory,'reis.mp4');
+    try{
+      await copyFile(movie,path);
+      const token=randomBytes(32).toString('base64url');
+      const expiresAt=Date.now()+60*60*1000;
+      castMovies.set(token,{directory,path,tripId:trip.id,uid:account.id,revision:trip.revision,expiresAt});
+      res.writeHead(201,{'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({token,expiresAt,url:'/api/v1/tv/movie/'+token+'.mp4'}));
+    }catch(error){await rm(directory,{force:true,recursive:true});throw error;}
+  },true);
+}
+export async function stopCastMovie(token:string,uid:string){
+  const entry=castMovies.get(token);
+  if(entry&&entry.uid===uid)await discardMovie(token);
+}
+export async function streamCastMovie(req:IncomingMessage,res:ServerResponse,token:string){
+  res.setHeader('Access-Control-Allow-Origin','*');
+  res.setHeader('Access-Control-Allow-Methods','GET, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers','Range');
+  res.setHeader('Access-Control-Expose-Headers','Content-Range, Content-Length, Accept-Ranges');
+  res.setHeader('Cross-Origin-Resource-Policy','cross-origin');
+  if(req.method==='OPTIONS'){res.writeHead(204);res.end();return;}
+  const entry=castMovies.get(token);
+  need(entry&&entry.expiresAt>Date.now(),404,'Deze reisfilm is verlopen.');
+  const trip=await loadTrip(entry.tripId);
+  need(trip.published&&trip.revision===entry.revision&&canManage(trip,entry.uid),404,'Deze reisfilm is niet meer beschikbaar.');
+  const size=(await stat(entry.path)).size;
+  let range;
+  try{range=rangeForParts(req.headers.range,size);}
+  catch{res.writeHead(416,{'Content-Range':'bytes */'+size});res.end();return;}
+  const {start,end}=range;
+  res.writeHead(req.headers.range?206:200,{'Content-Type':'video/mp4','Content-Length':end-start+1,'Accept-Ranges':'bytes',...(req.headers.range?{'Content-Range':`bytes ${start}-${end}/${size}`}:{})});
+  if(req.method==='HEAD'){res.end();return;}
+  await pipeline(createReadStream(entry.path,{start,end}),res);
 }
