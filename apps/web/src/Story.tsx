@@ -2,7 +2,7 @@ import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {ArrowLeft,Bookmark,Cast,Captions,ChevronLeft,ChevronRight,Clock3,List,LoaderCircle,Maximize,MessageSquare,Monitor,Pause,Play,Volume2,VolumeX,X} from 'lucide-react';
-import {defaultRotationSpeed,defaultVideoPrefetchMiB,duration,prefetchWindow,rotationSpeeds,type Settings,type Slide,type WatchState} from '../../../packages/story.ts';
+import {defaultRotationSpeed,defaultVideoPrefetchMiB,duration,prefetchWindow,rotationSpeeds,watchFraction,type Settings,type Slide,type WatchState} from '../../../packages/story.ts';
 import {api,ApiError} from './api.ts';
 import {connection} from './network.ts';
 import {bufferedLoader,videoMaster,warmVideo,type BufferedSegment} from './video-prefetch.ts';
@@ -12,7 +12,7 @@ const Sphere=lazy(()=>import('./Sphere.tsx').then(module=>({default:module.Spher
 
 type MediaSource = (tripId:string,id:string)=>Promise<string|undefined>;
 type Watch={id:string;leader:boolean;paused:boolean};
-type Props={slides:Slide[];source:MediaSource;mapStyle?:string;online?:boolean;settings:Settings;change:(value:Settings)=>void;close:()=>void;complete:(slide:Slide)=>void;position:(slide:Slide)=>void;start?:number;prefetch?:boolean;comments?:(slide:Slide)=>import('react').ReactNode;moments?:{toggle:(slide:Slide)=>Promise<void>;contains:(slide:Slide)=>boolean};watch?:Watch};
+type Props={slides:Slide[];source:MediaSource;mapStyle?:string;online?:boolean;settings:Settings;change:(value:Settings)=>void;close:()=>void;complete:(slide:Slide)=>void;position:(slide:Slide)=>void;start?:number;prefetch?:boolean;tv?:boolean;comments?:(slide:Slide)=>import('react').ReactNode;moments?:{toggle:(slide:Slide)=>Promise<void>;contains:(slide:Slide)=>boolean};watch?:Watch};
 const videoOptions=['video','video360'];
 const mediaId=(item:Slide)=>item.kind==='asset'?item.asset.id:item.kind==='cover'?item.image:undefined;
 const mediaKey=(item:Slide,id:string)=>item.tripId+'/'+id;
@@ -22,10 +22,10 @@ function imageLoaded(url:string){
   return image.decode();
 }
 
-export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true,comments,moments,watch}:Props){
+export function Story({slides,source,mapStyle,online,settings,change,close,complete,position,start=0,prefetch=true,tv=false,comments,moments,watch}:Props){
   const [index,setIndex]=useState(Math.max(0,Math.min(start,slides.length-1)));
-  const [presenting,setPresenting]=useState(false);
-  const [tvNotice,setTvNotice]=useState('');
+  const [presenting,setPresenting]=useState(tv);
+  const [tvNotice,setTvNotice]=useState(tv&&!watch?'Open Casten in Chrome of Edge en kies je tv. Cast het tabblad om het hele verhaal te tonen. Op mobiel kun je schermspiegeling of de tv-link gebruiken.':'');
   const [savingMoment,setSavingMoment]=useState(false);
   const [discuss,setDiscuss]=useState(false);
   const [watchNotice,setWatchNotice]=useState('');
@@ -197,45 +197,58 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   useEffect(()=>{
     if(finished&&watch?.leader)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
   },[finished,watch]);
-  const syncPosition=useRef({slideId:slide.id,paused,seconds:0,video:videoElement,pending,index});
-  syncPosition.current={slideId:slide.id,paused:!running,seconds:videoElement?.currentTime??0,video:videoElement,pending,index};
+  const watchClock=useRef<WatchState|undefined>(undefined);
+  const syncPosition=useRef({slideId:slide.id,paused,video:videoElement,pending,index,active,fraction,durationMs:0 as number|null});
+  syncPosition.current={slideId:slide.id,paused:!running,video:isVideo?videoElement:null,pending,index,active,
+    fraction:slide.kind==='route'&&(reduce||!settings.autoplay)?1:fraction,
+    durationMs:duration(slide,settings,reduce)??null};
   useEffect(()=>{
     if(!watch)return;
     let active=true;
     let sending=false;
+    function pauseReceiver(){
+      if(watchClock.current)watchClock.current={...watchClock.current,fraction:watchFraction(watchClock.current),paused:true};
+      setPaused(true);
+    }
     async function sync(){
       if(!active||sending||!watch)return;
+      if(!navigator.onLine){setWatchNotice('Verbinding met de kijksessie herstellen…');if(!watch.leader)pauseReceiver();return;}
       sending=true;
       const current=syncPosition.current;
       try{
         if(watch.leader){
-          if(current.pending!==null)return;
-          await api('/watch/'+watch.id,'PATCH',{slideId:current.slideId,paused:current.paused||(current.video?.paused??false),seconds:current.video?.currentTime??0});
+          if(!current.active)return;
+          await api('/watch/'+watch.id,'PATCH',{slideId:current.slideId,paused:current.paused||(current.video?.paused??false),seconds:current.video?.currentTime??0,fraction:current.fraction,durationMs:current.durationMs});
         }else{
           const remote=await api<WatchState>('/watch/'+watch.id);
           if(!active)return;
           const target=slides.findIndex(item=>item.id===remote.slideId);
           if(target<0){setWatchNotice('De reis is gewijzigd. Open de kijksessie opnieuw.');setPaused(true);return;}
-          setPaused(remote.paused);
+          const stale=!remote.paused&&Date.now()-Date.parse(remote.updatedAt)>10000;
+          watchClock.current={...remote,paused:remote.paused||stale};
+          setPaused(remote.paused||stale);
+          if(stale){setWatchNotice('Wachten op de host…');return;}
           if(target!==current.index||current.pending!==null&&current.pending!==target){
             if(current.pending!==target)setPending(target);
           }else if(current.video&&current.video.readyState>=1&&Number.isFinite(current.video.duration)){
             const elapsed=remote.paused?0:Math.min(3,Math.max(0,(Date.now()-Date.parse(remote.updatedAt))/1000));
             const seconds=Math.max(0,Math.min(current.video.duration,remote.seconds+elapsed));
-            if(Math.abs(current.video.currentTime-seconds)>1.5)current.video.currentTime=seconds;
+            if(Math.abs(current.video.currentTime-seconds)>(remote.paused ? 0.25 : 1.5))current.video.currentTime=seconds;
           }
         }
         if(active)setWatchNotice('');
       }catch(error){
         if(!active)return;
         if(error instanceof ApiError&&[401,403,404].includes(error.status)){
-          setWatchNotice('Deze kijksessie is gestopt.');setPaused(true);active=false;clearInterval(timer);
-        }else setWatchNotice('Verbinding met de kijksessie herstellen…');
+          setWatchNotice('Deze kijksessie is gestopt.');pauseReceiver();active=false;clearInterval(timer);
+        }else{setWatchNotice('Verbinding met de kijksessie herstellen…');if(!watch.leader)pauseReceiver();}
       }finally{sending=false;}
     }
     const timer=setInterval(()=>void sync(),1600);
     void sync();
-    return ()=>{active=false;clearInterval(timer);};
+    const reconnect=()=>void sync();
+    window.addEventListener('online',reconnect);
+    return ()=>{active=false;clearInterval(timer);window.removeEventListener('online',reconnect);};
   },[watch,slides]);
   const hideControls=running&&settings.autoplay&&!reduce&&!error&&idle;
   const wake=useCallback(()=>{
@@ -248,6 +261,20 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     return ()=>clearTimeout(idleTimer.current);
   },[wake,index,running]);
   useEffect(()=>{
+    if(following){
+      if(!active||pending!==null||(!spherePhoto&&slide.kind!=='route'))return;
+      let frame:number;
+      const tick=()=>{
+        const clock=watchClock.current;
+        if(clock?.slideId===slide.id){
+          const next=watchFraction(paused?{...clock,paused:true}:clock);
+          rotation.current=next;setFraction(next);
+        }
+        frame=requestAnimationFrame(tick);
+      };
+      frame=requestAnimationFrame(tick);
+      return ()=>cancelAnimationFrame(frame);
+    }
     const ms=duration(slide,settings,reduce);
     if(!ms||!running||(spherePhoto&&!sphereReady)) return;
     const turning=spherePhoto&&!reduce;
@@ -267,7 +294,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     };
     frame=requestAnimationFrame(tick);
     return ()=>cancelAnimationFrame(frame);
-  },[go,index,running,settings,slide,reduce,spherePhoto,sphereReady]);
+  },[go,index,running,settings,slide,reduce,spherePhoto,sphereReady,following,active,pending,paused]);
   useEffect(()=>{
     if(!videoElement) return;
     if(running&&(settings.autoplay||following)) void videoElement.play().catch(()=>{});
@@ -351,14 +378,17 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     if(document.fullscreenElement) void document.exitFullscreen();
     else void panel.current?.requestFullscreen?.().catch(()=>{});
   }
-  async function castToTv(){
-    const remote=videoElement?.remote;
-    if(slide.kind==='asset'&&slide.asset.type==='video'&&remote&&typeof remote.prompt==='function'){
-      try{await remote.prompt();setTvNotice('Kies je televisie of Chromecast om de video af te spelen.');return;}
-      catch(error){if((error as DOMException).name==='NotAllowedError')return;}
-    }
-    if(!document.fullscreenElement)fullscreen();setPresenting(true);
-    setTvNotice('Cast het browsertabblad via het menu van Chrome of Edge om het hele verhaal op de tv te tonen. Gebruik de pijltjes en OK op de afstandsbediening.');
+  function castToTv(){
+    setPresenting(true);
+    setTvNotice('Open Casten in het menu van Chrome of Edge en kies je tv. Cast het hele tabblad voor foto’s, video’s, 360° en kaarten. Gebruik de pijltjes en OK op de afstandsbediening.');
+  }
+  async function castVideo(){
+    try{await videoElement?.remote?.prompt();}
+    catch{setTvNotice('De video kon niet worden verbonden. Cast het hele tabblad of open de tv-link.');}
+  }
+  function closePlayer(){
+    if(watch?.leader&&!finished)void api('/watch/'+watch.id,'DELETE').catch(()=>{});
+    close();
   }
   function retry(){
     setError('');
@@ -381,7 +411,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         event.preventDefault();
         if(discuss){setDiscuss(false);commentButton.current?.focus();}
         else if(menu){focusMenuTrigger(menu);setMenu(undefined);}
-        else close();
+        else closePlayer();
         return;
       }
       if(event.key==='Tab'&&panel.current){
@@ -407,10 +437,10 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       if(event.code==='Space'&&!following){event.preventDefault();setPaused(value=>!value);}
     }}>
     <div className="story-bar">
-      <button className="icon-btn inverse" onClick={close} aria-label="Verhaal sluiten"><X aria-hidden="true" /></button>
+      <button className="icon-btn inverse" onClick={closePlayer} aria-label="Verhaal sluiten"><X aria-hidden="true" /></button>
       <div className="story-progress" role="progressbar" aria-label="Verhaalvoortgang" aria-valuenow={index+1} aria-valuemax={slides.length}><i style={{width:100*(index+1)/slides.length+'%'}}/></div>
       <button className="icon-btn inverse" disabled={following} onClick={()=>setMenu(menu==='chapters'?undefined:'chapters')} aria-label="Hoofdstukken" aria-expanded={menu==='chapters'}><List aria-hidden="true"/></button>
-      <button className="icon-btn inverse" onClick={()=>setMenu(menu==='time'?undefined:'time')} aria-label="Timer" aria-expanded={menu==='time'}><Clock3 aria-hidden="true"/></button>
+      <button className="icon-btn inverse" disabled={following} onClick={()=>setMenu(menu==='time'?undefined:'time')} aria-label="Timer" aria-expanded={menu==='time'}><Clock3 aria-hidden="true"/></button>
       {captionsVtt&&!finished&&<button className="icon-btn inverse" aria-pressed={captionsEnabled} aria-label="Ondertiteling" onClick={()=>setCaptionsEnabled(value=>!value)}><Captions aria-hidden="true"/></button>}
       <button className="icon-btn inverse fullscreen" onClick={fullscreen} aria-label="Volledig scherm"><Maximize aria-hidden="true"/></button>
       {comments&&!finished&&<button className="icon-btn inverse" aria-label="Reacties" ref={commentButton} aria-expanded={discuss} onClick={()=>{setMenu(undefined);setDiscuss(value=>!value);}}><MessageSquare aria-hidden="true"/></button>}
@@ -443,26 +473,27 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         onTouchEnd={event=>{if(tap.current===null)return;const dx=event.changedTouches[0].clientX-tap.current;tap.current=null;if(Math.abs(dx)>60)go(index+(dx<0?1:-1),dx<0);}}>
         {active&&slide.kind==='cover'&&<div className="slide-cover" style={url?{backgroundImage:'linear-gradient(0deg,#101614cf,#10161414),url("'+url+'")',backgroundPosition:slide.position}:{}}><h1>{slide.title}</h1><p>{slide.subtitle}</p></div>}
         {active&&slide.kind==='text'&&<article className="slide-copy"><h2>{slide.title}</h2><p>{slide.text}</p></article>}
-        {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} waypoints={slide.waypoints} styleURL={mapStyle} online={online} fraction={reduce||!settings.autoplay?1:fraction}/></Suspense>}
+        {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} waypoints={slide.waypoints} styleURL={mapStyle} online={online} fraction={reduce||!following&&!settings.autoplay?1:fraction}/></Suspense>}
         {active&&slide.kind==='places'&&<Suspense fallback={null}><PhotoPlaces key={slide.id} places={slide.places} styleURL={mapStyle} online={online}/></Suspense>}
         {active&&slide.kind==='asset'&&url&&<div className="slide-media" key={slide.id}>
-          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&settings.autoplay)void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
+          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'&&!following} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&(settings.autoplay||following))void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
           {slide.asset.type==='photo'&&<div className="story-photo"><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></div>}
           {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere url={url} video={false} phase={reduce?0:rotation.current} yaw={slide.asset.view?.yaw} interaction={setInteracting} onReady={setSphereReady}/></Suspense>}
           {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere url={url} video phase={0} yaw={slide.asset.view?.yaw} element={videoElement}/></Suspense><div className="video-tools">
-            <button className="icon-btn inverse" aria-label="Video starten of pauzeren" onClick={()=>videoElement.paused?void videoElement.play().catch(()=>{}):videoElement.pause()}><Play aria-hidden="true" size={17}/></button>
+            <button className="icon-btn inverse" aria-label="Video starten of pauzeren" disabled={following} onClick={()=>videoElement.paused?void videoElement.play().catch(()=>{}):videoElement.pause()}><Play aria-hidden="true" size={17}/></button>
             <button className="icon-btn inverse" aria-label="Geluid aan of uit" onClick={()=>setMuted(!muted)}>{muted?<VolumeX aria-hidden="true" size={17}/>:<Volume2 aria-hidden="true" size={17}/>}</button>
-            <button className="icon-btn inverse" aria-label="Tien seconden vooruit" onClick={()=>{videoElement.currentTime=Math.min(videoElement.duration||0,videoElement.currentTime+10);}}>+10</button>
+            <button className="icon-btn inverse" aria-label="Tien seconden vooruit" disabled={following} onClick={()=>{videoElement.currentTime=Math.min(videoElement.duration||0,videoElement.currentTime+10);}}>+10</button>
           </div></>}
+          {following&&slide.asset.type==='video'&&<div className="video-tools"><button className="icon-btn inverse" aria-label="Geluid aan of uit" onClick={()=>setMuted(!muted)}>{muted?<VolumeX aria-hidden="true" size={17}/>:<Volume2 aria-hidden="true" size={17}/>}</button></div>}
           {captionsVtt&&captionsEnabled&&captionLine&&<span className="video-captions">{captionLine}</span>}
           {slide.asset.caption&&<p>{slide.asset.caption}</p>}
         </div>}
         {(pending!==null||videoBuffer)&&!error&&<span className="quiet-load" aria-label="Laden"><LoaderCircle aria-hidden="true" size={20}/></span>}
-        {error&&<div className="story-error" role="alert"><p>{error}</p><button className="button light" onClick={retry}>Opnieuw proberen</button><button className="button ghost" onClick={close}>Terug</button></div>}
+        {error&&<div className="story-error" role="alert"><p>{error}</p><button className="button light" onClick={retry}>Opnieuw proberen</button><button className="button ghost" onClick={closePlayer}>Terug</button></div>}
       </div>}
     {discuss&&comments&&<section className="story-discussion" aria-label="Reacties bij deze dia"><h2>Reacties</h2>{comments(slide)}</section>}
-    {tvNotice&&<div className="tv-notice" role="status"><span>{tvNotice}</span><button className="icon-btn inverse" aria-label="TV-melding sluiten" onClick={()=>setTvNotice('')}><X size={16}/></button></div>}
-    {!finished&&!discuss&&<footer className="story-footer"><button className="icon-btn inverse" aria-label="Op televisie bekijken" title="Chromecast of televisie" onClick={()=>void castToTv()}><Cast aria-hidden="true"/></button><button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(presenting&&document.fullscreenElement||!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
+    {tvNotice&&<div className="tv-notice" role="status"><span>{tvNotice}</span>{slide.kind==='asset'&&slide.asset.type==='video'&&videoElement?.remote&&<button className="button ghost small" onClick={()=>void castVideo()}>Alleen video casten</button>}<button className="icon-btn inverse" aria-label="TV-melding sluiten" onClick={()=>setTvNotice('')}><X size={16}/></button></div>}
+    {!finished&&!discuss&&<footer className="story-footer"><button className="icon-btn inverse" aria-label="Op televisie bekijken" title="Chromecast of televisie" onClick={castToTv}><Cast aria-hidden="true"/></button><button className="icon-btn inverse" aria-label="Presentatiemodus" aria-pressed={presenting} onClick={()=>{if(presenting&&document.fullscreenElement||!presenting&&!document.fullscreenElement)fullscreen();setPresenting(!presenting);}}><Monitor aria-hidden="true"/></button><button className="icon-btn inverse" disabled={index===0||following} onClick={()=>go(index-1)} aria-label="Vorige dia"><ChevronLeft aria-hidden="true"/></button>
       <button className="icon-btn inverse" disabled={following} onClick={()=>setPaused(!paused)} aria-label={paused?'Hervatten':'Pauzeren'}>{paused?<Play aria-hidden="true" size={20}/>:<Pause aria-hidden="true" size={20}/>}</button>
       <button className="icon-btn inverse" disabled={following} onClick={()=>go(index+1,true)} aria-label="Volgende dia"><ChevronRight aria-hidden="true"/></button>
       {watch?.leader&&<button type="button" className="button ghost small" onClick={()=>void api('/watch/'+watch.id,'DELETE').then(close).catch(()=>setWatchNotice('De kijksessie kon niet worden beëindigd.'))}>Sessie stoppen</button>}

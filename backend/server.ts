@@ -489,7 +489,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const slides=visibleStory(trip);
       need(slides.some(slide=>slide.dayId),409,'Publiceer minstens één reisdag voordat je samen kijkt.');
       const roomId='w'+randomBytes(18).toString('base64url');
-      const value={id:roomId,tripId,leader:viewer.id,slideId:slides[0].id,paused:true,seconds:0,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString()};
+      const value={id:roomId,tripId,leader:viewer.id,slideId:slides[0].id,paused:true,seconds:0,fraction:0,durationMs:null,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString()};
       await create('settings',roomId,value,{scope:tripId,actor:viewer.id,state:'watch'});
       return json(res,value,201);
     }
@@ -505,7 +505,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         await remove('settings',entry.$id);
         return json(res,{ok:true});
       }
-      const input=await body(req,z.object({slideId:z.string().max(100),paused:z.boolean(),seconds:z.number().min(0).max(10800)}));
+      const input=await body(req,z.object({slideId:z.string().max(100),paused:z.boolean(),seconds:z.number().min(0).max(10800),fraction:z.number().min(0).max(1).optional(),durationMs:z.number().min(1).max(600000).nullable().optional()}));
       need(visibleStory(trip).some(slide=>slide.id===input.slideId),404,'Deze dia is niet meer beschikbaar.');
       const updated={...entry.value,...input,updatedAt:new Date().toISOString()};
       await update('settings',entry.$id,updated,{scope:trip.id,actor:viewer.id,state:'watch'});

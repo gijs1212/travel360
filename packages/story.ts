@@ -13,7 +13,11 @@ export type Settings = {autoplay:boolean; photoSeconds:number; reading:'slow'|'n
 export const defaultVideoPrefetchMiB=2;
 export const defaultRotationSpeed=12;
 export const togetherTextBudget=300;
-export type WatchState={id:string;tripId:string;leader:string;slideId:string;paused:boolean;seconds:number;updatedAt:string;expiresAt:string};
+export type WatchState={id:string;tripId:string;leader:string;slideId:string;paused:boolean;seconds:number;fraction?:number;durationMs?:number|null;updatedAt:string;expiresAt:string};
+export function watchFraction(state:WatchState,now=Date.now()){
+  const elapsed=state.paused||!state.durationMs?0:Math.min(3000,Math.max(0,now-Date.parse(state.updatedAt)))/state.durationMs;
+  return Math.max(0,Math.min(1,(state.fraction??0)+elapsed));
+}
 export const maxRotationSpeed=72;
 export const rotationSpeeds=[0,3,6,12,24,36,maxRotationSpeed];
 export const defaults: Settings = {autoplay:true,photoSeconds:5,reading:'normal',rotationDegreesPerSecond:defaultRotationSpeed};

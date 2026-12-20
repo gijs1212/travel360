@@ -591,3 +591,5 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
 
 .profile-photo.avatar-fallback{position:relative;display:grid;place-items:center;overflow:hidden;background:var(--sage);font-size:30px;font-weight:650;color:var(--text)}
 .profile-photo.avatar-fallback img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+
+.tv-options{display:grid;gap:12px;margin:12px 0}.tv-options>.surface{padding:0;border:0;box-shadow:none;background:transparent}.tv-options>.surface h2{margin-top:12px}.tv-notice{flex-wrap:wrap}

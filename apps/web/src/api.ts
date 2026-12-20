@@ -10,7 +10,7 @@ export class ApiError extends Error{
 
 export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
   if(typeof navigator!=='undefined'&&navigator.onLine===false)throw new ApiError(503,'Je bent offline.');
-  const timedRead=method==='GET'&&(path==='/feed'||path==='/account'||path==='/account/profile'||path.startsWith('/profiles/')||path.startsWith('/notifications'));
+  const timedRead=path.startsWith('/watch/')||method==='GET'&&(path==='/feed'||path==='/account'||path==='/account/profile'||path.startsWith('/profiles/')||path.startsWith('/notifications'));
   let response:Response,data;
   try{
     response=await fetch('/api/v1'+path,{method,headers:body===undefined?undefined:{'Content-Type':'application/json'},

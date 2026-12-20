@@ -1162,35 +1162,121 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   expect((await after.json()).revision).toBe(trip.revision);
 });
 
-test('een reisgenoot volgt twee dia’s in een gezamenlijke kijksessie',async({page,browser})=>{
+test('samen kijken synchroniseert dia’s, pauze, video en tv op hetzelfde account',async({page,browser})=>{
+  test.setTimeout(80000);
   const cloud=process.env.PW_CLOUD_URL;
   test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
-  const credentials=await readFile(resolve('work/testreis-account.json'),'utf8');
-  const login=await page.request.post(cloud+'/api/v1/account/login',{headers:{Origin:cloud!,'Content-Type':'application/json'},data:credentials});
-  expect(login.ok()).toBe(true);
-  const demo=await page.request.get(cloud+'/api/v1/trips/demo-texel-drie-dagen');
-  test.skip(demo.status()===404,'De bestaande demo is niet beschikbaar.');
-  await page.goto(cloud+'/reis/demo-texel-drie-dagen');
-  await page.getByRole('button',{name:'Samen kijken',exact:true}).click();
-  await page.getByRole('button',{name:'Kijksessie aanmaken'}).click();
-  const invite=page.getByLabel('Uitnodigingslink');
-  await expect(invite).toBeVisible();
-  const other=await browser.newContext();
+  const origin={Origin:cloud!};
+  const credentials={email:'watch-host-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()};
+  const registered=await page.request.post(cloud+'/api/v1/account/register',{headers:origin,data:{name:'Kijkhost',...credentials}});
+  expect(registered.ok()).toBe(true);
+  const host=await registered.json() as {id:string;name:string};
+  const other=await browser.newContext(),tvContext=await browser.newContext();
   try{
-    const newAccount=await other.request.post(cloud+'/api/v1/account/register',{headers:{Origin:cloud!},data:{name:'Medekijker',email:'watch-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()}});
-    expect(newAccount.ok()).toBe(true);
+    const registration=await other.request.post(cloud+'/api/v1/account/register',{headers:origin,data:{name:'Medekijker',email:'watch-guest-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()}});
+    expect(registration.ok()).toBe(true);
+    const title='Samen kijken '+crypto.randomUUID();
+    const created=await page.request.post(cloud+'/api/v1/trips',{headers:origin,data:{id:crypto.randomUUID(),title,ownerId:host.id,description:'',location:'',timeZone:'Europe/Amsterdam',status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:host.id,name:host.name,role:'owner'}],days:[]}});
+    expect(created.status()).toBe(201);
+    let trip=await created.json() as Trip;
+    const endpoint=cloud+'/api/v1/trips/'+trip.id;
+    const invitation=await page.request.post(endpoint+'/invitations',{headers:origin,data:{}});
+    expect(invitation.status()).toBe(201);
+    const {code}=await invitation.json();
+    expect((await other.request.post(cloud+'/api/v1/invitations/'+code+'/accept',{headers:origin,data:{}})).ok()).toBe(true);
+    trip=await (await page.request.get(endpoint)).json();
+    const mediaId=crypto.randomUUID();
+    const video=await readFile(resolve('tests/fixtures/texel/harbour.mp4'));
+    const upload=await page.request.put(endpoint+'/uploads/'+mediaId,{headers:{...origin,'Content-Type':'video/mp4','Content-Range':'bytes 0-'+(video.length-1)+'/'+video.length},data:video});
+    expect(upload.ok()).toBe(true);
+    const saved=await page.request.put(endpoint,{headers:origin,data:{...trip,published:true,days:[{id:crypto.randomUUID(),date:new Date().toISOString().slice(0,10),title:'Samen op reis',description:'',published:true,revision:1,routes:[{id:crypto.randomUUID(),source:'estimated',mode:'plane',points:[[4.8,53],[5.3,53.1]]}],activities:[{id:crypto.randomUUID(),title:'Video',description:'',authorId:host.id,media:[{id:mediaId,type:'video',mime:'video/mp4',caption:'Haven',status:'ready'}]}]}]}});
+    expect(saved.ok()).toBe(true);
+    await expect.poll(async()=> (await (await page.request.get(endpoint)).json()).days[0].activities[0].media[0].status,{timeout:20000}).toBe('ready');
+    await page.goto(cloud+'/reis/'+trip.id);
+    await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
+    await page.getByRole('button',{name:'Hele reis op tv afspelen'}).click();
+    await expect(page.locator('.story.presenting')).toBeVisible();
+    await expect(page.getByText(/Cast het tabblad/)).toBeVisible();
+    await page.getByRole('button',{name:'Verhaal sluiten',exact:true}).click();
+    await page.getByRole('button',{name:'Samen kijken',exact:true}).click();
+    await page.getByRole('button',{name:'Kijksessie aanmaken'}).click();
+    const invite=page.getByLabel('Uitnodigingslink');
+    await expect(invite).toBeVisible();
+    const roomUrl=await invite.inputValue();
+    const tvUrl=await page.getByLabel('Tv-link').inputValue();
+    const roomId=new URL(roomUrl).searchParams.get('samen')!;
+    const watchPath=cloud+'/api/v1/watch/'+roomId;
+    const anonymous=await request.newContext();
+    try{expect((await anonymous.get(watchPath)).status()).toBe(401);}finally{await anonymous.dispose();}
+    expect((await other.request.patch(watchPath,{headers:origin,data:{slideId:trip.id+':cover',paused:false,seconds:0}})).status()).toBe(403);
     const guest=await other.newPage();
-    await guest.goto(await invite.inputValue());
+    await guest.goto(roomUrl);
     await guest.getByRole('button',{name:'Sessie openen'}).click();
     await guest.getByRole('button',{name:'Samen kijken starten'}).click();
+    const tv=await tvContext.newPage();
+    await tv.goto(tvUrl);
+    const login=tv.getByRole('dialog').filter({has:tv.getByRole('heading',{name:'Inloggen',exact:true})});
+    await expect(login).toBeVisible();
+    await login.getByLabel('E-mailadres').fill(credentials.email);
+    await login.getByLabel('Wachtwoord',{exact:true}).fill(credentials.password);
+    await login.getByRole('button',{name:'Inloggen',exact:true}).click();
+    const hostPlayer=page.getByRole('dialog',{name:'Verhaalspeler'}),guestPlayer=guest.getByRole('dialog',{name:'Verhaalspeler'}),tvPlayer=tv.getByRole('dialog',{name:'Verhaalspeler'});
+    await expect(tvPlayer.locator('.slide-cover')).toBeVisible();
+    await expect(tvPlayer.getByRole('button',{name:'Volgende dia',exact:true})).toBeDisabled();
     await page.getByRole('button',{name:'Samen kijken starten'}).click();
-    const host=page.getByRole('dialog',{name:'Verhaalspeler'}),viewer=guest.getByRole('dialog',{name:'Verhaalspeler'});
-    await expect(viewer.getByRole('button',{name:'Volgende dia',exact:true})).toBeDisabled();
-    await host.getByRole('button',{name:'Volgende dia',exact:true}).click();
-    await expect(viewer.getByRole('progressbar')).toHaveAttribute('aria-valuenow','2',{timeout:10000});
-    await host.getByRole('button',{name:'Sessie stoppen'}).click();
-    await expect(viewer.getByText('Deze kijksessie is gestopt.')).toBeVisible({timeout:8000});
-  }finally{await other.close();}
+    await expect(hostPlayer.getByRole('button',{name:'Pauzeren',exact:true})).toBeVisible();
+    await hostPlayer.getByRole('button',{name:'Pauzeren',exact:true}).click();
+    const progress=async(number:string)=>{
+      await expect(guestPlayer.getByRole('progressbar')).toHaveAttribute('aria-valuenow',number,{timeout:8000});
+      await expect(tvPlayer.getByRole('progressbar')).toHaveAttribute('aria-valuenow',number,{timeout:8000});
+    };
+    await progress('1');
+    await hostPlayer.getByRole('button',{name:'Volgende dia',exact:true}).click();
+    await progress('2');
+    await expect(guestPlayer.getByRole('button',{name:'Hervatten',exact:true})).toBeDisabled();
+    await other.setOffline(true);
+    await expect(guestPlayer.getByText('Verbinding met de kijksessie herstellen…')).toBeVisible({timeout:8000});
+    await hostPlayer.getByRole('button',{name:'Volgende dia',exact:true}).click();
+    await expect(tvPlayer.getByRole('progressbar')).toHaveAttribute('aria-valuenow','3',{timeout:8000});
+    await expect(guestPlayer.getByRole('progressbar')).toHaveAttribute('aria-valuenow','2');
+    await other.setOffline(false);
+    await progress('3');
+    await expect(tvPlayer.locator('.route-frame')).toBeVisible();
+    await hostPlayer.getByRole('button',{name:'Hervatten',exact:true}).click();
+    await expect.poll(async()=> (await (await page.request.get(watchPath)).json()).fraction,{timeout:6000}).toBeGreaterThan(0);
+    await hostPlayer.getByRole('button',{name:'Pauzeren',exact:true}).click();
+    await hostPlayer.getByRole('button',{name:'Volgende dia',exact:true}).click();
+    await progress('4');
+    const masterVideo=hostPlayer.locator('video.regular-video');
+    await expect.poll(()=>masterVideo.evaluate((video:HTMLVideoElement)=>video.readyState)).toBeGreaterThanOrEqual(1);
+    await masterVideo.evaluate((video:HTMLVideoElement)=>{video.currentTime=2;});
+    for(const follower of [guestPlayer,tvPlayer]){
+      const target=follower.locator('video.regular-video');
+      await expect.poll(async()=>Math.abs(await target.evaluate((video:HTMLVideoElement)=>video.currentTime)-2),{timeout:8000}).toBeLessThan(0.6);
+    }
+    await masterVideo.evaluate((video:HTMLVideoElement)=>{video.currentTime=1;});
+    for(const follower of [guestPlayer,tvPlayer]){
+      await expect.poll(async()=>Math.abs(await follower.locator('video.regular-video').evaluate((video:HTMLVideoElement)=>video.currentTime)-1),{timeout:8000}).toBeLessThan(0.35);
+      await expect(follower.getByRole('button',{name:'Geluid aan of uit'})).toBeVisible();
+    }
+    await hostPlayer.getByRole('button',{name:'Sessie stoppen'}).click();
+    await expect(guestPlayer.getByText('Deze kijksessie is gestopt.')).toBeVisible({timeout:8000});
+    await expect(tvPlayer.getByText('Deze kijksessie is gestopt.')).toBeVisible({timeout:8000});
+    expect((await other.request.get(watchPath)).status()).toBe(404);
+    await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
+    await page.getByRole('button',{name:'Tv-sessie aanmaken'}).click();
+    const screenLink=await page.getByLabel('Tv-link').inputValue();
+    await page.evaluate(()=>{
+      Object.defineProperty(window,'PresentationRequest',{configurable:true,value:class {
+        constructor(public url:string){}
+        async start(){(window as Window&{testPresentationUrl?:string}).testPresentationUrl=this.url;return {};}
+      }});
+    });
+    await page.getByRole('button',{name:'Verbinden met scherm'}).click();
+    await expect(hostPlayer).toBeVisible();
+    expect(await page.evaluate(()=>(window as Window&{testPresentationUrl?:string}).testPresentationUrl)).toBe(screenLink);
+    await hostPlayer.getByRole('button',{name:'Sessie stoppen'}).click();
+  }finally{await other.close();await tvContext.close();}
 });
 
 

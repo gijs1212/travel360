@@ -2,7 +2,7 @@ import {deepEqual,equal,ok} from 'node:assert/strict';
 import {test} from 'node:test';
 import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,canRead,companionEdits,companionChangesAllowed,tripContent,forViewer,trip,type Trip} from '../packages/domain.ts';
 import {mergeTrip} from '../packages/merge.ts';
-import {defaults,duration,paginate,prefetchWindow,story,unseenStory,type Progress,type Slide} from '../packages/story.ts';
+import {defaults,duration,paginate,prefetchWindow,story,unseenStory,watchFraction,type Progress,type Slide} from '../packages/story.ts';
 import {manifest} from '../packages/archive.ts';
 import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIndex} from '../packages/route.ts';
 import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
@@ -295,3 +295,11 @@ test('een verplaatste of verwijderde foto krijgt na conflictoplossing hoogstens 
   deepEqual(mergeTrip(base,mine,deletedDay,{'reis.days[one]':'mine'}).trip.days.map(day=>day.id),['one','two']);
 });
 
+
+test('kijkvoortgang volgt de klok van de host en blijft staan bij pauze',()=>{
+  const state={id:'room',tripId:'trip',leader:'owner',slideId:'day:route',paused:false,seconds:0,fraction:.3,durationMs:10000,updatedAt:'2026-01-01T10:00:00Z',expiresAt:'2026-01-01T12:00:00Z'};
+  equal(watchFraction(state,Date.parse('2026-01-01T10:00:02Z')),.5);
+  equal(watchFraction({...state,paused:true},Date.parse('2026-01-01T10:00:02Z')),.3);
+  equal(watchFraction({...state,durationMs:null},Date.parse('2026-01-01T10:00:02Z')),.3);
+  equal(watchFraction({...state,fraction:.9},Date.parse('2026-01-01T10:00:02Z')),1);
+});
