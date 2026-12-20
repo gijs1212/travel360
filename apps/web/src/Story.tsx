@@ -6,6 +6,7 @@ import {ArrowLeft,Bookmark,Cast,Captions,ChevronLeft,ChevronRight,Clock3,List,Lo
 import {defaultRotationSpeed,defaultVideoPrefetchMiB,duration,prefetchWindow,rotationSpeeds,watchFraction,type Settings,type Slide,type WatchState} from '../../../packages/story.ts';
 import {api,ApiError} from './api.ts';
 import {connection} from './network.ts';
+import type {SphereControls,SphereView} from './Sphere.tsx';
 import {bufferedLoader,videoMaster,warmVideo,type BufferedSegment} from './video-prefetch.ts';
 const RouteView=lazy(()=>import('./RouteView.tsx').then(module=>({default:module.RouteView})));
 const PhotoPlaces=lazy(()=>import('./PhotoPlaces.tsx').then(module=>({default:module.PhotoPlaces})));
@@ -55,6 +56,10 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const idleTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const elapsedSlide=useRef(0);
   const rotation=useRef(0);
+  const sphere=useRef<SphereControls>(null);
+  const camera=useRef<SphereView|null>(null);
+  const [remoteCamera,setRemoteCamera]=useState<{slideId:string;view:SphereView|null}>();
+  const nativeApp=!!(window as Window&{ReactNativeWebView?:unknown}).ReactNativeWebView;
   const panel=useRef<HTMLDivElement>(null);
   const tap=useRef<number|null>(null);
   const transition=useRef<ViewTransition|undefined>(undefined);
@@ -91,7 +96,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     resolve(target).then(location=>{
       if(!current) return;
       const showSlide=()=>{
-        clipEnded.current=false;setVideoEnded(false);
+        clipEnded.current=false;setVideoEnded(false);camera.current=null;
         elapsedSlide.current=0;rotation.current=0;setFraction(0);setURL(location);setIndex(pending);setActive(true);setPending(null);
         setSphereReady(false);setInteracting(false);
         setVideoBuffer(target.kind==='asset'&&videoOptions.includes(target.asset.type));
@@ -226,7 +231,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
       try{
         if(watch.leader){
           if(!current.active)return;
-          await api('/watch/'+watch.id,'PATCH',{slideId:current.slideId,paused:current.paused||(current.video?.paused??false),seconds:current.video?.currentTime??0,fraction:current.fraction,durationMs:current.durationMs});
+          await api('/watch/'+watch.id,'PATCH',{slideId:current.slideId,paused:current.paused||(current.video?.paused??false),seconds:current.video?.currentTime??0,fraction:current.fraction,durationMs:current.durationMs,camera:camera.current});
         }else{
           const remote=await api<WatchState>(watch.receiver?'/tv/watch':'/watch/'+watch.id);
           if(!active)return;
@@ -234,6 +239,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
           if(target<0){setWatchNotice('De reis is gewijzigd. Open de kijksessie opnieuw.');setPaused(true);return;}
           const stale=!remote.paused&&Date.now()-Date.parse(remote.updatedAt)>10000;
           watchClock.current={...remote,paused:remote.paused||stale};
+          if(watch.receiver)setRemoteCamera({slideId:remote.slideId,view:remote.camera??null});
           setPaused(remote.paused||stale);
           if(stale){setWatchNotice('Wachten op de host…');return;}
           if(target!==current.index||current.pending!==null&&current.pending!==target){
@@ -305,9 +311,9 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   },[go,index,running,settings,slide,reduce,spherePhoto,sphereReady,following,active,pending,paused]);
   useEffect(()=>{
     if(!videoElement) return;
-    if(running&&!clipEnded.current&&(settings.autoplay||following)) void videoElement.play().catch(()=>{});
+    if(running&&!clipEnded.current) void videoElement.play().catch(()=>{});
     else videoElement.pause();
-  },[running,settings.autoplay,videoElement,following]);
+  },[running,videoElement]);
   useEffect(()=>{
     if(!posterKey||!posterId)return;
     let active=true;
@@ -424,6 +430,12 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         return;
       }
       if(pairTV)return;
+      if(nativeApp&&sphere.current&&!menu&&!discuss&&!((event.target as HTMLElement).closest('input,select,textarea'))){
+        const step=Math.PI/18;
+        const turns:Record<string,[number,number]>={ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,step],ArrowDown:[0,-step]};
+        const turn=turns[event.key];
+        if(turn){event.preventDefault();sphere.current.turn(...turn);return;}
+      }
       if(presenting&&!menu&&!discuss&&!((event.target as HTMLElement).closest('input,select,textarea'))){
         if(event.key==='ArrowRight'||event.key==='ArrowLeft'){event.preventDefault();go(index+(event.key==='ArrowRight'?1:-1),event.key==='ArrowRight');return;}
         if(event.key==='ArrowUp'||event.key==='ArrowDown'){
@@ -478,10 +490,10 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
         {active&&slide.kind==='route'&&<Suspense fallback={null}><RouteView key={slide.id} routes={slide.routes} waypoints={slide.waypoints} styleURL={mapStyle} online={online} fraction={reduce||!following&&!settings.autoplay?1:fraction}/></Suspense>}
         {active&&slide.kind==='places'&&<Suspense fallback={null}><PhotoPlaces key={slide.id} places={slide.places} styleURL={mapStyle} online={online}/></Suspense>}
         {active&&slide.kind==='asset'&&url&&<div className="slide-media" key={slide.id}>
-          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'&&!following} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&!clipEnded.current&&(settings.autoplay||following))void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
+          {isVideo&&<video key={videoRetry} ref={setVideoElement} aria-label={slide.asset.alt||slide.asset.caption||slide.title} className={(slide.asset.type==='video360'?'sphere-video':'regular-video')+(clip?.rotation===90||clip?.rotation===270?' quarter-turn':'')} style={slide.asset.type==='video'&&clip?.rotation?{transform:`rotate(${clip.rotation}deg)`}:undefined} poster={poster&&poster.key===posterKey?poster.url:undefined} controls={slide.asset.type==='video'&&!following} playsInline muted={muted} onLoadedMetadata={event=>startClip(event.currentTarget)} onSeeking={event=>startClip(event.currentTarget)} onTimeUpdate={event=>watchClip(event.currentTarget)} onCanPlay={event=>{setVideoBuffer(false);if(running&&!clipEnded.current)void event.currentTarget.play().catch(()=>{});}} onWaiting={()=>setVideoBuffer(true)} onEnded={endVideo} onError={()=>setError('Deze video kan niet worden afgespeeld.')}/>}
           {slide.asset.type==='photo'&&<div className="story-photo"><img src={url} alt={slide.asset.alt||slide.asset.caption||slide.title}/></div>}
-          {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere url={url} video={false} phase={reduce?0:rotation.current} yaw={slide.asset.view?.yaw} interaction={setInteracting} onReady={setSphereReady}/></Suspense>}
-          {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere url={url} video phase={0} yaw={slide.asset.view?.yaw} element={videoElement}/></Suspense><div className="video-tools">
+          {slide.asset.type==='photo360'&&<Suspense fallback={null}><Sphere ref={sphere} view={remoteCamera?.slideId===slide.id?remoteCamera.view:undefined} onView={view=>{camera.current=view;}} url={url} video={false} phase={reduce?0:rotation.current} yaw={slide.asset.view?.yaw} interaction={setInteracting} onReady={setSphereReady}/></Suspense>}
+          {slide.asset.type==='video360'&&videoElement&&<><Suspense fallback={null}><Sphere ref={sphere} view={remoteCamera?.slideId===slide.id?remoteCamera.view:undefined} onView={view=>{camera.current=view;}} url={url} video phase={0} yaw={slide.asset.view?.yaw} element={videoElement}/></Suspense><div className="video-tools">
             <button className="icon-btn inverse" aria-label="Video starten of pauzeren" disabled={following} onClick={()=>videoElement.paused?void videoElement.play().catch(()=>{}):videoElement.pause()}><Play aria-hidden="true" size={17}/></button>
             <button className="icon-btn inverse" aria-label="Geluid aan of uit" onClick={()=>setMuted(!muted)}>{muted?<VolumeX aria-hidden="true" size={17}/>:<Volume2 aria-hidden="true" size={17}/>}</button>
             <button className="icon-btn inverse" aria-label="Tien seconden vooruit" disabled={following} onClick={()=>{videoElement.currentTime=Math.min(videoElement.duration||0,videoElement.currentTime+10);}}>+10</button>

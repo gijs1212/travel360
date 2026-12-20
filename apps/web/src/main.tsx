@@ -153,6 +153,7 @@ function Empty({type,action}:{type:'trips'|'local'|'search';action?:()=>void}){
 
 function App(){
   const [page,setPage]=useState<Page>(()=>readLocation().page);
+  const [pageRefresh,setPageRefresh]=useState(0);
   const [library,setLibrary]=useState<Entry[]>([]);
   const [feed,setFeed]=useState<Feed>({trips:[],progress:{}});
   const [account,setAccount]=useState<AccountData>();
@@ -310,7 +311,7 @@ function App(){
   },[account?.id,prefs.backgroundUploads,prefs.uploadPolicy,refreshCloud]);
   useEffect(()=>{
     const uid=account?.id;
-    if(!uid||page!=='home'||active||profileUID)return;
+    if(!uid||page!=='home'||active||profileUID||offline)return;
     let current=true;
     const refresh=async()=>{
       if(current)setConnectionError('');
@@ -325,7 +326,7 @@ function App(){
     void refresh();
     window.addEventListener('focus',refresh);
     return ()=>{current=false;window.removeEventListener('focus',refresh);};
-  },[account?.id,page,active?.key,connectionKind,profileUID]);
+  },[account?.id,page,active?.key,connectionKind,profileUID,offline,pageRefresh]);
   useEffect(()=>{
     if(!account)return;
     let active=true;
@@ -337,6 +338,7 @@ function App(){
   },[account?.id]);
   useEffect(()=>{
     if(page!=='search'||query.trim().length<2&&!searchDate&&!searchTag){setRemoteSearch([]);setPeople([]);return;}
+    if(offline)return;
     let current=true;
     const timeout=setTimeout(()=>{
       const filters=new URLSearchParams({q:query});
@@ -345,14 +347,14 @@ function App(){
       void api<{trips:Trip[];people:{uid:string;name:string;following:boolean;blocked:boolean}[]}>('/search?'+filters).then(result=>{if(current){setRemoteSearch(result.trips);setPeople(result.people);}}).catch(()=>{});
     },220);
     return ()=>{current=false;clearTimeout(timeout);};
-  },[page,query,searchDate,searchTag]);
+  },[page,query,searchDate,searchTag,offline,pageRefresh]);
   useEffect(()=>{
     if(!account){setSaved({favorites:[],recent:[]});return;}
-    if(playing||page!=='home'&&!active)return;
+    if(offline||playing||page!=='home'&&!active)return;
     let current=true;
     void api<typeof saved>('/saved').then(value=>{if(current&&Array.isArray(value.favorites)&&Array.isArray(value.recent))setSaved(value);}).catch(()=>{});
     return ()=>{current=false;};
-  },[account?.id,page,active?.key,playing]);
+  },[account?.id,page,active?.key,playing,offline,pageRefresh]);
   useEffect(()=>{if(!notice)return;const timeout=setTimeout(()=>setNotice(''),5000);return ()=>clearTimeout(timeout);},[notice]);
   useEffect(()=>{if(offline)setInboxProblem('');},[offline]);
   useEffect(()=>{
@@ -396,7 +398,10 @@ function App(){
       window.scrollTo(0,0);
     }
     resetDetail();setPage(next);
-  },[resetDetail]);
+    setPageRefresh(value=>value+1);
+    void refreshLocal().catch(()=>setProblem('Lokale opslag is niet beschikbaar.'));
+    if(navigator.onLine)void reconnect();
+  },[resetDetail,refreshLocal,reconnect]);
   function open(item:Item){
     navigation.current++;
     const path=item.local?'/bibliotheek/'+item.key:cloudTripPath(item.trip);
@@ -1050,7 +1055,7 @@ function App(){
           </>}
           {page==='privacy'&&<PrivacyPage deleteAccount={()=>navigate('deleteAccount')}/>}
           {page==='deleteAccount'&&<DeleteAccountPage account={!!account} signIn={()=>setAuth(true)} signedOut={signedOut}/>}
-          {page==='settings'&&<section className="settings-page" aria-labelledby="settings-heading">
+          {page==='settings'&&<section key={pageRefresh} className="settings-page" aria-labelledby="settings-heading">
             <header className="welcome settings-heading"><div><h1 id="settings-heading">Instellingen</h1></div>
               <span className="settings-connection" data-connected={online&&!offline&&cloudIssue===''} role="status">
                 {online&&!offline?<Wifi size={16} aria-hidden="true"/>:<WifiOff size={16} aria-hidden="true"/>}

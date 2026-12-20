@@ -1,11 +1,23 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useImperativeHandle,useRef,useState,type Ref} from 'react';
 import * as THREE from 'three';
 
-export function Sphere({url,video,phase,element,interaction,onReady,yaw=0}:{url:string;video:boolean;phase:number;element?:HTMLVideoElement;interaction?:(active:boolean)=>void;onReady?:(ready:boolean)=>void;yaw?:number}){
+export type SphereView={yaw:number;pitch:number};
+export type SphereControls={turn:(yaw:number,pitch:number)=>void};
+export function Sphere({url,video,phase,element,interaction,onReady,yaw=0,view,onView,ref}:{url:string;video:boolean;phase:number;element?:HTMLVideoElement;interaction?:(active:boolean)=>void;onReady?:(ready:boolean)=>void;yaw?:number;view?:SphereView|null;onView?:(view:SphereView)=>void;ref?:Ref<SphereControls>}){
   const host=useRef<HTMLDivElement>(null);
   const target=useRef({yaw:yaw*Math.PI/180,pitch:0,fov:72,phase,drag:null as {x:number;y:number}|null});
   const [failed,setFailed]=useState(false);
   target.current.phase=phase;
+  useEffect(()=>{
+    if(view){target.current.yaw=view.yaw;target.current.pitch=view.pitch;}
+  },[view?.yaw,view?.pitch]);
+  function turn(yaw:number,pitch:number){
+    const state=target.current;
+    state.yaw=(state.yaw+yaw)%(2*Math.PI);
+    state.pitch=Math.max(-1.48,Math.min(1.48,state.pitch+pitch));
+    onView?.({yaw:state.yaw,pitch:state.pitch});
+  }
+  useImperativeHandle(ref,()=>({turn}));
   useEffect(()=>{
     if(!host.current) return;
     const container=host.current;
@@ -49,8 +61,7 @@ export function Sphere({url,video,phase,element,interaction,onReady,yaw=0}:{url:
     onPointerMove={event=>{
       const state=target.current;
       if(!state.drag) return;
-      state.yaw-=(event.clientX-state.drag.x)*.006;
-      state.pitch=Math.max(-1.48,Math.min(1.48,state.pitch+(event.clientY-state.drag.y)*.006));
+      turn(-(event.clientX-state.drag.x)*.006,(event.clientY-state.drag.y)*.006);
       state.drag={x:event.clientX,y:event.clientY};
     }}
     onLostPointerCapture={()=>{target.current.drag=null;interaction?.(false);}}
@@ -60,8 +71,7 @@ export function Sphere({url,video,phase,element,interaction,onReady,yaw=0}:{url:
       const commands:Record<string,[number,number]>={a:[-.15,0],d:[.15,0],w:[0,.12],s:[0,-.12]};
       const move=commands[event.key.toLowerCase()];
       if(!move) return;
-      event.stopPropagation(); target.current.yaw+=move[0];
-      target.current.pitch=Math.max(-1.48,Math.min(1.48,target.current.pitch+move[1]));
+      event.preventDefault();event.stopPropagation();turn(...move);
     }}>
     {failed&&<p role="alert">Deze 360°-weergave vereist WebGL.</p>}
   </div>;

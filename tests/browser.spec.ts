@@ -35,6 +35,23 @@ async function removeFixture(client:APIRequestContext,origin:string,id:string){
   expect((await client.delete(origin+'/api/v1/trash/'+id,{headers,data:{confirmation:trip.title}})).ok()).toBe(true);
 }
 
+test('Herhaald klikken op navigatie vernieuwt de reisgegevens',async({page})=>{
+  let requests=0;
+  await page.route('**/api/v1/feed',route=>{
+    requests++;
+    return route.fulfill({json:{trips:[],progress:{},configured:true}});
+  });
+  await page.route('**/api/v1/account',route=>route.fulfill({status:401,json:{message:'Niet aangemeld'}}));
+  await page.goto('/');
+  await expect.poll(()=>requests).toBeGreaterThan(0);
+  const navigation=page.getByRole('navigation',{name:'Hoofdnavigatie'});
+  for(const name of ['Overzicht','Overzicht','Mijn reizen','Mijn reizen','Bibliotheek','Bibliotheek']){
+    const response=page.waitForResponse(response=>response.url().endsWith('/api/v1/feed')&&response.ok());
+    await navigation.getByRole('button',{name,exact:true}).click();
+    await response;
+  }
+});
+
 test('PWA manifest, iconen en offline shell zijn installeerbaar',async()=>{
   const directory=await mkdtemp(resolve('work/pwa-profile-'));
   const context=await chromium.launchPersistentContext(directory,{channel:process.env.PW_BROWSER_CHANNEL||undefined,headless:true});
@@ -734,6 +751,7 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await player.getByRole('button',{name:'Presentatiemodus'}).click();
   await expect(player.locator('video.regular-video')).toHaveAttribute('poster',/^blob:/u);
   await expect.poll(()=>player.locator('video').evaluate(video=>(video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
+  await expect.poll(()=>player.locator('video.regular-video').evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(0);
   const failedVideo=await player.locator('video.regular-video').elementHandle();
   await failedVideo!.dispatchEvent('error');
   await player.getByRole('button',{name:'Opnieuw proberen'}).click();
@@ -768,6 +786,16 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   const before=await panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime);
   await expect.poll(()=>panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(before);
   await page.mouse.up();
+  // The Android bridge enables remote arrows without changing the slide.
+  await page.evaluate(()=>Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage(){}},configurable:true}));
+  await player.getByRole('button',{name:'Timer',exact:true}).click();
+  await page.keyboard.press('Escape');
+  const slideNumber=await player.getByRole('progressbar').getAttribute('aria-valuenow');
+  await player.getByRole('group',{name:/360 graden/}).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowUp');
+  await expect(player.getByRole('progressbar')).toHaveAttribute('aria-valuenow',slideNumber!);
+  await expect(panoramicVideo).toBeVisible();
   await panoramicVideo.dispatchEvent('ended');
   await page.waitForTimeout(700);
   await expect(panoramicVideo).toBeVisible();

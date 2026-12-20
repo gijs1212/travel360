@@ -552,7 +552,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         await remove('settings',entry.$id);
         return json(res,{ok:true});
       }
-      const input=await body(req,z.object({slideId:z.string().max(100),paused:z.boolean(),seconds:z.number().min(0).max(10800),fraction:z.number().min(0).max(1).optional(),durationMs:z.number().min(1).max(600000).nullable().optional()}));
+      const input=await body(req,z.object({slideId:z.string().max(100),paused:z.boolean(),seconds:z.number().min(0).max(10800),fraction:z.number().min(0).max(1).optional(),durationMs:z.number().min(1).max(600000).nullable().optional(),camera:z.object({yaw:z.number().min(-2*Math.PI).max(2*Math.PI),pitch:z.number().min(-1.48).max(1.48)}).nullable().optional()}));
       need(visibleStory(trip).some(slide=>slide.id===input.slideId),404,'Deze dia is niet meer beschikbaar.');
       const updated={...entry.value,...input,updatedAt:new Date().toISOString()};
       await update('settings',entry.$id,updated,{scope:trip.id,actor:viewer.id,state:'watch'});
