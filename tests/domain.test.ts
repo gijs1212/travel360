@@ -4,7 +4,7 @@ import {canManage,canRead,companionEdits,forViewer,trip,type Trip} from '../pack
 import {mergeTrip} from '../packages/merge.ts';
 import {defaults,duration,paginate,prefetchWindow,story,unseenStory,type Progress,type Slide} from '../packages/story.ts';
 import {manifest} from '../packages/archive.ts';
-import {distance,interpolate,prepareRoute,routePlayback,routePosition} from '../packages/route.ts';
+import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIndex} from '../packages/route.ts';
 import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
 import {roadNetwork} from '../backend/road-matching.ts';
 
@@ -45,6 +45,21 @@ test('verhaalvolgorde behoudt ieder media-item en slaat lege dia’s over',()=>{
   deepEqual(queue.map(slide=>slide.kind),['cover','cover','route','text','text','asset','asset','asset','asset','cover']);
   deepEqual(queue.filter(slide=>slide.kind==='asset').map(slide=>slide.asset.type),['photo','video','photo360','video360']);
   equal(new Set(queue.map(slide=>slide.id)).size,queue.length);
+});
+test('handmatig gekozen locaties springen in volgorde, ook als de geschatte route extra bochten bevat',()=>{
+  const base=journey();
+  const day=base.days[0];
+  const coordinates:[number,number][]=[[-21.9,64],[-21.8,64.1],[-21.7,64.2]];
+  const manual={places:['Haven','Centrum','Hotel'],coordinates,mode:'car' as const};
+  const item={...day,manualRoute:manual,routes:[{...day.routes[0],source:'estimated' as const,points:[coordinates[0],[-21.85,64.05] as [number,number],...coordinates.slice(1)]}]};
+  const slide=story({...base,days:[item]}).find(slide=>slide.kind==='route');
+  ok(slide);
+  deepEqual(slide.waypoints?.map(stop=>stop.point),coordinates);
+  deepEqual([0,.2,.34,.65,.67,1].map(progress=>waypointIndex(3,progress)),[0,0,1,1,2,2]);
+  const single=story({...base,days:[{...item,routes:[],manualRoute:{...manual,places:['Haven'],coordinates:[coordinates[0]]}}]}).find(slide=>slide.kind==='route');
+  ok(single);
+  equal(single.waypoints?.length,1);
+  equal(waypointIndex(1,1),0);
 });
 test('timer volgt fotoduur, paginering, taal en werkelijk video-einde',()=>{
   const text:Slide={id:'a',tripId:'b',kind:'text',title:'Kust',text:Array(29).fill('water').join(' ')};

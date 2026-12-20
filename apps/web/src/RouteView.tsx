@@ -2,7 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {Map,Marker,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import {MapPin,MoveUpRight} from 'lucide-react';
 import type {Route} from '../../../packages/domain.ts';
-import {nearLongitude,prepareRoute,routePlayback} from '../../../packages/route.ts';
+import {type manualWaypoints,nearLongitude,prepareRoute,routePlayback,waypointIndex} from '../../../packages/route.ts';
 import {nl} from './nl.ts';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -22,7 +22,7 @@ export const developmentMap:StyleSpecification={
   layers:[{id:'osm',type:'raster',source:'osm'}],
 };
 type Stop={id:string;title:string;point:[number,number]};
-export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}:{routes:Route[];styleURL?:string;online?:boolean;fraction?:number;stops?:Stop[];openStop?:(id:string)=>void}){
+export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,waypoints}:{routes:Route[];waypoints?:ReturnType<typeof manualWaypoints>;styleURL?:string;online?:boolean;fraction?:number;stops?:Stop[];openStop?:(id:string)=>void}){
   const element=useRef<HTMLDivElement>(null);
   const map=useRef<Map|null>(null);
   const [ready,setReady]=useState(false);
@@ -44,7 +44,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
   useEffect(()=>{
     if(fraction!==undefined||reducedMotion||(showMap&&!ready))return;
     const start=performance.now();
-    const duration=Math.min(16000,7500+(routes.length-1)*2500);
+    const duration=waypoints?.length?Math.max(5000,waypoints.length*2500):Math.min(16000,7500+(routes.length-1)*2500);
     let frame:number;
     const tick=(now:number)=>{
       const progress=Math.min(1,(now-start)/duration);
@@ -53,7 +53,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
     };
     frame=requestAnimationFrame(tick);
     return ()=>cancelAnimationFrame(frame);
-  },[fraction,reducedMotion,showMap,ready,routes]);
+  },[fraction,reducedMotion,showMap,ready,routes,waypoints]);
   const prepared=useMemo(()=>{
     let last:number|undefined;
     return routes.map(route=>{
@@ -66,9 +66,10 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
       return {...current,points};
     });
   },[routes]);
+  const manualPoints=useMemo(()=>waypoints?.map(({point})=>[nearLongitude(point[0],prepared[0]?.points[0][0]??waypoints[0].point[0]),point[1]] as [number,number]),[waypoints,prepared]);
   const project=useMemo(()=>{
     let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
-    for(const route of prepared)for(const [longitude,latitude] of route.points){
+    for(const points of [...prepared.map(route=>route.points),manualPoints??[]])for(const [longitude,latitude] of points){
       west=Math.min(west,longitude);east=Math.max(east,longitude);
       south=Math.min(south,latitude);north=Math.max(north,latitude);
     }
@@ -80,11 +81,11 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
       500+(longitude-longitudeCenter)*longitudeScale*scale,
       280-(latitude-latitudeCenter)*scale,
     ];
-  },[prepared]);
+  },[prepared,manualPoints]);
   useEffect(()=>{
     if(!showMap||!mapStyle||!element.current) return;
     let instance:Map;
-    try{instance=new Map({container:element.current,style:mapStyle,center:prepared[0].points[0],zoom:prepared[0].zoom,
+    try{instance=new Map({container:element.current,style:mapStyle,center:manualPoints?.[0]??prepared[0].points[0],zoom:manualPoints?.length?12:prepared[0].zoom,
       interactive:false,attributionControl:{compact:false},cancelPendingTileRequestsWhileZooming:false});}
     catch{setFailed(true);return;}
     map.current=instance;
@@ -97,11 +98,12 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
       setReady(true);
     });
     return ()=>{clearTimeout(timeout);setReady(false);instance.remove();map.current=null;};
-  },[prepared,mapStyle,showMap]);
+  },[prepared,manualPoints,mapStyle,showMap]);
   const progress=fraction??(reducedMotion?1:routeProgress);
-  const frame=useMemo(()=>routePlayback(prepared,progress),[prepared,progress]);
+  const stopIndex=manualPoints?.length?waypointIndex(manualPoints.length,progress):undefined;
+  const frame=useMemo(()=>stopIndex!==undefined?{segment:0,center:manualPoints![stopIndex],zoom:12,inGap:false,points:prepared[0]?.points??[]}:routePlayback(prepared,progress),[prepared,progress,manualPoints,stopIndex]);
   const {segment,center,zoom,inGap}=frame;
-  const displayed=useMemo(()=>[...prepared.slice(0,segment).map(route=>route.points),frame.points],[prepared,segment,frame.points]);
+  const displayed=useMemo(()=>manualPoints?.length?prepared.map(route=>route.points):[...prepared.slice(0,segment).map(route=>route.points),frame.points],[prepared,segment,frame.points,manualPoints]);
   useEffect(()=>{
     if(!ready||!map.current) return;
     const instance=map.current;
@@ -110,14 +112,15 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
     instance.jumpTo({center,zoom});
   },[ready,displayed,center,zoom]);
   const current=routes[segment];
-  const matchLabel=current.networkMatch==='full'?current.mode==='train'?'Volgt het spoor':'Volgt wegen en paden':
-    current.networkMatch==='partial'?'Deels gekoppeld aan de kaart':undefined;
-  const a=current.points[0];
-  const b=current.points.at(-1)??a;
+  const matchLabel=current?.networkMatch==='full'?current.mode==='train'?'Volgt het spoor':'Volgt wegen en paden':
+    current?.networkMatch==='partial'?'Deels gekoppeld aan de kaart':undefined;
+  const a=current?.points[0]??center;
+  const b=current?.points.at(-1)??a;
   const [x,y]=project(center);
   return <div className="route-frame">
     {showMap&&<div ref={element} className="route-map" />}
-    {showMap&&ready&&
+    {showMap&&ready&&stopIndex!==undefined&&<span className="vehicle-marker" role="img" aria-label={waypoints![stopIndex].title}><MapPin size={21}/></span>}
+    {showMap&&ready&&stopIndex===undefined&&current&&
       <span className="vehicle-marker" role="img" aria-label={nl.modes[current.mode]}>
         <svg key={current.mode} viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path d={paths[current.mode]} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>
       </span>
@@ -125,13 +128,14 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop}
     {(!showMap||!ready)&&<div className="route-fallback">
       <svg viewBox="0 0 1000 560" role="img" aria-label="Route zonder kaarttegels">
         {displayed.map((points,index)=><polyline key={index} points={points.map(project).join(' ')} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>)}
-        {!openStop&&stops?.map(stop=>{const [cx,cy]=project([nearLongitude(stop.point[0],prepared[0].points[0][0]),stop.point[1]]);return <circle key={stop.id} cx={cx} cy={cy} r="6" fill="currentColor" stroke="white" strokeWidth="2"><title>{stop.title}</title></circle>;})}
+        {manualPoints?.map(([lon,lat],index)=>{const [cx,cy]=project([lon,lat]);return <circle key={index} cx={cx} cy={cy} r="6" fill="currentColor" stroke="white" strokeWidth="2"/>;})}
+        {!openStop&&stops?.map(stop=>{const [cx,cy]=project([nearLongitude(stop.point[0],prepared[0]?.points[0][0]??center[0]),stop.point[1]]);return <circle key={stop.id} cx={cx} cy={cy} r="6" fill="currentColor" stroke="white" strokeWidth="2"><title>{stop.title}</title></circle>;})}
         <circle cx={x} cy={y} r="11" fill="currentColor"/>
       </svg>
       <MapPin size={20}/><strong>{showMap?'Kaart laden…':'Route zonder kaarttegels'}</strong>
       <span>{a[1].toFixed(3)}, {a[0].toFixed(3)} <MoveUpRight size={14}/> {b[1].toFixed(3)}, {b[0].toFixed(3)}</span>
     </div>}
-    <span className="route-label">{inGap?'Volgend traject':nl.modes[current.mode]+' · '+(current.source==='estimated'?'Geschat':current.excursion?'Apart GPS-traject':'Opgenomen')}</span>
+    <span className="route-label">{stopIndex!==undefined?waypoints![stopIndex].title:inGap?'Volgend traject':nl.modes[current.mode]+' · '+(current.source==='estimated'?'Geschat':current.excursion?'Apart GPS-traject':'Opgenomen')}</span>
     {!inGap&&matchLabel&&<span className="route-match">{matchLabel} <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></span>}
   </div>;
 }

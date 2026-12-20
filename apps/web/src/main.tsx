@@ -31,7 +31,7 @@ import {GPSSettings} from './GPSSettings.tsx';
 import {ExportPreparation} from './ExportPreparation.tsx';
 import {WatchTogether} from './WatchTogether.tsx';
 import {writeGPX} from './route-files.ts';
-import {prepareRoute} from '../../../packages/route.ts';
+import {manualWaypoints,prepareRoute} from '../../../packages/route.ts';
 import type {UploadControl} from './uploads.ts';
 import {Editor,makeDay,makeTrip} from './Editor.tsx';
 import {TripMedia} from './TripMedia.tsx';
@@ -805,9 +805,10 @@ function App(){
           const current=await api<Trip>('/trips/'+item.trip.id+(playing.preview?'?preview=visitor':''));
           if(!active)return;
           const routes=new Map(current.days.map(day=>[day.id,day.routes]));
+          const waypoints=new Map(current.days.map(day=>[day.id,manualWaypoints(day)]));
           const places=new Map(current.days.map(day=>[day.id,photoPlaces(day)]));
           if(playing.slides.some(slide=>slide.tripId===current.id&&((slide.kind==='route'&&
-            JSON.stringify(slide.routes)!==JSON.stringify(routes.get(slide.dayId??'')))||(slide.kind==='places'&&
+            (JSON.stringify(slide.routes)!==JSON.stringify(routes.get(slide.dayId??''))||JSON.stringify(slide.waypoints)!==JSON.stringify(waypoints.get(slide.dayId??''))))||(slide.kind==='places'&&
             JSON.stringify(slide.places)!==JSON.stringify(places.get(slide.dayId??'')))))){
             closeStory();setNotice('De route is bijgewerkt. Open het verhaal opnieuw.');
             return;
@@ -966,7 +967,7 @@ function App(){
                   {thread?.target===activity.id&&<Comments key={activity.id} tripId={active.trip.id} target={activity.id} uid={account?.id} moderate={canManage(active.trip,account?.id)} signIn={()=>setAuth(true)}/>}
                 </div>)}
                 <div className="inline"><button className="button flat small" onClick={()=>playTrip(active,day.id)}><Play size={14}/> Bekijk deze dag</button>
-                  {day.routes.length>0&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(routeDay===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
+                  {(day.routes.length>0||manualWaypoints(day)?.length)&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(routeDay===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
                   {!active.local&&(!active.trip.gpsMode||active.trip.gpsMode==='android')&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(gpsDay===day.id?'':day.id)}>GPS beheren</button>}
                   {!active.local&&<button className="button flat small" aria-expanded={thread?.target===day.id} onClick={()=>setThread(thread?.target===day.id?undefined:{title:day.title,target:day.id})}>Reacties op dag</button>}
                   {(active.local||account)&&<button className="button flat small" onClick={()=>void markDaySeen(active,day)}>Markeer als gezien</button>}
@@ -974,8 +975,8 @@ function App(){
                 </div>
                 {!!photoLocations?.length&&<div className="timeline-map"><Suspense fallback={null}><PhotoPlaces places={photoLocations} online={!active.local} styleURL={active.local?undefined:feed.mapStyle}/></Suspense></div>}
                 {thread?.target===day.id&&<Comments key={day.id} tripId={active.trip.id} target={day.id} uid={account?.id} moderate={canManage(active.trip,account?.id)} signIn={()=>setAuth(true)}/>}
-                {routeDay===day.id&&day.routes.length>0&&<>
-                  <div className="timeline-map"><Suspense fallback={null}><TimelineMap routes={day.routes} online={!active.local} styleURL={active.local?undefined:feed.mapStyle} stops={day.activities.flatMap(activity=>activity.location?.coordinates?[{id:activity.id,title:activity.title,point:activity.location.coordinates}]:[])} openStop={id=>{
+                {routeDay===day.id&&(day.routes.length>0||manualWaypoints(day)?.length)&&<>
+                  <div className="timeline-map"><Suspense fallback={null}><TimelineMap routes={day.routes} waypoints={manualWaypoints(day)} online={!active.local} styleURL={active.local?undefined:feed.mapStyle} stops={day.activities.flatMap(activity=>activity.location?.coordinates?[{id:activity.id,title:activity.title,point:activity.location.coordinates}]:[])} openStop={id=>{
                     const element=document.getElementById('activiteit-'+id);element?.focus({preventScroll:true});element?.scrollIntoView({block:'center'});
                   }}/></Suspense></div>
                   <p>{new Intl.NumberFormat('nl-NL',{maximumFractionDigits:1}).format(day.routes.reduce((sum,route)=>sum+prepareRoute(route).total,0)/1000)} km · {day.routes.length} segmenten</p>

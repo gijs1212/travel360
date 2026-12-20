@@ -1,8 +1,10 @@
 import {photoPlaces,type Asset,type Day,type Route,type Trip} from './domain.ts';
 
+import {manualWaypoints} from './route.ts';
+
 export type Slide = {id:string,tripId:string,dayId?:string,activityId?:string,title:string} & (
   {kind:'cover',image?:string,position?:Asset['coverPosition'],subtitle:string} |
-  {kind:'route',routes:Route[]} |
+  {kind:'route',routes:Route[],waypoints?:ReturnType<typeof manualWaypoints>} |
   {kind:'places',places:ReturnType<typeof photoPlaces>} |
   {kind:'text',text:string} |
   {kind:'asset',asset:Asset}
@@ -37,7 +39,8 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   const base={tripId:trip.id,dayId:day.id};
   const items=day.activities.flatMap(activity=>activity.media);
   const slides:Slide[]=[{...base,id:day.id+':cover',kind:'cover',title:'Dag '+dayNumber,subtitle:[day.title,day.location].filter(Boolean).join(' · '),...cover(items,day.coverId)}];
-  if(day.routes.length) slides.push({...base,id:day.id+':route',kind:'route',title:day.title,routes:day.routes});
+  const waypoints=manualWaypoints(day);
+  if(day.routes.length||waypoints?.length) slides.push({...base,id:day.id+':route',kind:'route',title:day.title,routes:day.routes,waypoints});
   if(trip.gpsMode==='photos'){
     const places=photoPlaces(day);
     if(places.length)slides.push({...base,id:day.id+':places',kind:'places',title:'Fotoplekken',places});
@@ -87,7 +90,7 @@ export function duration(slide:Slide,settings:Settings,reducedMotion=false):numb
   }
   if(slide.kind==='cover') return 4500;
   if(slide.kind==='places') return 5000;
-  if(slide.kind==='route') return Math.min(16000,7500+(slide.routes.length-1)*2500);
+  if(slide.kind==='route') return slide.waypoints?.length?Math.max(5000,slide.waypoints.length*2500):Math.min(16000,7500+(slide.routes.length-1)*2500);
   if(settings.reading==='manual') return;
   const visible=slide.title+' '+slide.text;
   const {Segmenter}=Intl as typeof Intl&{Segmenter?:new(locale:string,options:{granularity:'word'})=>{segment:(text:string)=>Iterable<{isWordLike?:boolean}>}};

@@ -1,4 +1,4 @@
-import type {Route} from './domain.ts';
+import type {Day,Route} from './domain.ts';
 
 export type Coordinate=Route['points'][number];
 const rad=Math.PI/180;
@@ -79,3 +79,18 @@ export function routePlayback(routes:ReturnType<typeof prepareRoute>[],progress:
   };
 }
 
+
+export function manualWaypoints(day:Day){
+  const manual=day.manualRoute;
+  if(!manual?.places.length)return undefined;
+  const coordinates=manual.coordinates;
+  if(coordinates?.length===manual.places.length)return coordinates.map((point,index)=>({point,title:manual.places[index]}));
+  const route=day.routes[0];
+  if(!route)return undefined;
+  // Older trips without saved waypoint coordinates can show their known endpoints.
+  return [{point:route.points[0],title:manual.places[0]},{point:route.points.at(-1)!,title:manual.places.at(-1)!}];
+}
+
+export function waypointIndex(count:number,progress:number){
+  return Math.min(count-1,Math.floor(Math.max(0,Math.min(1,progress))*count));
+}
