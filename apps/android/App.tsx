@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {Alert,BackHandler,Linking,NativeModules,PermissionsAndroid,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {SafeAreaProvider,SafeAreaView,useSafeAreaInsets} from 'react-native-safe-area-context';
 import {WebView,type WebViewMessageEvent} from 'react-native-webview';
@@ -10,6 +10,7 @@ function Website(){
   const web=useRef<WebView<{}>>(null);
   const canGoBack=useRef(false);
   const readyTrips=useRef(new Set<string>());
+  const source=useMemo(()=>({uri:origin+'/'}),[origin]);
   const insets=useSafeAreaInsets();
   const insetScript='document.documentElement.style.setProperty("--native-inset-bottom","'+insets.bottom+'px");true;';
   useEffect(()=>{web.current?.injectJavaScript(insetScript);},[insetScript]);
@@ -18,8 +19,18 @@ function Website(){
     return ()=>back.remove();
   },[offline]);
   useEffect(()=>{void device.apiBase().then((url:string)=>setOrigin(new URL(url).origin));},[]);
+  useEffect(()=>{
+    if(!origin)return;
+    let active=true;
+    const publish=()=>void device.trackingState().then((state:{trip?:string;paused:boolean})=>{
+      if(active)web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("travel360-tracking",{detail:'+JSON.stringify(state)+'}));true;');
+    }).catch(()=>{});
+    publish();const timer=setInterval(publish,2500);
+    return ()=>{active=false;clearInterval(timer);};
+  },[origin]);
   async function message(event:WebViewMessageEvent){
-    if(!origin||!event.nativeEvent.url.startsWith(origin+'/'))return;
+    // Android WebView may report the sender's origin rather than the whole page URL.
+    try{if(!origin||new URL(event.nativeEvent.url).origin!==origin)return;}catch{return;}
     let ownsBusy=false;
     try{
       const data=JSON.parse(event.nativeEvent.data);
@@ -50,7 +61,7 @@ function Website(){
     <View style={[styles.root,offline&&styles.hidden]}>
       <View style={styles.header}><Text style={styles.title}>Travel360</Text><Pressable onPress={()=>setOffline(true)}><Text style={styles.link}>Offline reizen</Text></Pressable></View>
       {busy&&<Text style={styles.status}>Bezig met voorbereiden…</Text>}
-      {!!origin&&<WebView<{}> ref={web} style={styles.web} containerStyle={styles.web} onLoadEnd={()=>web.current?.injectJavaScript(insetScript)} injectedJavaScriptBeforeContentLoaded={insetScript} source={{uri:origin+'/'}} onMessage={message} sharedCookiesEnabled domStorageEnabled javaScriptEnabled
+      {!!origin&&<WebView<{}> ref={web} style={styles.web} containerStyle={styles.web} onLoadEnd={()=>web.current?.injectJavaScript(insetScript)} injectedJavaScriptBeforeContentLoaded={insetScript} source={source} onMessage={message} sharedCookiesEnabled domStorageEnabled javaScriptEnabled
         originWhitelist={[origin]} onNavigationStateChange={state=>{canGoBack.current=state.canGoBack;}} onShouldStartLoadWithRequest={request=>{
           try{if(new URL(request.url).origin===origin)return true;}catch{}
           if(request.url.startsWith('https://'))void Linking.openURL(request.url);return false;

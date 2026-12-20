@@ -1537,3 +1537,9 @@ test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',asy
   await expect.poll(()=>messages.filter(message=>message.type==='gps-start-pending').length).toBe(1);
   expect(messages.find(message=>message.type==='gps-start-pending')?.trip).toMatch(/^[a-z0-9-]{36}$/u);
 });
+
+test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
+  await page.goto('/');
+  await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.1\/Travel360-1\.4\.1\.apk$/u);
+});

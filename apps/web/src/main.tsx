@@ -1,5 +1,6 @@
 import {TvPairing} from './TvPairing.tsx';
 import {TvReceiver} from './TvReceiver.tsx';
+import {androidAppURL} from './app-download.ts';
 import {pollNotifications} from './notification-poll.ts';
 import {Avatar} from './Avatar.tsx';
 import {PrivacyPage,DeleteAccountPage} from './PrivacyPage.tsx';
@@ -167,6 +168,12 @@ function App(){
   const offlinePreparing=offline||!online;
   const queueUID=account?.id??(offlinePreparing?draftOwner??undefined:undefined);
   const [active,setActive]=useState<Item>();
+  const [nativeTracking,setNativeTracking]=useState<{trip?:string;paused:boolean}>();
+  useEffect(()=>{
+    const update=(event:Event)=>setNativeTracking((event as CustomEvent<{trip?:string;paused:boolean}>).detail);
+    window.addEventListener('travel360-tracking',update);
+    return ()=>window.removeEventListener('travel360-tracking',update);
+  },[]);
   const locationsByDay=useMemo(()=>new Map(active?.trip.days.filter(day=>dayGPSMode(active.trip,day)==='photos').map(day=>[day.id,photoPlaces(day)])??[]),[active?.trip.days,active?.trip.gpsMode]);
   const [editing,setEditing]=useState<{trip:Trip;local:boolean;item?:Item;queued?:UploadJob;files?:Map<string,File>;dayOnly?:boolean;dayEdit?:boolean}>();
   const [auth,setAuth]=useState(args.get('action')==='reset');
@@ -956,7 +963,7 @@ function App(){
           </div></div>
           {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
-          {!active.local&&active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&dateInTrip(active.trip,localTripDate(active.trip.timeZone))&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline"><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button><button className="button outline" onClick={()=>nativeAction('gps-pause')}>Pauzeren</button><button className="button outline" onClick={()=>nativeAction('gps-resume')}>Hervatten</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></div>}
+          {!active.local&&active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&dateInTrip(active.trip,localTripDate(active.trip.timeZone))&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline">{nativeTracking?.trip===active.trip.id?<><strong role="status">{nativeTracking.paused?'GPS gepauzeerd':'GPS actief'}</strong><button className="button outline" onClick={()=>nativeAction(nativeTracking.paused?'gps-resume':'gps-pause')}>{nativeTracking.paused?'Hervatten':'Pauzeren'}</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></>:<><span role="status">GPS staat niet aan</span><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button></>}</div>}
           {!active.local&&active.trip.gpsMode==='android'&&<Suspense fallback={<p>Kaart laden…</p>}><LiveTripMap key={active.trip.id} trip={active.trip} styleURL={feed.mapStyle}/></Suspense>}
           <div className="timeline">{active.trip.days.map((day,index)=>{
             const photos=day.activities.flatMap(activity=>activity.media).filter(asset=>asset.type==='photo'&&asset.status==='ready').sort((a,b)=>Number(b.id===day.coverId)-Number(a.id===day.coverId)).slice(0,3);
@@ -1051,6 +1058,7 @@ function App(){
               </span>
             </header>
             <div className="settings-grid">
+            <section className="surface preferences"><h2><ArrowDownToLine aria-hidden="true"/> Travel360-app</h2><p>Installeer Travel360 op je Android-telefoon, tablet of Android TV. Eén APK voor alle apparaten.</p><a className="button primary" href={androidAppURL}>Download Android-app (APK)</a></section>
             <section className="surface preferences"><h2><Monitor aria-hidden="true"/> Weergave</h2><label>Thema<Select variant="theme" value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></Select></label>
               <label className="switch"><input type="checkbox" checked={prefs.prefetch} onChange={event=>setPrefs({...prefs,prefetch:event.target.checked})}/> Foto’s in het verhaal vooruit laden</label>
             </section>

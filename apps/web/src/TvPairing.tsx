@@ -3,6 +3,7 @@ import {Cast,Monitor} from 'lucide-react';
 import type {Trip} from '../../../packages/domain.ts';
 import type {WatchState} from '../../../packages/story.ts';
 import {api} from './api.ts';
+import {androidAppURL} from './app-download.ts';
 import {castPosition,connectCast,controlCast,loadCastMovie,loadCastSender,type CastContext} from './google-cast.ts';
 
 let activeFilm:{token:string;tripId:string}|undefined;
@@ -108,7 +109,7 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
     <div className="tv-choice">
     <h3>2. Interactief verhaal op Android TV of smart-tv</h3>
     <p>Bekijk het volledige verhaal met kaarten, tekst, foto’s en interactieve 360°-media. Open de Travel360-app op Android TV of de tv-pagina in de webbrowser van je smart-tv.</p>
-    <a className="button outline" href="https://github.com/gijs1212/travel360/releases/download/v1.4.0/Travel360-1.4.apk">Download Travel360 voor Android en Android TV</a>
+    <a className="button outline" href={androidAppURL}>Download Travel360 voor Android en Android TV</a>
     <p>Open <strong>{location.host}/tv</strong> op de televisie. Maak hieronder een code, vul hem op de tv in en bevestig op je telefoon.</p>
     {!pairing&&<button type="button" className="button primary" disabled={busy||casting} onClick={()=>void create()}><Monitor size={17}/> Tv-code maken</button>}
     {pairing&&<>
