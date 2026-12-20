@@ -7,7 +7,7 @@ import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {configure} from '@zip.js/zip.js';
 import {z} from 'zod';
-import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,companionEdits,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
+import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,companionChangesAllowed,companionEdits,tripContent,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
 import {gpsSettings,isGPSRoute,privateLeg} from '../packages/gps.ts';
 import {progressKey,type Progress} from '../packages/story.ts';
 import {notificationSettings,playbackSettings} from '../packages/preferences.ts';
@@ -279,7 +279,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const entry=await row<Trip>('trips',safeId(second));
       need(entry?.state==='deleted'&&entry.value.ownerId===signedIn.id,404,'Deze reis staat niet in je prullenbak.');
       const next={...entry.value,published:false,scheduledAt:undefined,revision:entry.value.revision+1,updatedAt:new Date().toISOString()};
-      await mutate(entry.value,next,undefined,signedIn.id);return json(res,next);
+      await mutate(entry.value,next,undefined,signedIn.id,'draft');return json(res,next);
     }
     if(second&&method==='DELETE'){
       const entry=await row<Trip>('trips',safeId(second));
@@ -865,12 +865,14 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         const count=(segments:typeof parts,legs=false)=>segments.reduce((total,segment)=>total+segment.count-Number(legs),0);
         return json(res,{routes,parts,hiddenPoints:Math.max(0,count(baseline)-count(parts)),hiddenLegs:Math.max(0,count(baseline,true)-count(parts,true)),staleEdits:input.routeEdits?.filter(edit=>!parts.some(part=>part.segment===edit.segment)).length??0});
       }
+      const settingsContent=(value:typeof settings)=>JSON.stringify({primary:value.primary??tracks[0]?.id,zones:value.zones,delayMinutes:value.delayMinutes??0,routeEdits:value.routeEdits??[],nextAt:value.nextAt});
+      if(saved&&settingsContent(saved)===settingsContent(settings)&&JSON.stringify(routes)===JSON.stringify(day.routes))return json(res,await decorate(before,signedIn.id));
       const next=tripSchema.parse({...before,days:before.days.map(item=>item.id===day.id?{...day,routes,revision:day.revision+1}:item),
         revision:before.revision+1,updatedAt:new Date().toISOString()});
       await mutate(before,next,async tx=>{
         await saveGPS(before,day.id,settings,tx);
       },signedIn.id);
-      return json(res,await decorate(next));
+      return json(res,await decorate(next,signedIn.id));
     }
     const companion=tripRole(before,signedIn.id)==='companion';
     const contributing=companion&&permitted(before,signedIn.id,'contribute');
@@ -893,7 +895,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
     if(action==='history'&&resource&&method==='POST'){
       const input=await body(req,z.object({revision:z.number().int().positive(),target:z.enum(['trip','day','activity']),id:id.optional(),dayId:id.optional()}));
-      need(input.revision===before.revision,409,'De reis is intussen gewijzigd.');
+      if(input.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd.',revision:before.revision},409);
       const entry=await row<History>('audit',keyFor(tripId,'revision',resource));
       need(entry?.scope===tripId,404,'Deze versie bestaat niet.');
       let restored=withoutGPS(entry.value.trip);
@@ -912,11 +914,19 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       }
       const next=tripSchema.parse({...restored,id:before.id,ownerId:before.ownerId,members:before.members,published:input.target==='trip'?false:before.published,scheduledAt:input.target==='trip'?undefined:before.scheduledAt,
         revision:before.revision+1,updatedAt:new Date().toISOString()});
-      await mutate(before,next,undefined,signedIn.id);return json(res,await decorate(next));
+      await mutate(before,next,undefined,signedIn.id);return json(res,await decorate(next,signedIn.id));
     }
     if(!action&&method==='PUT'){
       const draft=await body(req,tripSchema);
       if(draft.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd. Open de reis opnieuw.',revision:before.revision},409);
+      need((!draft.linkSlug||draft.linkSlug===before.linkSlug)&&(!draft.creatorName||draft.creatorName===before.creatorName),403,'De reislink wordt door de server beheerd.');
+      const visibleBefore=await decorate(before,signedIn.id);
+      if(companion)need(companionChangesAllowed(visibleBefore,draft,signedIn.id)||companionChangesAllowed(before,draft,signedIn.id),403,'Je mag een of meer van deze velden niet wijzigen.');
+      else{
+        const members=(trip:Trip)=>JSON.stringify(tripSchema.parse(trip).members.map(({avatarId,...member})=>member));
+        need(draft.id===before.id&&draft.ownerId===before.ownerId&&members(draft)===members(before),403,'Wijzig leden en eigendom via ledenbeheer.');
+      }
+      if(tripContent(visibleBefore)===tripContent(draft)||tripContent(before)===tripContent(draft))return json(res,visibleBefore);
       const proposed=companion?companionEdits(before,draft,signedIn.id):draft;
       need(proposed.days.every(day=>dateInTrip(proposed,day.date)),400,'Kies een reisdag tussen de start- en einddatum.');
       const input=publication(proposed);
@@ -993,11 +1003,12 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         coverAsset.mime=upload.mime as typeof coverAsset.mime;
       }
       const next=tripSchema.parse({...input,id:tripId,ownerId:before.ownerId,members:before.members,days,revision:before.revision+1,updatedAt:new Date().toISOString()});
+      if(tripContent(before)===tripContent(next)&&!awaitAlias.length&&!autoGPS.size)return json(res,visibleBefore);
       await mutate(before,next,async tx=>{
         for(const alias of awaitAlias)await create('uploads',alias.id,alias.value,{scope:tripId,actor:alias.value.owner,state:alias.value.state},tx);
         for(const dayId of autoGPS)await put('gps',gpsSettingsKey(tripId,dayId),defaultGPS,{scope:tripId,actor:before.ownerId,state:'settings'},tx);
       },signedIn.id);
-      return json(res,await decorate(next));
+      return json(res,await decorate(next,signedIn.id));
     }
     if(action==='uploads'&&resource&&method==='PUT')return json(res,await receive(req,tripId,safeId(resource),signedIn.id));
     if(action==='uploads'&&resource&&method==='GET'){

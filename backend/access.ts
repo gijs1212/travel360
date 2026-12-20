@@ -1,4 +1,5 @@
 import {canRead,forViewer,type Trip,type Asset} from '../packages/domain.ts';
+import {getProfile} from './profiles.ts';
 import {HttpError,keyFor,listAll,need,row} from './appwrite.ts';
 
 export type Account={id:string;name:string;email:string;verified:boolean;admin:boolean};
@@ -29,9 +30,9 @@ export async function loadTrip(id:string){
 export async function readable(id:string,uid?:string){
   const trip=await loadTrip(id);
   if(!await canSee(trip,uid))throw new HttpError(404,'Deze reis is niet beschikbaar.');
-  return forViewer(await decorate(trip),uid);
+  return forViewer(await decorate(trip,uid),uid);
 }
-export async function decorate(trip:Trip):Promise<Trip>{
+export async function decorate(trip:Trip,viewer?:string):Promise<Trip>{
   const uploads=await listAll<Upload>('uploads',{scope:trip.id});
   const variants=new Map(uploads.map(item=>[item.value.mediaId,item.value]));
   const decorateAsset=(asset:Asset):Asset=>{
@@ -41,6 +42,12 @@ export async function decorate(trip:Trip):Promise<Trip>{
       mime:(upload.variantMime??asset.mime) as typeof asset.mime,durationSeconds:upload.durationSeconds,
       type:upload.detected360&&asset.type==='photo'?'photo360' as const:upload.detected360&&asset.type==='video'?'video360' as const:asset.type};
   };
-  return {...trip,coverAsset:trip.coverAsset?decorateAsset(trip.coverAsset):undefined,days:trip.days.map(day=>({...day,activities:day.activities.map(activity=>({...activity,media:activity.media.map(decorateAsset)}))}))};
+  const displayed=trip.members.filter(member=>trip.members.some(item=>item.uid===viewer)||member.role!=='companion').slice(0,3);
+  const members=await Promise.all(trip.members.map(async member=>{
+    const {avatarId:_,...stored}=member;
+    const person=displayed.includes(member)?await getProfile(member.uid,viewer).catch(()=>undefined):undefined;
+    return {...stored,avatarId:person?.avatarId};
+  }));
+  return {...trip,members,coverAsset:trip.coverAsset?decorateAsset(trip.coverAsset):undefined,days:trip.days.map(day=>({...day,activities:day.activities.map(activity=>({...activity,media:activity.media.map(decorateAsset)}))}))};
 }
 

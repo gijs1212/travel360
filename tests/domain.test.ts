@@ -1,6 +1,6 @@
 import {deepEqual,equal,ok} from 'node:assert/strict';
 import {test} from 'node:test';
-import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,canRead,companionEdits,forViewer,trip,type Trip} from '../packages/domain.ts';
+import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,canRead,companionEdits,companionChangesAllowed,tripContent,forViewer,trip,type Trip} from '../packages/domain.ts';
 import {mergeTrip} from '../packages/merge.ts';
 import {defaults,duration,paginate,prefetchWindow,story,unseenStory,type Progress,type Slide} from '../packages/story.ts';
 import {manifest} from '../packages/archive.ts';
@@ -227,6 +227,27 @@ test('aparte samenwerkingsrechten laten routes en publicatie toe zonder activite
   equal(after.days[0].published,false);
 });
 
+test('veldrechten weigeren een gemengde toegestane en onbevoegde wijziging',()=>{
+  const base=journey();
+  const draft=structuredClone(base);
+  draft.days[0].activities[0].description='Eigen wijziging';
+  equal(companionChangesAllowed(base,draft,'companion'),true);
+  draft.title='Andere reisnaam';
+  equal(companionChangesAllowed(base,draft,'companion'),false);
+  draft.title=base.title;draft.days[0].published=false;
+  equal(companionChangesAllowed(base,draft,'companion'),false);
+  draft.days[0].published=base.days[0].published;
+  draft.members[2].role='host';
+  equal(companionChangesAllowed(base,draft,'companion'),false);
+  const noChanges=structuredClone(base);noChanges.revision++;noChanges.days[0].revision++;noChanges.updatedAt='2026-04-04T17:00:00Z';
+  equal(tripContent(base),tripContent(noChanges));
+  base.members[2].permissions={contribute:false,route:true,publish:true};
+  const route=structuredClone(base);route.days[0].routes.push({id:'extra-route',mode:'walk',source:'estimated',points:[[1,2],[2,3]]});
+  route.days[0].published=false;
+  equal(companionChangesAllowed(base,route,'companion'),true);
+  route.days[0].activities[0].title='Verboden';
+  equal(companionChangesAllowed(base,route,'companion'),false);
+});
 test('gelijktijdige edits voegen verschillende bijdragen samen en tonen echte conflicten',()=>{
   const base=journey();
   const mine=structuredClone(base),theirs=structuredClone(base);

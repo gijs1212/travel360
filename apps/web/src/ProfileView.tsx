@@ -1,3 +1,4 @@
+import {Avatar} from './Avatar.tsx';
 import {useEffect,useState,type ReactNode} from 'react';
 import {Copy,QrCode,Pencil} from 'lucide-react';
 import {api} from './api.ts';
@@ -27,7 +28,7 @@ export function ProfileView({uid,viewer,open,styleURL,renderTrip,edit}:{uid:stri
     if(tab!=='trips')void api<UserProfile[]>('/profiles/'+uid+'/'+tab).then(setPeople).catch(error=>setError(error.message));
   },[uid,tab,viewer]);
   return <section className="profile-page"><header className="profile-header">
-    {data?.profile.avatarId&&<img className="profile-photo" src={'/api/v1/profiles/'+uid+'/avatar'} alt="Profielfoto"/>}
+    {data&&<Avatar uid={uid} name={data.profile.name} avatarId={data.profile.avatarId}/>}
     <div><h1>{data?.profile.name??'Profiel'}</h1>{data?.profile.bio&&<p>{data.profile.bio}</p>}</div>
     {uid===viewer&&edit&&<button className="button outline small" onClick={edit}><Pencil size={16}/> Profiel bewerken</button>}
     </header>

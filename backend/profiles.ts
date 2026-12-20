@@ -15,7 +15,7 @@ export async function getProfile(uid:string,viewer?:string,ownName?:string){
   const result=profile.parse(record.value);
   const own=uid===viewer;
   if(own)return result;
-  const mutual=!!viewer&&await link(uid,viewer,'follow')&&await link(viewer,uid,'follow')&&!await blocked(uid,viewer);
+  const mutual=result.visibility==='friends'&&!!viewer&&await link(uid,viewer,'follow')&&await link(viewer,uid,'follow')&&!await blocked(uid,viewer);
   need(own||result.visibility==='public'||(result.visibility==='friends'&&mutual),404,'Dit profiel is niet beschikbaar.');
   return {uid:result.uid,name:result.name,bio:result.bio,avatarId:result.avatarId,showStats:result.showStats};
 }

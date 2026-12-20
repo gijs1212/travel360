@@ -23,7 +23,7 @@ export default defineConfig(async ({isPreview}):Promise<UserConfig>=>{
       const source=await readFile(serviceWorker,'utf8');
       const version=createHash('sha256').update(assets.join('\n')).update(workerName).update(source).digest('hex').slice(0,12);
       await writeFile(serviceWorker,`importScripts('/assets/${workerName}');\n`+source.replace('travel360-shell-v2','travel360-shell-'+version)
-        .replace("['/','/icon.svg','/manifest.webmanifest']",JSON.stringify(['/','/icon.svg','/icon-192.png','/icon-512.png','/manifest.webmanifest',...assets])));
+        .replace("['/','/icon.svg','/manifest.webmanifest']",JSON.stringify(['/','/icon.svg','/icon-192.png','/icon-512.png','/manifest.webmanifest',...assets,'/assets/'+workerName])));
     }}],
   };
 });

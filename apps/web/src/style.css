@@ -588,3 +588,6 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
 .tv-notice{position:absolute;bottom:84px;left:50%;transform:translateX(-50%);width:min(92%,560px);display:flex;align-items:center;gap:12px;padding:12px 16px;border-radius:14px;background:#1a1c1cf2;color:white;z-index:5}.tv-notice span{flex:1}.presenting button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 
 .privacy-page{display:grid;gap:14px;max-width:760px;margin:12px auto}.privacy-page p{line-height:1.55}.privacy-page form{display:grid;gap:12px}.privacy-page>button{justify-self:start}
+
+.profile-photo.avatar-fallback{position:relative;display:grid;place-items:center;overflow:hidden;background:var(--sage);font-size:30px;font-weight:650;color:var(--text)}
+.profile-photo.avatar-fallback img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}

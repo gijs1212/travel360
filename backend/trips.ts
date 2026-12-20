@@ -1,5 +1,5 @@
 import {EventEmitter} from 'node:events';
-import {trip as schema,type Trip} from '../packages/domain.ts';
+import {tripContent,trip as schema,type Trip} from '../packages/domain.ts';
 import {isGPSRoute} from '../packages/gps.ts';
 import {tripLinkName} from '../packages/links.ts';
 import {atomic,create,HttpError,keyFor,listAll,row,update} from './appwrite.ts';
@@ -35,6 +35,7 @@ export async function createLinkedTrip(trip:Trip,creator:string){
 }
 
 export async function mutate(previous:Trip,next:Trip,extra?:(transactionId:string)=>Promise<void>,by=next.ownerId,state?:string){
+  if(!state&&!extra&&tripContent(previous)===tripContent(next)){Object.assign(next,previous);return;}
   try{
     const linked=await atomic(async tx=>{
       const creatorName=previous.creatorName??previous.members.find(member=>member.uid===previous.ownerId)?.name??'Reiziger';

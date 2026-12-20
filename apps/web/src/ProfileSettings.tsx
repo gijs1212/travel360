@@ -1,3 +1,4 @@
+import {Avatar} from './Avatar.tsx';
 import {Select} from './Select.tsx';
 import {useEffect,useState} from 'react';
 import {api} from './api.ts';
@@ -33,7 +34,7 @@ export function ProfileSettings({updated,signedOut}:{updated:(name:string)=>void
       void api<UserProfile>('/account/profile','PUT',profile).then(saved=>{setProfile(saved);updated(saved.name);setMessage('Profiel opgeslagen.');})
         .catch(error=>setError(error.message)).finally(()=>setBusy(false));
     }}>
-      {profile.avatarId&&<img className="profile-photo" src={'/api/v1/profiles/'+profile.uid+'/avatar?v='+profile.avatarId} alt="Mijn profielfoto"/>}
+      <Avatar uid={profile.uid} name={profile.name} avatarId={profile.avatarId}/>
       <label className="button outline upload-label">Profielfoto kiezen<input disabled={busy} type="file" accept="image/*,.heic,.heif" onChange={event=>void photo(event.target.files?.[0])}/></label>
       <label>Weergavenaam<input required maxLength={128} value={profile.name} onChange={event=>setProfile({...profile,name:event.target.value})}/></label>
       <label>Over mij<textarea maxLength={1200} rows={3} value={profile.bio} onChange={event=>setProfile({...profile,bio:event.target.value})}/></label>

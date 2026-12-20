@@ -1,10 +1,10 @@
 import UTIF from 'utif';
-import {test,expect,request,devices,type APIRequestContext,type Page,type Locator} from '@playwright/test';
+import {test,expect,request,devices,chromium,type APIRequestContext,type Page,type Locator} from '@playwright/test';
 import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipReader,ZipWriter} from '@zip.js/zip.js';
 import {createHash} from 'node:crypto';
 import type {Trip} from '../packages/domain.ts';
 import {resolve} from 'node:path';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdtemp} from 'node:fs/promises';
 import {preview} from 'vite';
 
 async function chooseOption(control:Locator,choice:string|{label:string}){
@@ -24,6 +24,7 @@ async function mockLocalAccount(page:Page){
 }
 
 async function removeFixture(client:APIRequestContext,origin:string,id:string){
+  if(process.env.TRAVEL360_KEEP_TEST_DATA==='1')return;
   const headers={Origin:origin};
   const path=origin+'/api/v1/trips/'+id;
   const response=await client.get(path);
@@ -33,6 +34,90 @@ async function removeFixture(client:APIRequestContext,origin:string,id:string){
   expect((await client.delete(path,{headers})).ok()).toBe(true);
   expect((await client.delete(origin+'/api/v1/trash/'+id,{headers,data:{confirmation:trip.title}})).ok()).toBe(true);
 }
+
+test('PWA manifest, iconen en offline shell zijn installeerbaar',async()=>{
+  const directory=await mkdtemp(resolve('work/pwa-profile-'));
+  const context=await chromium.launchPersistentContext(directory,{channel:process.env.PW_BROWSER_CHANNEL||undefined,headless:true});
+  try{
+  const page=context.pages()[0]??await context.newPage();
+  const site=process.env.TRAVEL360_PWA_URL??'http://127.0.0.1:4173';
+  await page.goto(site+'/');
+  const response=await page.request.get(site+'/manifest.webmanifest');
+  expect(response.headers()['content-type']).toContain('application/manifest+json');
+  const manifest=await response.json();
+  expect(manifest.display).toBe('standalone');
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
+  for(const icon of manifest.icons){
+    const cached=await page.evaluate(async(path:string)=>{
+      const response=await caches.match(path);
+      if(!response?.ok)return null;
+      const image=await createImageBitmap(await response.blob()).catch(()=>null);
+      return {type:response.headers.get('content-type'),width:image?.width,height:image?.height};
+    },icon.src);
+    expect(cached).not.toBeNull();
+    if(icon.type==='image/png')expect([cached?.width,cached?.height]).toEqual(icon.sizes.split('x').map(Number));
+    else expect(cached?.type).toContain('image/svg+xml');
+  }
+  const cdp=await context.newCDPSession(page);
+  const install=await cdp.send('Page.getInstallabilityErrors');
+  expect(install.installabilityErrors).toEqual([]);
+  await context.setOffline(true);
+  await page.goto(site+'/bibliotheek');
+  await expect(page.getByRole('heading',{name:'Lokale bibliotheek'})).toBeVisible();
+  expect(await page.evaluate(async()=>!!await caches.match('/manifest.webmanifest'))).toBe(true);
+  }finally{await context.close();}
+});
+
+test('meldingen wachten offline en hervatten na verbinding met backoff',async({page,context})=>{
+  const account={id:'notification-retry',name:'Test melder',email:'notification@example.test',verified:true};
+  let requests=0,preferences=0;
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[],progress:{}}});
+    if(path.endsWith('/notifications/preferences')){preferences++;return route.fulfill({json:{}});}
+    if(path.endsWith('/notifications')){requests++;return requests<=2?route.fulfill({status:503,json:{error:'Tijdelijk'}}):route.fulfill({json:[]});}
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Mijn account'})).toBeVisible();
+  await expect.poll(()=>requests).toBe(1);
+  await page.waitForTimeout(600);
+  expect(requests).toBe(1);
+  await expect.poll(()=>requests,{timeout:4000}).toBe(2);
+  await context.setOffline(true);
+  await page.waitForTimeout(4500);
+  expect(requests).toBe(2);
+  expect(preferences).toBe(1);
+  await context.setOffline(false);
+  await expect.poll(()=>requests).toBe(3);
+  await expect.poll(()=>preferences).toBe(2);
+});
+
+test('een ontbrekende avatar wordt na de eerste fout niet opnieuw opgehaald',async({page})=>{
+  const account={id:'avatar-owner',name:'Avatar Reiziger',email:'avatar@example.test',verified:true};
+  const trip={id:'avatar-trip',ownerId:account.id,title:'Avatarproef',description:'',location:'',timeZone:'Europe/Amsterdam',status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner',avatarId:'missing-avatar'}],days:[]};
+  let requests=0;
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/avatar')){requests++;return route.fulfill({status:404,json:{error:'Geen foto'}});}
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/avatar-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/notifications'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/');
+  const card=page.getByRole('button',{name:/Avatarproef/});
+  await expect(card).toBeVisible();
+  await expect.poll(()=>requests).toBe(1);
+  await expect(card.locator('.member-avatar img')).toHaveCount(0);
+  await expect(card.locator('.member-avatar')).toHaveText('AR');
+  await page.getByRole('navigation',{name:'Hoofdnavigatie'}).getByRole('button',{name:'Mijn reizen'}).click();
+  await expect(card).toBeVisible();
+  await expect(card.locator('.member-avatar img')).toHaveCount(0);
+  expect(requests).toBe(1);
+});
 
 test('desktop, mobiel en donkere modus houden navigatie en formulieren bereikbaar',async({page})=>{
   const errors:string[]=[];
@@ -703,32 +788,33 @@ test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-projec
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
   await chooseOption(page.getByLabel('Toegestane verbinding'),'all');
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
-  await page.getByRole('button',{name:'Gedeelde reis maken',exact:true}).click();
   const title='Webtest '+unique;
   await page.getByLabel('Reisnaam').fill(title);
   await chooseOption(page.getByLabel('Wie mag meekijken?'),'public');
-  await page.getByLabel('Reis publiceren',{exact:true}).check();
-  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
-  await page.getByLabel('Dagnaam').fill('Aankomst');
-  await page.getByLabel('Dag publiceren',{exact:true}).check();
-  await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
-  await page.getByLabel('Naam activiteit').fill('Aan de kade');
-  await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles(resolve('apps/web/public/icon-192.png'));
+  await page.getByLabel('Einddatum',{exact:true}).fill(await page.getByLabel('Startdatum',{exact:true}).inputValue());
   await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Klaargezette uploads'})).toBeVisible();
   await expect.poll(()=>page.evaluate(async(title)=>{
     const data=await fetch('/api/v1/feed').then(response=>response.json());
-    return data.trips.some((trip:{title:string;days:unknown[]})=>trip.title===title&&trip.days.length===1);
+    return data.trips.some((trip:{title:string})=>trip.title===title);
   },title)).toBe(true);
   const id=await page.evaluate(async(title)=>{
     const data=await fetch('/api/v1/feed').then(response=>response.json());
     return data.trips.find((trip:{title:string})=>trip.title===title).id as string;
   },title);
+  await page.goto(cloud+'/reis/'+id);
+  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  await page.getByLabel('Dagnaam').fill('Aankomst');
+  await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
+  await page.getByLabel('Naam activiteit').fill('Aan de kade');
+  await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles(resolve('apps/web/public/icon-192.png'));
+  await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
   await expect.poll(()=>page.evaluate(async(id)=>{
     const trip=await fetch('/api/v1/trips/'+id).then(response=>response.json());
-    return trip.days[0].activities[0].media[0].status;
-  },id)).toBe('ready');
+    return trip.days[0]?.activities[0]?.media[0]?.status;
+  },id),{timeout:15000}).toBe('ready');
   await page.goto(cloud+'/reis/'+id);
+  await page.getByRole('button',{name:'Direct online zetten',exact:true}).click();
+  await expect.poll(()=>page.evaluate(async(id)=> (await (await fetch('/api/v1/trips/'+id)).json()).published,id)).toBe(true);
   await expect(page).toHaveURL(/\/reis\/[a-z0-9-]+_[a-z0-9-]+$/);
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   const beforePreview=await page.evaluate(()=>fetch('/api/v1/feed').then(response=>response.json()).then(data=>data.progress));
@@ -780,19 +866,15 @@ test('wifi-wachtrij bewaart bestanden na herladen, laat concepten bewerken en up
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
-  await page.getByRole('button',{name:'Gedeelde reis maken',exact:true}).click();
   const title='Concept '+Date.now();
   await page.getByLabel('Reisnaam').fill(title);
   await chooseOption(page.getByLabel('Wie mag meekijken?'),'public');
-  await page.getByLabel('Reis publiceren',{exact:true}).check();
-  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
-  await page.getByLabel('Dagnaam').fill('Aan het meer');
-  await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
-  await page.getByLabel('Naam activiteit').fill('Lunch');
-  await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles(resolve('apps/web/public/icon-192.png'));
-  await page.getByRole('button',{name:'Als concept opslaan',exact:true}).click();
+  await page.getByLabel('Einddatum',{exact:true}).fill(await page.getByLabel('Startdatum',{exact:true}).inputValue());
+  await page.getByLabel('Reiscover uploaden').setInputFiles(resolve('apps/web/public/icon-192.png'));
+  await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
+  await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
   await expect(page.getByRole('heading',{name:'Klaargezette uploads'})).toBeVisible();
-  await expect(page.getByText('Wacht op wifi.',{exact:false})).toBeVisible();
+  await expect(page.locator('.upload-queue').getByText('Wacht op wifi.',{exact:false})).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
@@ -806,7 +888,7 @@ test('wifi-wachtrij bewaart bestanden na herladen, laat concepten bewerken en up
   await expect(page.getByLabel('Reisnaam')).toHaveValue(title);
   await expect(page.getByText('icon-192.png',{exact:true})).toBeVisible();
   await page.getByLabel('Reisnaam').fill(title+' bijgewerkt');
-  await page.getByRole('button',{name:'Als concept opslaan',exact:true}).click();
+  await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
   await page.evaluate(()=>{
     const connection=(navigator as Navigator&{connection:EventTarget&{type:string}}).connection;
     connection.type='wifi';
@@ -818,7 +900,7 @@ test('wifi-wachtrij bewaart bestanden na herladen, laat concepten bewerken en up
     return feed.trips.find((trip:{title:string})=>trip.title===title);
   },title+' bijgewerkt');
   expect(trip.published).toBe(false);
-  expect(trip.days[0].activities[0].media).toHaveLength(1);
+  expect(trip.coverAsset).toBeTruthy();
   const guest=await browser.newPage();
   try{
     const response=await guest.request.get(cloud+'/api/v1/trips/'+trip.id);
@@ -840,35 +922,35 @@ test('een eerder ingelogde reiziger zet offline een foto klaar die na herstel va
     headers:{Origin:cloud!},data:{name:'Offline reiziger',email:'offline-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()},
   });
   expect(response.ok()).toBe(true);
-  await page.goto(cloud+'/instellingen');
-  await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
-  await chooseOption(page.getByLabel('Toegestane verbinding'),'all');
-  await page.route('**/api/v1/**',route=>route.abort('internetdisconnected'));
-  await page.reload();
-  await expect(page.getByText('De cloudverbinding is niet beschikbaar.',{exact:false})).toBeVisible();
-  // Playwright's WebKit offline switch also disables reading local File blobs.
-  if(browserName!=='webkit')await context.setOffline(true);
-  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  const account=await response.json();
   const title='Foto bij netwerkherstel '+crypto.randomUUID();
-  await page.getByLabel('Reisnaam').fill(title);
-  await chooseOption(page.getByLabel('Wie mag meekijken?'),'public');
-  await page.getByLabel('Reis publiceren',{exact:true}).check();
+  const created=await page.request.post(cloud+'/api/v1/trips',{headers:{Origin:cloud!},data:{id:crypto.randomUUID(),title,ownerId:account.id,description:'',location:'',timeZone:'Europe/Amsterdam',status:'active',privacy:'public',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[]}});
+  expect(created.status()).toBe(201);
+  const trip=await created.json() as Trip;
+  expect((await page.request.put(cloud+'/api/v1/trips/'+trip.id,{headers:{Origin:cloud!},data:{...trip,published:true}})).ok()).toBe(true);
+  await page.goto(cloud+'/reis/'+trip.id);
+  await expect(page.getByRole('heading',{name:title})).toBeVisible();
+  await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
+  await chooseOption(page.getByLabel('Toegestane verbinding'),'all');
+  await page.goto(cloud+'/reis/'+trip.id);
+  await expect(page.getByRole('heading',{name:title})).toBeVisible();
+  await page.route('**/api/v1/**',route=>route.abort('internetdisconnected'));
+  if(browserName!=='webkit')await context.setOffline(true);
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
   await page.getByLabel('Dagnaam').fill('Op reis');
-  await page.getByLabel('Dag publiceren',{exact:true}).check();
   await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
   await page.getByLabel('Naam activiteit').fill('Eerste stop');
   await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles(resolve('apps/web/public/icon-192.png'));
   await expect(page.getByText('icon-192.png',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Uploads klaarzetten',exact:true}).click();
+  await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
   const queue=page.locator('.upload-queue');
   await expect(queue.getByText(title,{exact:true})).toBeVisible();
-  await expect(queue.getByText('Publiceren na upload',{exact:false})).toBeVisible();
   const guest=await browser.newContext();
   try{
     const search=cloud+'/api/v1/search?q='+encodeURIComponent(title);
     const find=async()=>((await (await guest.request.get(search)).json()).trips as Trip[]).find(trip=>trip.title===title);
-    expect(await find()).toBeUndefined();
+    expect((await find())?.days).toHaveLength(0);
     await page.unroute('**/api/v1/**');
     if(browserName==='webkit')await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     else await context.setOffline(false);
@@ -912,7 +994,6 @@ test('Dag opslaan zet meerdere dagen op het apparaat en uploadt ze zodra wifi te
     await add.click();
     await expect(page.getByRole('heading',{name:'Nieuwe reisdag'})).toBeVisible();
     await page.getByLabel('Dagnaam').fill(name);
-    await expect(page.getByLabel('Dag publiceren',{exact:true})).toBeChecked();
     await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
     await page.getByLabel('Naam activiteit').fill('Onderweg');
     await page.getByLabel('Media toevoegen',{exact:true}).setInputFiles(resolve('apps/web/public/icon-192.png'));
@@ -974,6 +1055,7 @@ test('een offline concept kan bij overlappende wijzigingen worden vergeleken en 
     await context.setOffline(true);
     await page.getByLabel('Reisnaam').fill('Mijn offline titel');
     await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
+    await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
     await expect(page.getByRole('heading',{name:'Klaargezette uploads'})).toBeVisible();
     const changed=await other.put('/api/v1/trips/'+trip.id,{data:{...initial,title:'Titel op ander apparaat',description:'Nieuwe online tekst'}});
     expect(changed.ok()).toBe(true);
@@ -1086,6 +1168,8 @@ test('een reisgenoot volgt twee dia’s in een gezamenlijke kijksessie',async({p
   const credentials=await readFile(resolve('work/testreis-account.json'),'utf8');
   const login=await page.request.post(cloud+'/api/v1/account/login',{headers:{Origin:cloud!,'Content-Type':'application/json'},data:credentials});
   expect(login.ok()).toBe(true);
+  const demo=await page.request.get(cloud+'/api/v1/trips/demo-texel-drie-dagen');
+  test.skip(demo.status()===404,'De bestaande demo is niet beschikbaar.');
   await page.goto(cloud+'/reis/demo-texel-drie-dagen');
   await page.getByRole('button',{name:'Samen kijken',exact:true}).click();
   await page.getByRole('button',{name:'Kijksessie aanmaken'}).click();
@@ -1167,9 +1251,10 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
   };
   trip.days.push({id:'design-day-2',date:'2026-07-02',title:'Tweede dag',description:'',published:true,revision:1,routes:[],activities:[]});
   let owner=true;
+  let avatarRequests=0;
   await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname;
-    if(path.endsWith('/avatar'))return route.fulfill({status:404});
+    if(path.endsWith('/avatar')){avatarRequests++;return route.fulfill({status:404});}
     if(path.endsWith('/assets/design-photo'))return route.fulfill({path:resolve('tests/fixtures/texel/harbour.jpg'),contentType:'image/jpeg'});
     if(path.endsWith('/account'))return owner?route.fulfill({json:account}):route.fulfill({status:401,json:{error:'Log in'}});
     if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
@@ -1190,6 +1275,8 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
   await expect(card.getByText('Texel',{exact:true})).toBeVisible();
   await expect(card.getByText('Concept',{exact:true})).toBeVisible();
   await expect(card.locator('.card-cover img')).toBeVisible();
+  await expect(card.locator('.member-avatar')).toHaveText('R');
+  expect(avatarRequests).toBe(0);
   await card.click();
   await page.getByRole('button',{name:'Dag bewerken: Bij de haven',exact:true}).click();
   await page.getByRole('dialog').getByLabel('Dagnaam').fill('De haven bezoeken');

@@ -1,3 +1,5 @@
+import {pollNotifications} from './notification-poll.ts';
+import {Avatar} from './Avatar.tsx';
 import {PrivacyPage,DeleteAccountPage} from './PrivacyPage.tsx';
 import {dateTimeInZone,daysUntilStart,publication,newDayDate} from '../../../packages/publication.ts';
 import {ActionMenu} from './ActionMenu.tsx';
@@ -115,9 +117,7 @@ function tripPeriod(trip:Trip){
 }
 function MemberAvatars({item}:{item:Item}){
   return <span className="member-avatars" aria-label={item.trip.members.map(member=>member.name).join(', ')}>
-    {item.trip.members.slice(0,3).map(member=><span className="member-avatar" key={member.uid} title={member.name}>{member.name.slice(0,1).toUpperCase()}
-      {!item.local&&<img src={'/api/v1/profiles/'+encodeURIComponent(member.uid)+'/avatar'} alt="" loading="lazy" onError={event=>{event.currentTarget.style.display='none';}}/>}
-    </span>)}
+    {item.trip.members.slice(0,3).map(member=><Avatar key={member.uid} uid={member.uid} name={member.name} avatarId={item.local?undefined:member.avatarId} className="member-avatar"/>)}
     {item.trip.members.length>3&&<span className="member-avatar">+{item.trip.members.length-3}</span>}
   </span>;
 }
@@ -342,26 +342,20 @@ function App(){
     return ()=>{current=false;};
   },[account?.id,page,active?.key,playing]);
   useEffect(()=>{if(!notice)return;const timeout=setTimeout(()=>setNotice(''),5000);return ()=>clearTimeout(timeout);},[notice]);
+  useEffect(()=>{if(offline)setInboxProblem('');},[offline]);
   useEffect(()=>{
     if(!account)return;
-    let active=true;
-    setInboxProblem('');
-    const refresh=()=>{
-      if(document.hidden)return;
-      void api<Notice[]>('/notifications').then(items=>{if(active&&Array.isArray(items))setInbox(items);}).catch(error=>{if(active&&inboxOpen)setInboxProblem(error.message);});
-    };
-    refresh();
-    const timer=setInterval(refresh,30_000);
-    return ()=>{active=false;clearInterval(timer);};
-  },[inboxOpen,account?.id,noticeConfig]);
+    return pollNotifications(()=>api<Notice[]>('/notifications'),items=>{
+      if(Array.isArray(items))setInbox(items);
+      setInboxProblem('');
+    },error=>{if(inboxOpen)setInboxProblem(error.message);},30_000);
+  },[inboxOpen,account?.id]);
   useEffect(()=>{
     if(!account)return;
-    let active=true;
-    void api<unknown>('/notifications/preferences').then(result=>{
+    return pollNotifications(()=>api<unknown>('/notifications/preferences'),result=>{
       const parsed=notificationSettings.safeParse(result);
-      if(active&&parsed.success)setNoticeConfig(parsed.data);
-    }).catch(()=>{});
-    return ()=>{active=false;};
+      if(parsed.success)setNoticeConfig(parsed.data);
+    },()=>{});
   },[account?.id]);
 
   useEffect(()=>{
@@ -770,7 +764,7 @@ function App(){
     sessionVersion.current++;
     if(account)void setBackgroundUpload(account.id,false).catch(()=>{});
     closeStory();const current=readLocation();if(current.detail||current.profile)navigate(current.page,true);setActive(undefined);setEditing(undefined);setAccount(undefined);setConnectionKind(undefined);
-    setFeed({trips:[],progress:{}});setThread(undefined);setInbox([]);setInboxOpen(false);
+    setFeed({trips:[],progress:{}});setThread(undefined);setInbox([]);setInboxOpen(false);setNoticeConfig(defaultNotifications);
     setDraftOwner(null);persist('draft-owner',null);setDraftName('Reiziger');persist('draft-name',null);setConflict(undefined);
     setNotice('Uitgelogd.');void refreshCloud();
   }
@@ -1062,7 +1056,7 @@ function App(){
                 {!account.verified&&<button className="button outline small" onClick={()=>void api('/account/verify','POST',{}).then(()=>setNotice('Verificatiemail verstuurd.')).catch(error=>setProblem(error.message))}>Verificatiemail versturen</button>}
                 <button className="button outline small" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}>Uitloggen</button></>:<button className="button outline small" onClick={()=>setAuth(true)}>Inloggen of registreren</button>}
             </section>
-            {account&&<NotificationPreferences changed={setNoticeConfig}/>}
+            {account&&<NotificationPreferences settings={noticeConfig} offline={offline} changed={setNoticeConfig}/>}
             </div>
             {account&&<div className="settings-account-details"><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/><IncomingInvitations accepted={refreshCloud}/><Trash changed={refreshCloud}/><Sessions signedOut={signedOut}/></div>}
             {account?.admin&&<AdminPanel/>}<div className="inline"><button className="button flat small" onClick={()=>navigate('privacy')}>Privacybeleid</button><button className="button flat small" onClick={()=>navigate('deleteAccount')}>Account verwijderen</button></div>

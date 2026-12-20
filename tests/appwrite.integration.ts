@@ -42,7 +42,7 @@ async function register(who:string):Promise<StandIn>{
   return account;
 }
 after(async()=>{
-  if(!allowed||!createdTrips.size)return;
+  if(!allowed||!createdTrips.size||process.env.TRAVEL360_KEEP_TEST_DATA==='1')return;
   const {isolatedDevelopment,row}=await import('../backend/appwrite.ts');
   equal(isolatedDevelopment,true);
   async function erase(path:string,data:unknown,owner:StandIn){
@@ -73,6 +73,28 @@ async function upload(trip:Trip,owner:StandIn,mime:string,path:string){
   return mediaId;
 }
 
+test('revisies en historie veranderen alleen door een toegestane echte bewerking', {skip:!allowed,timeout:65000},async()=>{
+  const ready=await result<{isolatedDevelopment:boolean}>('/health');equal(ready.isolatedDevelopment,true);
+  const owner=await register('revision-owner'),companion=await register('revision-companion');
+  let trip=await result<Trip>('/trips','POST',{id:crypto.randomUUID(),title:'Revisieproef '+nameSuffix,description:'',location:'',ownerId:owner.id,timeZone:'Europe/Amsterdam',status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:'Dezelfde reiziger',role:'owner'}],days:[]},owner,201);
+  const path='/trips/'+trip.id;
+  const invitation=await result<{code:string}>(path+'/invitations','POST',{},owner,201);
+  await result('/invitations/'+invitation.code+'/accept','POST',{},companion);
+  trip=await result<Trip>(path,'GET',undefined,owner);
+  const history=await result<unknown[]>(path+'/history','GET',undefined,owner);
+  equal((await send(path,'PUT',{...trip,title:'Verboden'},companion)).status,403);
+  equal((await result<Trip>(path,'GET',undefined,owner)).revision,trip.revision);
+  equal((await result<Trip>(path,'PUT',trip,owner)).revision,trip.revision);
+  equal((await result<Trip>(path,'PUT',trip,companion)).revision,trip.revision);
+  deepEqual(await result<unknown[]>(path+'/history','GET',undefined,owner),history);
+  const responses=await Promise.all([send(path,'PUT',{...trip,description:'Eerste'},owner),send(path,'PUT',{...trip,description:'Tweede'},owner)]);
+  deepEqual(responses.map(response=>response.status).sort(),[200,409]);
+  const conflict=await responses.find(response=>response.status===409)!.json();
+  equal(conflict.revision,trip.revision+1);
+  const current=await result<Trip>(path,'GET',undefined,owner);
+  equal(current.revision,trip.revision+1);
+  equal((await result<unknown[]>(path+'/history','GET',undefined,owner)).length,history.length+1);
+});
 test('toekomstige dagen blijven verborgen tot hun reisdatum en fotogps is geen nieuwe optie', {skip:!allowed,timeout:45000},async()=>{
   const owner=await register('planned-owner'),viewer=await register('planned-viewer');
   const shell={id:crypto.randomUUID(),title:'Toekomstige reis '+nameSuffix,ownerId:owner.id,description:'',location:'',
@@ -245,8 +267,10 @@ test('geïsoleerde Appwrite-website bewaakt rechten en levert media, stream en a
   await result('/invitations/'+received[0].id+'/respond','POST',{decision:'accept'},companion);
   deepEqual(await result('/invitations','GET',undefined,companion),[]);
   const editable=await result<Trip>(tripPath,'GET',undefined,companion);
-  editable.days[0].activities.push({id:crypto.randomUUID(),authorId:owner.id,title:'Eigen omweg',description:'Een bijdrage van een reisgenoot.',media:[]});
-  const contributed=await result<Trip>(tripPath,'PUT',{...editable,title:'Onbevoegde wijziging',privacy:'public'},companion);
+  editable.days[0].activities.push({id:crypto.randomUUID(),authorId:companion.id,title:'Eigen omweg',description:'Een bijdrage van een reisgenoot.',media:[]});
+  equal((await send(tripPath,'PUT',{...editable,title:'Onbevoegde wijziging',privacy:'public'},companion)).status,403);
+  equal((await result<Trip>(tripPath,'GET',undefined,owner)).revision,editable.revision);
+  const contributed=await result<Trip>(tripPath,'PUT',editable,companion);
   equal(contributed.title,editable.title);
   equal(contributed.privacy,'friends');
   equal(contributed.days[0].activities.at(-1)?.authorId,companion.id);
@@ -255,6 +279,9 @@ test('geïsoleerde Appwrite-website bewaakt rechten en levert media, stream en a
   routeProposal.days[0].routes.push({id:crypto.randomUUID(),mode:'walk',source:'estimated',points:[[4.7,52.4],[4.8,52.5]]});
   routeProposal.days[0].activities.at(-1)!.title='Mag niet wijzigen';
   routeProposal.days[0].published=false;
+  equal((await send(tripPath,'PUT',routeProposal,companion)).status,403);
+  equal((await result<Trip>(tripPath,'GET',undefined,owner)).revision,limited.revision);
+  routeProposal.days[0].activities.at(-1)!.title='Eigen omweg';
   const routeEdit=await result<Trip>(tripPath,'PUT',routeProposal,companion);
   equal(routeEdit.days[0].routes.length,1);
   equal(routeEdit.days[0].activities.at(-1)?.title,'Eigen omweg');
@@ -610,6 +637,7 @@ test('account, profiel, versiegeschiedenis en prullenbak blijven afgeschermd', {
   const history=await result<{revision:number}[]>('/trips/'+created.id+'/history','GET',undefined,owner);
   ok(history.some(item=>item.revision===1));
   equal((await send('/trips/'+created.id+'/history','GET',undefined,stranger)).status,403);
+  if(process.env.TRAVEL360_KEEP_TEST_DATA==='1')return;
   await result('/trips/'+created.id,'DELETE',undefined,owner);
   const trash=await result<Trip[]>('/trash','GET',undefined,owner);
   ok(trash.some(item=>item.id===created.id));
