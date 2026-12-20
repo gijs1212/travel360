@@ -14,6 +14,10 @@ De preview toont de webversie in een WebView. De knop Offline reizen opent de na
 
 Gebruik voor een release TRAVEL360_ANDROID_API met het definitieve HTTPS-adres en /api/v1. Bouw de bundel met :app:bundleRelease en gebruik externe signing voor distributie.
 
+## Telefoon en Android TV
+
+Dezelfde preview-APK (pakket com.travel360) bevat beide startactiviteiten. Android TV en Google TV openen de Travel360-tv-ontvanger vanaf het tv-startscherm. Een telefoon opent de gewone app. De tv-ontvanger gebruikt de zescijferige code van de telefoon, heeft geen GPS of touchscreen nodig en gebruikt dezelfde webspeler.
+
 ## Meldingen voor nieuwe reisdagen
 
 Voeg het Firebase-bestand `google-services.json` voor `com.travel360` toe aan `android/app/` om de pushknop te activeren. Configureer Firebase Cloud Messaging op de API-server volgens de [overdracht](../../docs/overdracht.md). Zet de pushmeldingen na het inloggen aan en geef Android toestemming. Het meldingskanaal heet **Nieuwe reisdagen**.
