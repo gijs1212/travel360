@@ -102,7 +102,7 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
       {filmPosition.duration>0&&<label>Filmpositie<input aria-label="Filmpositie" type="range" min={0} max={filmPosition.duration} value={Math.min(filmPosition.seconds,filmPosition.duration)} onChange={event=>void controlCast(castContext,'seek',Number(event.target.value)).catch(error=>setError(error.message))}/></label>}
     </div>}
     <p>Google Cast speelt de reis als film af. Voor het interactieve verhaal gebruik je de Travel360-tv-app of de tv-code.</p>
-    <a className="button outline" href="https://github.com/gijs1212/travel360/releases/download/v1.3.0/Travel360-1.3.apk">Download Travel360 voor Android en Android TV</a>
+    <a className="button outline" href="https://github.com/gijs1212/travel360/releases/download/v1.3.1/Travel360-1.3.1.apk">Download Travel360 voor Android en Android TV</a>
     <p>Open <strong>{location.host}/tv</strong> op je smart-tv. Vul de code in en start de stream hier.</p>
     {!pairing&&<button type="button" className="button primary" disabled={busy||casting} onClick={()=>void create()}><Monitor size={17}/> Tv-code maken</button>}
     {pairing&&<>

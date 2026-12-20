@@ -1492,3 +1492,20 @@ test('offline reis toont uploadstatus en voortgang zodra wifi terugkomt',async({
   expect(putCount).toBeGreaterThan(1);
   expect(received).toBe(cover.byteLength);
 });
+
+test('tv-ontvanger ondersteunt oude Android WebViews zonder AbortSignal-timeout',async({page})=>{
+  await page.addInitScript(()=>{
+    Object.defineProperty(AbortSignal,'timeout',{value:undefined,configurable:true});
+    Object.defineProperty(AbortSignal,'any',{value:undefined,configurable:true});
+  });
+  let stateReads=0;
+  await page.route('**/api/v1/tv/state',route=>{stateReads++;return route.fulfill({json:{status:'unpaired'}});});
+  await page.route('**/api/v1/tv/pair',route=>route.fulfill({json:{status:'paired'}}));
+  await page.goto('/tv');
+  await expect(page.getByRole('heading',{name:'Koppel je televisie'})).toBeVisible();
+  await expect.poll(()=>stateReads).toBeGreaterThan(0);
+  await page.getByLabel('Voer de 6-cijferige tv-code in').fill('123456');
+  await page.getByRole('button',{name:'Tv verbinden'}).click();
+  await expect.poll(()=>stateReads).toBeGreaterThan(1);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

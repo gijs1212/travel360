@@ -1,3 +1,4 @@
+import {requestSignal} from './request-signal.ts';
 import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
@@ -134,7 +135,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     data.attempted.add(master);
     data.received+=budget;
     const controller=new AbortController();
-    void warmVideo(master,budget,AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]))
+    void warmVideo(master,budget,requestSignal(12000,controller.signal))
       .then(result=>{
         data.received-=budget-result.used;
         if(!controller.signal.aborted&&result.data&&result.url)data.segments.set(result.url,{data:result.data,elapsed:result.elapsed});
@@ -346,7 +347,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
     };
     const master=videoMaster(url);
     if(!master){start();return;}
-    void fetch(master,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(6000)]),cache:'no-store'}).then(async response=>{
+    void fetch(master,{signal:requestSignal(6000,request.signal),cache:'no-store'}).then(async response=>{
       if(!active)return;
       if(!response.ok){start();return;}
       await response.body?.cancel();

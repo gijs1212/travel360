@@ -1,3 +1,4 @@
+import {requestSignal} from './request-signal.ts';
 export type UploadStatus={name:string;sent:number;total:number;paused:boolean;batch?:{sent:number;total:number;index:number;count:number}};
 
 export class UploadControl {
@@ -59,14 +60,14 @@ export async function uploadFile(tripId:string,id:string,file:File,control:Uploa
     await control.checkpoint();
     try{
       if(received===undefined){
-        const state=await fetch(path,{cache:'no-store',signal:AbortSignal.any([control.signal.signal,AbortSignal.timeout(30000)])});
+        const state=await fetch(path,{cache:'no-store',signal:requestSignal(30000,control.signal.signal)});
         if(!state.ok&&state.status!==404)throw await uploadError(state);
         received=state.ok?validOffset((await state.json()).received):0;
       }
       control.update({name:file.name,sent:received,total:file.size});
       if(received===file.size)return;
       const part=file.slice(received,received+size);
-      const response=await fetch(path,{method:'PUT',body:part,signal:AbortSignal.any([control.signal.signal,AbortSignal.timeout(180000)]),headers:{
+      const response=await fetch(path,{method:'PUT',body:part,signal:requestSignal(180000,control.signal.signal),headers:{
         'Content-Type':file.type,'Content-Range':'bytes '+received+'-'+(received+part.size-1)+'/'+file.size,
       }});
       if(!response.ok)throw await uploadError(response);

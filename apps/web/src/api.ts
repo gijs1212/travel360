@@ -1,3 +1,4 @@
+import {requestSignal} from './request-signal.ts';
 import type {Trip} from '../../../packages/domain.ts';
 import type {Progress} from '../../../packages/story.ts';
 export type Account={id:string;name:string;email:string;verified:boolean;admin?:boolean};
@@ -14,7 +15,7 @@ export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
   let response:Response,data;
   try{
     response=await fetch('/api/v1'+path,{method,headers:body===undefined?undefined:{'Content-Type':'application/json'},
-      body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:timedRead?AbortSignal.timeout(12000):undefined});
+      body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:timedRead?requestSignal(12000):undefined});
     if(!response.headers.get('content-type')?.includes('application/json')){
       const message=response.status===404||response.ok?'De website bereikt de Travel360-API op dit adres niet.':'De Travel360-server is tijdelijk niet bereikbaar.';
       throw new ApiError(502,message);
