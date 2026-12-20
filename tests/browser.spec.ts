@@ -265,7 +265,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await expect(page.locator('input[type=date]:invalid')).toHaveCount(1);
   await date.fill('2070-06-01');
   await chooseOption(page.getByRole('combobox',{name:'GPS',exact:true}),'none');
-  await expect(page.getByText(/Er worden geen GPS-gegevens/u)).toBeVisible();
+  await expect(page.getByText(/Nieuwe reisdagen tonen geen reisroute/u)).toBeVisible();
   await page.getByLabel('Reiscover uploaden').setInputFiles(resolve('apps/web/public/icon-192.png'));
   await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
   await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
@@ -473,6 +473,46 @@ test('groot cloudarchief kan offline worden geannuleerd en met vier mediatypen w
   await next.click();
   await expect.poll(()=>player.locator('video.sphere-video').evaluate(item=>(item as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
   expect(requests.filter(url=>url.includes('/api/')||!url.startsWith('http://127.0.0.1:4173/'))).toEqual([]);
+});
+
+test('GPS aanpassen bewaart de oude locaties en de activiteitlocatie verschijnt in het verhaal',async({page})=>{
+  await mockLocalAccount(page);
+  await page.goto('/');
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByRole('button',{name:'Account maken',exact:true}).click();
+  await page.getByLabel('Naam').fill('Lokale reiziger');
+  await page.getByLabel('E-mailadres').fill('gps-wijziging@example.test');
+  await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByRole('button',{name:'Registreren',exact:true}).click();
+  await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
+  await page.getByLabel('Reisnaam').fill('GPS wijziging');
+  await chooseOption(page.getByLabel('Soort reis'),'planned');
+  await page.getByLabel('Startdatum',{exact:true}).fill('2070-06-01');
+  await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
+  await page.getByRole('button',{name:'Reis bewerken',exact:true}).click();
+  await chooseOption(page.getByRole('combobox',{name:'GPS',exact:true}),'manual');
+  await page.getByRole('dialog').getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  await page.getByLabel('Dagnaam').fill('Eerste dag');
+  await page.getByLabel('Plaats toevoegen').fill('Texel');
+  await page.getByLabel('Plaats toevoegen').press('Enter');
+  await page.getByRole('button',{name:'Texel',exact:true}).click();
+  await page.getByRole('button',{name:'Activiteit toevoegen',exact:true}).click();
+  await page.getByLabel('Naam activiteit').fill('Wandeling');
+  const activity=page.locator('.edit-activity').first();
+  await activity.getByLabel('Locatie',{exact:true}).fill('Texel');
+  await activity.getByLabel('Locatie',{exact:true}).press('Enter');
+  await page.getByRole('button',{name:'Texel',exact:true}).click();
+  await chooseOption(page.getByRole('combobox',{name:'GPS',exact:true}),'none');
+  await page.getByRole('dialog').getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  await page.getByLabel('Dagnaam').nth(1).fill('Tweede dag');
+  await expect(page.getByLabel('Plaats toevoegen')).toHaveCount(1);
+  await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'GPS wijziging'})).toBeVisible();
+  await page.getByRole('button',{name:'Verhaal afspelen'}).click();
+  const player=page.getByRole('dialog');
+  const next=player.getByRole('button',{name:'Volgende dia',exact:true});
+  await next.click();await next.click();await next.click();
+  await expect(player.getByText('Locatie: Texel',{exact:true})).toBeVisible();
 });
 
 test('geselecteerde media zijn samen te kopiëren en te verplaatsen',async({page})=>{

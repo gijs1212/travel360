@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useId,useRef,useState,type SelectHTMLAttributes,type KeyboardEvent} from 'react';
-import {Camera,Check,ChevronDown,Globe,Lock,Users,MapPinOff,Smartphone,Sun,Moon,Monitor,Wifi,Signal} from 'lucide-react';
+import {Camera,MapPin,Check,ChevronDown,Globe,Lock,Users,MapPinOff,Smartphone,Sun,Moon,Monitor,Wifi,Signal} from 'lucide-react';
 
 type Choice={index:number;value:string;label:string;disabled:boolean};
 const privacyOptions={
@@ -9,7 +9,7 @@ const privacyOptions={
 };
 
 const extraOptions={
-  gps:{none:{icon:MapPinOff,description:'Geen GPS-route.'},photos:{icon:Camera,description:'Fotoplekken op de kaart.'},android:{icon:Smartphone,description:'Je route opnemen met de Android-app.'}},
+  gps:{none:{icon:MapPinOff,description:'Geen GPS-route.'},photos:{icon:Camera,description:'Fotoplekken op de kaart.'},android:{icon:Smartphone,description:'Je route opnemen met de Android-app.'},manual:{icon:MapPin,description:'Zelf bezochte locaties kiezen.'}},
   theme:{light:{icon:Sun},dark:{icon:Moon},system:{icon:Monitor}},
   upload:{wifi:{icon:Wifi},all:{icon:Signal}},
 };

@@ -41,7 +41,9 @@ export const activity = z.object({id,title,description,authorId:id,
   published:z.boolean().optional(),dayMedia:z.boolean().optional(),coverId:id.optional(),
   location:z.object({name:z.string().max(160),coordinates:point.optional()}).optional(),
   time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),media:z.array(asset).max(100)});
+const gpsMode=z.enum(['none','photos','android','manual']);
 export const day = z.object({
+  gpsMode:gpsMode.optional(),
   id,date,title,description,location:z.string().max(160).optional(),published:z.boolean(),revision:z.number().int().positive(),
   manualRoute:z.object({places:z.array(z.string().max(160)).max(12),coordinates:z.array(point).max(12).optional(),mode:route.shape.mode}).optional(),scheduledAt:z.iso.datetime().optional(),coverId:id.optional(),routes:z.array(route).max(90),activities:z.array(activity).max(100)
 });
@@ -51,7 +53,7 @@ export const trip = z.object({
   highlights:z.array(id).max(100).optional(),
   linkSlug:tripSlug.optional(),creatorName:title.optional(),
   status:z.enum(['planned','active','complete']),privacy,published:z.boolean(),
-  startDate:date.optional(),endDate:date.optional(),gpsMode:z.enum(['none','photos','android','manual']).optional(),
+  startDate:date.optional(),endDate:date.optional(),gpsMode:gpsMode.optional(),
   revision:z.number().int().positive(),updatedAt:z.iso.datetime(),
   scheduledAt:z.iso.datetime().optional(),members:z.array(z.object({uid:id,name:title,role,permissions:memberPermissions.optional()})).max(100),coverId:id.optional(),
   coverAsset:asset.optional(),days:z.array(day).max(365),
@@ -60,10 +62,10 @@ export const trip = z.object({
     ctx.addIssue({code:'custom',path:['startDate'],message:'Kies een startdatum.'});
   if(trip.startDate&&trip.endDate&&trip.endDate<trip.startDate)
     ctx.addIssue({code:'custom',path:['endDate'],message:'De einddatum valt vóór de startdatum.'});
-  if(trip.gpsMode&&trip.gpsMode!=='android'&&trip.gpsMode!=='manual'&&trip.days.some(day=>day.routes.length))
+  if(trip.days.some(day=>(day.routes.length||day.manualRoute?.places.length)&&['none','photos'].includes(dayGPSMode(trip,day))))
     ctx.addIssue({code:'custom',path:['days'],message:'Deze reis gebruikt geen GPS-route.'});
   if(trip.days.some(day=>day.activities.some(activity=>activity.media.some(asset=>asset.photoLocation&&
-    (trip.gpsMode!=='photos'||!asset.type.startsWith('photo'))))))
+    (dayGPSMode(trip,day)!=='photos'||!asset.type.startsWith('photo'))))))
     ctx.addIssue({code:'custom',path:['days'],message:'Fotolocaties horen bij foto’s in een reis met GPS uit foto’s.'});
   const ids = new Set<string>();
   const check = (key:string)=>{if(ids.has(key)) ctx.addIssue({code:'custom',message:'Dubbel reisitem-ID'}); ids.add(key);};
@@ -92,6 +94,24 @@ export type Route = z.infer<typeof route>;
 export type Asset = z.infer<typeof asset>;
 export type Activity = z.infer<typeof activity>;
 export type TripRole = z.infer<typeof role>;
+
+export function dayGPSMode(trip:Pick<Trip,'gpsMode'>,day:Pick<Day,'gpsMode'>):NonNullable<Trip['gpsMode']>{
+  return day.gpsMode??trip.gpsMode??'android';
+}
+
+export function changeGPSMode(trip:Trip,mode:Trip['gpsMode']):Trip{
+  if(trip.gpsMode===mode)return trip;
+  return {...trip,gpsMode:mode,days:trip.days.map(day=>{
+    const previous=dayGPSMode(trip,day);
+    return {...day,gpsMode:previous==='none'&&mode&&mode!=='photos'?mode:previous};
+  })};
+}
+
+
+export function recordsGPSOnDate(trip:Trip,date:string){
+  const days=trip.days.filter(day=>day.date===date);
+  return days.length?days.some(day=>dayGPSMode(trip,day)==='android'):dayGPSMode(trip,{})==='android';
+}
 
 export function tripRole(trip: Trip, uid?:string) {
   return trip.members.find(member=>member.uid===uid)?.role;

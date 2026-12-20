@@ -5,7 +5,7 @@ import {Select} from './Select.tsx';
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Archive,ArrowDownToLine,Bookmark,CalendarDays,Code2,Eye,History as HistoryIcon,LogOut,MessageCircle,Printer,Trash2,Users,ArrowLeft,ArrowRight,Bell,BookOpen,Check,Compass,FolderOpen,House,MapPin,Monitor,MoreHorizontal,Pencil,Play,Plus,Search,Settings,Share2,Upload,UserRound,Wifi,WifiOff,X} from 'lucide-react';
-import {canManage,forViewer,permitted,photoPlaces,tripAssets,type Asset,type Day,type Trip} from '../../../packages/domain.ts';
+import {dayGPSMode,canManage,forViewer,permitted,photoPlaces,tripAssets,type Asset,type Day,type Trip} from '../../../packages/domain.ts';
 import {upsertDay} from '../../../packages/editor.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
 import {conflictLabel,conflictValue} from './conflict-copy.ts';
@@ -165,7 +165,7 @@ function App(){
   const offlinePreparing=offline||!online;
   const queueUID=account?.id??(offlinePreparing?draftOwner??undefined:undefined);
   const [active,setActive]=useState<Item>();
-  const locationsByDay=useMemo(()=>new Map(active?.trip.gpsMode==='photos'?active.trip.days.map(day=>[day.id,photoPlaces(day)]):[]),[active?.trip.days,active?.trip.gpsMode]);
+  const locationsByDay=useMemo(()=>new Map(active?.trip.days.filter(day=>dayGPSMode(active.trip,day)==='photos').map(day=>[day.id,photoPlaces(day)])??[]),[active?.trip.days,active?.trip.gpsMode]);
   const [editing,setEditing]=useState<{trip:Trip;local:boolean;item?:Item;queued?:UploadJob;files?:Map<string,File>;dayOnly?:boolean;dayEdit?:boolean}>();
   const [auth,setAuth]=useState(args.get('action')==='reset');
   const [query,setQuery]=useState('');
@@ -424,7 +424,7 @@ function App(){
     const first=item.trip.startDate??today;
     const preferred=[today,first,item.trip.days.at(-1)?.date??first].sort().at(-1)!;
     const date=item.trip.status==='planned'?(item.trip.endDate&&preferred>item.trip.endDate?item.trip.endDate:preferred):undefined;
-    setEditing({trip:{...item.trip,coverId:undefined,days:[makeDay(!!item.local||item.trip.published,date)]},
+    setEditing({trip:{...item.trip,coverId:undefined,days:[makeDay(!!item.local||item.trip.published,date,item.trip.gpsMode)]},
       local:!!item.local,item,dayOnly:true});
   }
   function canEditDay(item:Item,day:Day){
@@ -968,7 +968,7 @@ function App(){
                 </div>)}
                 <div className="inline"><button className="button flat small" onClick={()=>playTrip(active,day.id)}><Play size={14}/> Bekijk deze dag</button>
                   {(day.routes.length>0||manualWaypoints(day)?.length)&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(routeDay===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
-                  {!active.local&&(!active.trip.gpsMode||active.trip.gpsMode==='android')&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(gpsDay===day.id?'':day.id)}>GPS beheren</button>}
+                  {!active.local&&dayGPSMode(active.trip,day)==='android'&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(gpsDay===day.id?'':day.id)}>GPS beheren</button>}
                   {!active.local&&<button className="button flat small" aria-expanded={thread?.target===day.id} onClick={()=>setThread(thread?.target===day.id?undefined:{title:day.title,target:day.id})}>Reacties op dag</button>}
                   {(active.local||account)&&<button className="button flat small" onClick={()=>void markDaySeen(active,day)}>Markeer als gezien</button>}
                   {day.routes.length>0&&(active.local||permitted(active.trip,account?.id,'export'))&&<button className="button flat small" onClick={()=>saveDownload(writeGPX(day.title,day.routes),downloadName(day.title)+'.gpx')}>GPX downloaden</button>}

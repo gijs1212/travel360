@@ -1,4 +1,4 @@
-import {photoPlaces,type Asset,type Day,type Route,type Trip} from './domain.ts';
+import {dayGPSMode,photoPlaces,type Asset,type Day,type Route,type Trip} from './domain.ts';
 
 import {manualWaypoints} from './route.ts';
 
@@ -41,7 +41,7 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   const slides:Slide[]=[{...base,id:day.id+':cover',kind:'cover',title:'Dag '+dayNumber,subtitle:[day.title,day.location].filter(Boolean).join(' · '),...cover(items,day.coverId)}];
   const waypoints=manualWaypoints(day);
   if(day.routes.length||waypoints?.length) slides.push({...base,id:day.id+':route',kind:'route',title:day.title,routes:day.routes,waypoints});
-  if(trip.gpsMode==='photos'){
+  if(dayGPSMode(trip,day)==='photos'){
     const places=photoPlaces(day);
     if(places.length)slides.push({...base,id:day.id+':places',kind:'places',title:'Fotoplekken',places});
   }
@@ -50,7 +50,7 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   }
   addText(day.id,day.title,day.description);
   for(const activity of day.activities){
-    if(!activity.dayMedia)addText(activity.id,activity.title,activity.description,activity.id);
+    if(!activity.dayMedia)addText(activity.id,activity.title,[activity.location?.name?'Locatie: '+activity.location.name:'',activity.description].filter(Boolean).join(' — '),activity.id);
     for(const asset of activity.media.filter(item=>item.status==='ready')){
       slides.push({...base,id:asset.id+':media',kind:'asset',title:activity.title,asset,activityId:activity.id});
     }

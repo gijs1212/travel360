@@ -7,7 +7,7 @@ import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {configure} from '@zip.js/zip.js';
 import {z} from 'zod';
-import {canManage,companionEdits,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
+import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,companionEdits,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
 import {gpsSettings,isGPSRoute,privateLeg} from '../packages/gps.ts';
 import {progressKey,type Progress} from '../packages/story.ts';
 import {notificationSettings,playbackSettings} from '../packages/preferences.ts';
@@ -795,9 +795,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     need(await canSee(before,signedIn.id),404,'Deze reis is niet beschikbaar.');
     if(action==='gps'&&!resource&&method==='POST'){
       need(tripRole(before,signedIn.id),403,'Je bent geen lid van deze reis.');
-      need(!before.gpsMode||before.gpsMode==='android',409,'Deze reis neemt geen GPS-route op.');
       const {batchId,...input}=await body(req,batchInput);
-      input.points=input.points.filter(point=>{const date=[...batchDates(before,[point])][0];return (!before.startDate||date>=before.startDate)&&(!before.endDate||date<=before.endDate);});
+      input.points=input.points.filter(point=>{
+        const date=[...batchDates(before,[point])][0];
+        return recordsGPSOnDate(before,date)&&(!before.startDate||date>=before.startDate)&&(!before.endDate||date<=before.endDate);
+      });
       if(!input.points.length)return json(res,{ok:true});
       const key=keyFor(tripId,signedIn.id,batchId);
       if(!await row('gps',key))await create<Batch>('gps',key,input,{scope:tripId,actor:signedIn.id,state:'raw'}).catch(error=>{if(!(error instanceof HttpError)||error.status!==409)throw error;});
@@ -808,10 +810,10 @@ async function handle(req:IncomingMessage,res:ServerResponse){
           const current=await loadTrip(tripId);
           const dates=batchDates(current,batch.points);
           const baseDays=[...current.days];
-          for(const date of [...dates].sort())if(!baseDays.some(day=>day.date===date)&&(!current.startDate||date>=current.startDate)&&(!current.endDate||date<=current.endDate)&&baseDays.length<365){
-            baseDays.push({id:keyFor('gps-day',tripId,date),date,title:'Reisdag '+date,description:'',published:false,revision:1,routes:[],activities:[]});
+          for(const date of [...dates].sort())if(dayGPSMode(current,{})==='android'&&!baseDays.some(day=>day.date===date)&&(!current.startDate||date>=current.startDate)&&(!current.endDate||date<=current.endDate)&&baseDays.length<365){
+            baseDays.push({id:keyFor('gps-day',tripId,date),gpsMode:'android',date,title:'Reisdag '+date,description:'',published:false,revision:1,routes:[],activities:[]});
           }
-          const affected=[...dates].flatMap(date=>{const day=baseDays.find(day=>day.date===date);return day?[day]:[];});
+          const affected=[...dates].flatMap(date=>{const day=baseDays.find(day=>day.date===date&&dayGPSMode(current,day)==='android');return day?[day]:[];});
           const enabled=await Promise.all(affected.map(async day=>{
             const settings=await dayGPSSettings(tripId,day.id);
             return {day,settings,prepareDraft:!settings&&(!current.published||!day.published)};
@@ -844,9 +846,9 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     const host=canManage(before,signedIn.id);
     if(action==='gps'&&resource&&(['GET','PUT'].includes(method??'')||(method==='POST'&&url.searchParams.get('preview')==='1'))){
       need(host,403,'Alleen hosts en de eigenaar beheren gezamenlijke GPS-routes.');
-      need(!before.gpsMode||before.gpsMode==='android',409,'Deze reis gebruikt geen gezamenlijke GPS-route.');
       const day=before.days.find(day=>day.id===safeId(resource));
       need(day,404,'Deze reisdag bestaat niet.');
+      need(dayGPSMode(before,day)==='android',409,'Deze reisdag gebruikt geen gezamenlijke GPS-route.');
       const tracks=await dayTracks(before,day);
       const saved=await dayGPSSettings(tripId,day.id);
       if(method==='GET')return json(res,{
@@ -918,8 +920,9 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const proposed=companion?companionEdits(before,draft,signedIn.id):draft;
       need(proposed.days.every(day=>dateInTrip(proposed,day.date)),400,'Kies een reisdag tussen de start- en einddatum.');
       const input=publication(proposed);
-      need(input.gpsMode===before.gpsMode,400,'De GPS-keuze van de reis kan na aanmaak niet worden gewijzigd.');
+      need(input.gpsMode!=='photos'||before.gpsMode==='photos',400,'Kies een andere GPS-methode.');
       const previous=new Map(before.days.map(day=>[day.id,day]));
+      const modes=new Map(changeGPSMode(before,input.gpsMode).days.map(day=>[day.id,dayGPSMode(before,day)]));
       const authors=new Map(before.days.flatMap(day=>day.activities.map(activity=>[activity.id,activity.authorId] as const)));
       const contributorMedia=new Set(before.days.flatMap(day=>day.activities.filter(activity=>activity.authorId===signedIn.id).flatMap(activity=>activity.media.map(asset=>asset.id))));
       const known=new Map((await listAll<Upload>('uploads',{scope:tripId})).map(item=>[item.value.mediaId,item.value]));
@@ -936,6 +939,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const defaultGPS={revision:before.revision,zones:[]};
       const days=await Promise.all(input.days.map(async day=>{
         const old=previous.get(day.id);
+        const mode=modes.get(day.id)??dayGPSMode(input,day);
         const activities=day.activities.map(activity=>({...activity,authorId:authors.get(activity.id)??signedIn.id,media:activity.media.map(asset=>{
           let upload=known.get(asset.id);
           if(!upload&&asset.sourceId){
@@ -958,10 +962,10 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         const recorded=new Map(old?.routes.filter(route=>route.source==='recorded').map(route=>[route.id,route]));
         const routes=day.routes.flatMap(route=>isGPSRoute(route)?[]:route.source==='estimated'?[route]:recorded.has(route.id)?[recorded.get(route.id)!]:
           before.days.some(day=>day.routes.some(source=>!isGPSRoute(source)&&source.source==='recorded'&&source.mode===route.mode&&JSON.stringify(source.points)===JSON.stringify(route.points)))?[route]:[]);
-        if(input.gpsMode==='manual'){
+        if(mode==='manual'){
           const generated=day.manualRoute&&JSON.stringify(day.manualRoute)===JSON.stringify(old?.manualRoute)&&old?.routes.length?old.routes:await estimateDayRoute(day);
           routes.splice(0,routes.length,...generated);
-        }else if(routes.some(route=>route.source==='estimated')){
+        }else if(mode==='android'&&routes.some(route=>route.source==='estimated')){
           const geometry=await getRoadNetwork();
           const zones=(await dayGPSSettings(tripId,day.id))?.zones??[];
           for(const [index,route] of routes.entries()){
@@ -973,8 +977,9 @@ async function handle(req:IncomingMessage,res:ServerResponse){
           }
         }
         routes.push(...old?.routes.filter(isGPSRoute)??[]);
-        const item={...day,activities,routes};
-        if(!old&&draftBatches.length&&(!input.published||!day.published)){
+        const item={...day,gpsMode:old&&old.gpsMode===undefined&&input.gpsMode===before.gpsMode?undefined:mode,activities,routes};
+        need((mode==='android'||mode==='manual')||(!routes.length&&!day.manualRoute?.places.length),400,'Deze reisdag gebruikt geen GPS-route.');
+        if(mode==='android'&&!old&&draftBatches.length&&(!input.published||!day.published)){
           item.routes=await sharedDayRoutes(item,await dayTracks({...before,timeZone:input.timeZone},day,draftBatches),defaultGPS);
           if(item.routes.some(isGPSRoute))autoGPS.add(day.id);
         }

@@ -4,7 +4,7 @@ import {LocationPicker} from './LocationPicker.tsx';
 import {Select} from './Select.tsx';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ArrowDown,ArrowUp,Copy,FolderInput,ImagePlus,Image as ImageIcon,Film,MapPin,Plus,Trash2,X} from 'lucide-react';
-import {coverPosition,date,permitted,trip as schema,type Activity,type Asset,type Day,type Route,type Trip} from '../../../packages/domain.ts';
+import {changeGPSMode,dayGPSMode,coverPosition,date,permitted,trip as schema,type Activity,type Asset,type Day,type Route,type Trip} from '../../../packages/domain.ts';
 import {copyActivity,copyDay} from '../../../packages/editor.ts';
 import {checkSignature,checksum} from './library.ts';
 import {nl} from './nl.ts';
@@ -22,8 +22,8 @@ function localDay(offset=0){
   day.setDate(day.getDate()+offset);
   return new Date(day.getTime()-day.getTimezoneOffset()*60000).toISOString().slice(0,10);
 }
-export function makeDay(published=false,date=localDay()):Day{
-  return {id:crypto.randomUUID(),date,title:'',description:'',published,revision:1,routes:[],activities:[]};
+export function makeDay(published=false,date=localDay(),gpsMode?:Trip['gpsMode']):Day{
+  return {id:crypto.randomUUID(),date,title:'',description:'',published,revision:1,routes:[],activities:[],gpsMode};
 }
 function reorder<T>(items:T[],index:number,delta:number){
   const copy=[...items];[copy[index],copy[index+delta]]=[copy[index+delta],copy[index]];return copy;
@@ -282,10 +282,11 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
           value={trip.startDate??''} onChange={event=>patch({startDate:event.target.value||undefined})}/></label>
         <label>Einddatum{trip.status==='planned'?' (optioneel)':''}<input type="date" required={trip.status!=='planned'} min={trip.startDate} max={!initial.title&&trip.status==='complete'?localDay():undefined}
           value={trip.endDate??''} onChange={event=>patch({endDate:event.target.value||undefined})}/></label>
-        <div className="span-all trip-form-heading"><h3>Locatie op de kaart</h3></div>
-        <label>GPS<Select variant="gps" disabled={!!initial.title} value={trip.gpsMode} aria-describedby="photo-gps-help" onChange={event=>patch({gpsMode:event.target.value as Trip['gpsMode']})}><option value="none">Geen GPS</option>{trip.gpsMode==='photos'&&<option value="photos">Bestaande fotolocaties</option>}<option value="android">GPS met Android-app</option><option value="manual">Locaties handmatig invoeren</option></Select></label>
-        <p id="photo-gps-help" className="trip-field-help">{trip.gpsMode==='photos'?'Je ziet alleen fotoplekken op de kaart. Deze reis krijgt geen routeanimatie. Iedereen met toegang tot de foto kan de fotolocatie zien.':trip.gpsMode==='manual'?'Voer per dag de bezochte plaatsen in voor een geschatte route.':trip.gpsMode==='android'?'Leg je route vast met de Android-app.':'Er worden geen GPS-gegevens uit je foto’s toegevoegd aan de kaart.'}</p>
       </>}
+        <div className="span-all trip-form-heading"><h3>Locatie op de kaart</h3></div>
+        <label>GPS<Select variant="gps" value={trip.gpsMode??'android'} aria-describedby="photo-gps-help" onChange={event=>setTrip(value=>changeGPSMode(value,event.target.value as Trip['gpsMode']))}><option value="none">Geen GPS</option>{trip.gpsMode==='photos'&&<option value="photos">Bestaande fotolocaties</option>}<option value="android">GPS met Android-app</option><option value="manual">Locaties handmatig invoeren</option></Select></label>
+        {!!initial.title&&<p className="trip-field-help">Je kunt de methode wijzigen. Bestaande routes blijven bewaard. Nieuwe reisdagen gebruiken de gekozen methode.</p>}
+        <p id="photo-gps-help" className="trip-field-help">{trip.gpsMode==='photos'?'Je ziet alleen fotoplekken op de kaart. Deze reis krijgt geen routeanimatie. Iedereen met toegang tot de foto kan de fotolocatie zien.':trip.gpsMode==='manual'?'Voer per dag de bezochte plaatsen in voor een geschatte route.':(!trip.gpsMode||trip.gpsMode==='android')?'Leg je route vast met de Android-app.':'Nieuwe reisdagen tonen geen reisroute.'}</p>
        <div className="span-all trip-form-heading"><h3>Zichtbaarheid</h3></div><label>Wie mag meekijken?<Select privacy value={trip.privacy} onChange={event=>patch({privacy:event.target.value as Trip['privacy']})}>{Object.entries(nl.privacy).map(([key,value])=><option key={key} value={key}>{value}</option>)}</Select></label>
       <div className="span-all trip-form-heading"><h3>Extra instellingen</h3><p>Je kunt deze later aanpassen.</p></div>
       <label>Tijdzone<input required value={trip.timeZone} onChange={event=>patch({timeZone:event.target.value})}/></label>
@@ -294,7 +295,7 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
        {trip.coverAsset&&<div className="inline"><span>{files.get(trip.coverAsset.id)?.name??'Cover geselecteerd'}</span><button type="button" className="button flat small" onClick={()=>patch({coverAsset:undefined})}>Cover verwijderen</button></div>}</div>
        {initial.title&&!trip.coverAsset&&<label className="span-all">Reiscover<Select value={trip.coverId??''} onChange={event=>patch({coverId:event.target.value||undefined})}><option value="">Automatisch kiezen</option>{trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media.filter(media=>media.type==='photo').map((media,index)=><option value={media.id} key={media.id}>{day.title} · {activity.title} · foto {index+1}</option>)))}</Select></label>}
     </div>}
-    {!dayOnly&&!!initial.title&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(trip.published||local,trip.days.at(-1)?.date??trip.startDate)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
+    {!dayOnly&&!!initial.title&&<div className="section-line"><h3>Reisdagen</h3>{!contributor&&<button className="button outline small" type="button" onClick={()=>patch({days:[...trip.days,makeDay(trip.published||local,trip.days.at(-1)?.date??trip.startDate,trip.gpsMode)]})}><Plus size={16}/> Dag toevoegen</button>}</div>}
     {!dayOnly&&!contributor&&!trip.days.length&&<p className="muted">Je kunt de reis alvast opslaan. Voeg na het opslaan een reisdag toe met activiteiten, verhalen en foto’s.</p>}
     {trip.days.map((day,index)=>(!query||[day.title,day.description,...day.activities.flatMap(activity=>[activity.title,activity.description,...activity.media.map(media=>media.caption)])].join(' ').toLowerCase().includes(query.toLowerCase()))&&<fieldset className={'edit-day'+(dayOnly?' composer-day':'')} key={day.id}
       onDragOver={event=>event.preventDefault()} onDrop={event=>{
@@ -324,8 +325,8 @@ export function Editor({initial,initialFiles,loadMedia,local,contributor,dayOnly
         {dayOnly&&<div className="composer-section-heading"><h3>Foto’s en video’s</h3><p>Voeg je herinneringen direct toe aan deze dag.</p></div>}
         <label className={dayOnly?'composer-upload upload-label':'button outline small upload-label'}><ImagePlus size={dayOnly?28:16}/><span>Dagmedia toevoegen</span><input type="file" multiple accept="image/*,.heic,.heif,.tif,.tiff,.dng,.cr2,.nef,.arw,.raf,.orf,.rw2,video/*,.mov,.mkv,.avi,.mpg,.mpeg,.m4v" onChange={event=>pickMedia(day.id,undefined,event.currentTarget)}/></label>
       </div>}
-      {canRoute&&trip.gpsMode==='manual'&&<div className="form-grid"><div className="span-all"><h4>Bezochte plaatsen</h4>{day.manualRoute?.places.map((place,index)=><div className="inline" key={index}><span>{place}</span><button type="button" className="icon-btn" aria-label="Plaats verwijderen" onClick={()=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute!,places:value.manualRoute!.places.filter((_,i)=>i!==index),coordinates:value.manualRoute!.coordinates?.filter((_,i)=>i!==index)},routes:[]}))}><Trash2 size={16}/></button></div>)}{(day.manualRoute?.places.length??0)<12&&<LocationPicker key={day.manualRoute?.places.length??0} label="Plaats toevoegen" change={place=>{if(!place)return;changeDay(day.id,value=>({...value,manualRoute:{mode:value.manualRoute?.mode??'car',places:[...(value.manualRoute?.places??[]),place.name],coordinates:value.manualRoute?.places.length&&!value.manualRoute.coordinates?undefined:[...(value.manualRoute?.coordinates??[]),place.coordinates]},routes:[]}));}}/>}</div><label>Vervoer<Select value={day.manualRoute?.mode??'car'} onChange={event=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute,places:value.manualRoute?.places??[],mode:event.target.value as Route['mode']},routes:[]}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</Select></label><p>Voeg de plaatsen in reisvolgorde toe. De kaart springt van plaats naar plaats.</p></div>}
-      {canRoute&&(!trip.gpsMode||trip.gpsMode==='android')&&<>
+      {canRoute&&dayGPSMode(trip,day)==='manual'&&<div className="form-grid"><div className="span-all"><h4>Bezochte plaatsen</h4>{day.manualRoute?.places.map((place,index)=><div className="inline" key={index}><span>{place}</span><button type="button" className="icon-btn" aria-label="Plaats verwijderen" onClick={()=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute!,places:value.manualRoute!.places.filter((_,i)=>i!==index),coordinates:value.manualRoute!.coordinates?.filter((_,i)=>i!==index)},routes:[]}))}><Trash2 size={16}/></button></div>)}{(day.manualRoute?.places.length??0)<12&&<LocationPicker key={day.manualRoute?.places.length??0} label="Plaats toevoegen" change={place=>{if(!place)return;changeDay(day.id,value=>({...value,manualRoute:{mode:value.manualRoute?.mode??'car',places:[...(value.manualRoute?.places??[]),place.name],coordinates:value.manualRoute?.places.length&&!value.manualRoute.coordinates?undefined:[...(value.manualRoute?.coordinates??[]),place.coordinates]},routes:[]}));}}/>}</div><label>Vervoer<Select value={day.manualRoute?.mode??'car'} onChange={event=>changeDay(day.id,value=>({...value,manualRoute:{...value.manualRoute,places:value.manualRoute?.places??[],mode:event.target.value as Route['mode']},routes:[]}))}>{Object.entries(nl.modes).map(([key,name])=><option key={key} value={key}>{name}</option>)}</Select></label><p>Voeg de plaatsen in reisvolgorde toe. De kaart springt van plaats naar plaats.</p></div>}
+      {canRoute&&dayGPSMode(trip,day)==='android'&&<>
       {(day.routes.length>0)&&<div className="route-edit-list">{day.routes.map((route,index)=><div className="route-edit-row" key={route.id}>
         <div><strong>Route {index+1}</strong><small>{route.points.length} punten · {route.source==='recorded'?'Opgenomen':'Handmatig'}</small></div>
         {route.source==='recorded'&&!local?<span>{nl.modes[route.mode]} · Aanpassen via GPS beheren</span>:<>

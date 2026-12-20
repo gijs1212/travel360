@@ -1,6 +1,6 @@
 import {deepEqual,equal,ok} from 'node:assert/strict';
 import {test} from 'node:test';
-import {canManage,canRead,companionEdits,forViewer,trip,type Trip} from '../packages/domain.ts';
+import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,canRead,companionEdits,forViewer,trip,type Trip} from '../packages/domain.ts';
 import {mergeTrip} from '../packages/merge.ts';
 import {defaults,duration,paginate,prefetchWindow,story,unseenStory,type Progress,type Slide} from '../packages/story.ts';
 import {manifest} from '../packages/archive.ts';
@@ -60,6 +60,33 @@ test('handmatig gekozen locaties springen in volgorde, ook als de geschatte rout
   ok(single);
   equal(single.waypoints?.length,1);
   equal(waypointIndex(1,1),0);
+});
+test('GPS-keuze wijzigen behoudt eerdere routes en blokkeert opname op nieuwe dagen zonder GPS',()=>{
+  const base={...journey(),gpsMode:'android' as const,startDate:'2026-03-20'};
+  const disabled=changeGPSMode(base,'none');
+  const added={...disabled.days[1],id:'new-day',date:'2026-03-22',gpsMode:'none' as const};
+  const changed=trip.parse({...disabled,days:[...disabled.days,added]});
+  deepEqual(changed.days[0].routes,base.days[0].routes);
+  equal(dayGPSMode(changed,changed.days[0]),'android');
+  equal(recordsGPSOnDate(changed,'2026-03-20'),true);
+  equal(recordsGPSOnDate(changed,'2026-03-22'),false);
+  equal(recordsGPSOnDate(changed,'2026-03-23'),false);
+  const manual=changeGPSMode(changed,'manual');
+  equal(dayGPSMode(manual,manual.days[0]),'android');
+  equal(dayGPSMode(manual,manual.days[2]),'manual');
+  equal(recordsGPSOnDate(manual,'2026-03-22'),false);
+  const resumed=changeGPSMode(changed,'android');
+  equal(recordsGPSOnDate(resumed,'2026-03-22'),true);
+  equal(recordsGPSOnDate(resumed,'2026-03-23'),true);
+});
+test('een activiteitlocatie verschijnt ook zonder activiteittekst in het verhaal',()=>{
+  const base=journey();
+  const day=base.days[0];
+  const activity={...day.activities[0],description:'',location:{name:'Sarajevo'}};
+  const slides=story({...base,days:[{...day,activities:[activity]}]});
+  const slide=slides.find(slide=>slide.kind==='text'&&slide.activityId===activity.id);
+  ok(slide?.kind==='text');
+  equal(slide.text,'Locatie: Sarajevo');
 });
 test('timer volgt fotoduur, paginering, taal en werkelijk video-einde',()=>{
   const text:Slide={id:'a',tripId:'b',kind:'text',title:'Kust',text:Array(29).fill('water').join(' ')};
