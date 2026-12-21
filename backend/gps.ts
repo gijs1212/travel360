@@ -78,8 +78,8 @@ async function composeRoutes(day:Day,tracks:GPSTrack[],settings:GPSSettings){
   return {routes:[...manual,...generated.slice(0,90-manual.length)],parts,tooMany:manual.length+generated.length>90};
 }
 
-export async function planGPS(day:Day,tracks:GPSTrack[],settings:GPSSettings){
-  const due=dueGPS(tracks,settings.delayMinutes);
+export async function planGPS(day:Day,tracks:GPSTrack[],settings:GPSSettings,tripDelay=0){
+  const due=dueGPS(tracks,Math.max(tripDelay,settings.delayMinutes??0));
   const plan=await composeRoutes(day,due.tracks,settings);
   const saved:SavedGPS={...settings,dayId:day.id,nextAt:due.nextAt};
   return {...plan,saved};
@@ -103,7 +103,7 @@ export async function publishDelayedGPS(){
     if(!day)continue;
     const settings=await dayGPSSettings(trip.id,day.id);
     if(!settings?.nextAt||Date.parse(settings.nextAt)>now)continue;
-    const {routes,saved}=await planGPS(day,await dayTracks(trip,day),settings);
+    const {routes,saved}=await planGPS(day,await dayTracks(trip,day),settings,trip.gpsDelayMinutes);
     const changed=JSON.stringify(routes)!==JSON.stringify(day.routes);
     const next={...trip,days:changed?trip.days.map(item=>item.id===day.id?{...day,routes,revision:day.revision+1}:item):trip.days,
       revision:trip.revision+1,updatedAt:changed?new Date().toISOString():trip.updatedAt};
@@ -112,7 +112,7 @@ export async function publishDelayedGPS(){
   }
 }
 
-export async function livePositions(trip:Trip,visibleDays:Set<string>,now=Date.now()){
+export async function livePositions(trip:Trip,visibleDays:Set<string>,viewer?:string,now=Date.now()){
   const batches=await tripBatches(trip.id);
   const format=tripDateFormat(trip);
   const positions:{uid:string;name:string;coordinates:[number,number];time:string}[]=[];
@@ -120,11 +120,15 @@ export async function livePositions(trip:Trip,visibleDays:Set<string>,now=Date.n
     const samples=batches.filter(batch=>batch.actor===member.uid).flatMap(batch=>batch.value.points.map(point=>({...point,share:batch.value.share}))).sort((a,b)=>Date.parse(b.time)-Date.parse(a.time));
     if(!samples[0]?.share)continue;
     const day=trip.days.find(day=>day.date===format.format(new Date(samples[0].time)));
-    if(!day||!visibleDays.has(day.id))continue;
+    if(!day){
+      if(viewer===member.uid)positions.push({uid:member.uid,name:member.name,coordinates:samples[0].coordinates,time:samples[0].time});
+      continue;
+    }
+    if(!visibleDays.has(day.id))continue;
     const settings=await dayGPSSettings(trip.id,day.id);
     const zones=settings?.zones??[];
     if(privateLeg(samples[0].coordinates,samples[0].coordinates,zones,samples[0].accuracy??0))continue;
-    const point=samples.find(sample=>sample.share&&format.format(new Date(sample.time))===day.date&&Date.parse(sample.time)<=now-(settings?.delayMinutes??0)*60000);
+    const point=samples.find(sample=>sample.share&&format.format(new Date(sample.time))===day.date&&Date.parse(sample.time)<=now-Math.max(trip.gpsDelayMinutes??0,settings?.delayMinutes??0)*60000);
     if(!point||privateLeg(point.coordinates,point.coordinates,zones,point.accuracy??0))continue;
     positions.push({uid:member.uid,name:member.name,coordinates:point.coordinates,time:point.time});
   }

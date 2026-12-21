@@ -47,7 +47,7 @@ import './style.css';
 
 type Item={key:string;trip:Trip;local?:Entry};
 type Playing={slides:Slide[];lookup:Map<string,Item>;start:number;local:boolean;preview?:boolean;tv?:boolean;watch?:{id:string;leader:boolean;paused:boolean}};
-type Preferences={theme:'system'|'light'|'dark';prefetch:boolean;playback:PlaybackSettings;uploadPolicy:UploadPolicy;backgroundUploads:boolean};
+type Preferences={theme:'system'|'light'|'dark';prefetch:boolean;playback:PlaybackSettings;uploadPolicy:UploadPolicy;backgroundUploads:boolean;gpsAccuracy?:'high'|'balanced'};
 type Notice={id:string;message:string;time:string;tripId?:string;unread:boolean};
 type SavedMoment={tripId:string;assetId:string};
 type Saved={favorites:Trip[];recent:Trip[];savedTrips?:Trip[];moments?:SavedMoment[]};
@@ -1074,6 +1074,7 @@ function App(){
               <p>Bij alleen wifi worden ook vaste netwerkverbindingen gebruikt. Als je browser het verbindingstype niet herkent, start de upload bij een internetverbinding.</p>
               {account&&'SyncManager' in window&&<label className="switch"><input type="checkbox" checked={prefs.backgroundUploads&&prefs.uploadPolicy==='all'} disabled={prefs.uploadPolicy!=='all'} onChange={event=>setPrefs({...prefs,backgroundUploads:event.target.checked})}/> Klaargezette uploads ook met gesloten website proberen</label>}
             </section>
+            {nativeAvailable()&&<section className="surface preferences"><h2>GPS-opname</h2><label>Nauwkeurigheid<Select value={prefs.gpsAccuracy??'high'} onChange={event=>{const mode=event.target.value as 'high'|'balanced';setPrefs({...prefs,gpsAccuracy:mode});nativeAction('gps-accuracy',mode);}}><option value="high">Hoge nauwkeurigheid (GPS)</option><option value="balanced">Gebalanceerd (wifi en mobiel netwerk)</option></Select></label><button className="button outline" onClick={()=>nativeAction('gps-background-settings')}>Achtergrondlocatie toestaan</button><p>Kies bij locatie ‘Altijd toestaan’ om de opname na procesherstel te hervatten.</p></section>}
             <section className="surface preferences"><h2><UserRound aria-hidden="true"/> Account</h2>
               {(!online||offline)&&<div className="settings-connection-detail">
                 <p>De cloudverbinding is niet beschikbaar. Je lokale bibliotheek werkt op dit apparaat.</p>

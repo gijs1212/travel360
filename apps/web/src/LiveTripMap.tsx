@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Map,Marker,NavigationControl,LngLatBounds,type GeoJSONSource} from 'maplibre-gl';
-import {developmentMap} from './RouteView.tsx';
+import {defaultMapStyle} from '../../../packages/maps.ts';
 import {api} from './api.ts';
 import type {Trip} from '../../../packages/domain.ts';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -18,7 +18,7 @@ export function LiveTripMap({trip,styleURL}:{trip:Trip;styleURL?:string}){
   useEffect(()=>{
     if(!element.current)return;
     let instance:Map;
-    try{instance=new Map({container:element.current,style:styleURL||developmentMap,center:[0,20],zoom:1,attributionControl:{compact:true}});}catch{setMapFailed(true);return;}map.current=instance;
+    try{instance=new Map({container:element.current,style:styleURL||defaultMapStyle,center:[0,20],zoom:1,attributionControl:{compact:true}});}catch{setMapFailed(true);return;}map.current=instance;
     instance.addControl(new NavigationControl(),'top-right');
     instance.on('load',()=>{instance.addSource('journey',{type:'geojson',data:{type:'FeatureCollection',features:[]}});instance.addLayer({id:'journey',type:'line',source:'journey',paint:{'line-color':'#426e58','line-width':4}});setMapReady(true);});
     return()=>{instance.remove();map.current=null;fitted.current=false;};

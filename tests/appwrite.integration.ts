@@ -516,14 +516,14 @@ test('gezamenlijke GPS-route publiceert losse veilige trajecten zonder privacyzo
   await result(path+'/gps','POST',{batchId:'extra',trackId:'main',mode:'walk',share:true,points:[{
     id:'end',coordinates:[.0035,0],time:'2026-07-04T10:02:00Z',zone:'Europe/Amsterdam',
   }]},owner);
-  const gpsInput={revision:published.revision,zones:[{center:[0,0],radius:50}]};
+  const gpsInput={revision:(await result<Trip>(path,'GET',undefined,owner)).revision,zones:[{center:[0,0],radius:50}]};
   const previewPath=settingsPath+'?preview=1';
   await result(previewPath,'POST',gpsInput,companion,403);
   const beforePreview=await result<Trip>(path);
   const preview=await result<{routes:Route[];parts:GPSRoutePart[];hiddenLegs:number}>(previewPath,'POST',gpsInput,owner);
   ok(preview.hiddenLegs>0);
   equal((await result<Trip>(path)).revision,beforePreview.revision);
-  equal((await result<Trip>(path)).days[0].routes.length,0);
+  deepEqual((await result<Trip>(path)).days[0].routes,beforePreview.days[0].routes);
   const segment=preview.parts.find(item=>item.count>=3);
   ok(segment);
   const editedInput={...gpsInput,routeEdits:[{segment:segment.segment,mode:'walk',cuts:[{at:1,mode:'bike'}]}]};
@@ -564,6 +564,24 @@ test('gezamenlijke GPS-route publiceert losse veilige trajecten zonder privacyzo
     points:texel.geometry.map(({lon,lat},i)=>[lon+.00002*Math.sin(i),lat+.00002*Math.cos(i)])});
   const saved=await result<Trip>(path,'PUT',current,owner);
   equal(saved.days[0].routes.find(route=>route.id===gpxId)?.networkMatch,'full');
+});
+
+test('GPS-batches maken geen reisdagen en worden later op datum gekoppeld', {skip:!allowed,timeout:30000},async()=>{
+  const owner=await register('raw-gps');
+  const date='2026-07-04';
+  const trip=await result<Trip>('/trips','POST',tripSchema.parse({id:crypto.randomUUID(),title:'GPS datum '+nameSuffix,ownerId:owner.id,description:'',location:'',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:'Reiziger',role:'owner'}],gpsMode:'android',startDate:date,endDate:'2026-07-05',days:[]}),owner,201);
+  const path='/trips/'+trip.id;
+  const batch={batchId:'stored-gps',mode:'walk',share:true,points:[{id:'p1',coordinates:[.001,0],time:date+'T12:00:00Z',zone:'Europe/Amsterdam'},{id:'p2',coordinates:[.002,0],time:date+'T12:02:00Z',zone:'Europe/Amsterdam'}]};
+  await result(path+'/gps','POST',batch,owner);
+  const empty=await result<Trip>(path,'GET',undefined,owner);
+  equal(empty.days.length,0);equal(empty.revision,trip.revision);
+  const day={id:crypto.randomUUID(),date,title:'Handmatig aangemaakt',description:'',published:false,revision:1,gpsMode:'android' as const,routes:[],activities:[]};
+  const created=await result<Trip>(path,'PUT',{...empty,days:[day]},owner);
+  ok(created.days[0].routes.length>0);
+  const changed=await result<Trip>(path,'PUT',{...created,days:[{...created.days[0],date:'2026-07-05'}]},owner);
+  equal(changed.days[0].routes.length,0);
+  const restored=await result<Trip>(path,'PUT',{...changed,days:[{...changed.days[0],date}]},owner);
+  ok(restored.days[0].routes.length>0);
 });
 
 test('GPS-publicatie wacht op de ingestelde vertraging en blijft privacyzones toepassen', {skip:!allowed,timeout:40000},async()=>{

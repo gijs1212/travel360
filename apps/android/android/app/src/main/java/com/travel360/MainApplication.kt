@@ -22,7 +22,6 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
-    getSharedPreferences(TrackingService.PREFS, MODE_PRIVATE).edit().clear().apply()
     loadReactNative(this)
   }
 }

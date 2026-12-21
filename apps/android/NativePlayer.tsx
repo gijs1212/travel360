@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {AccessibilityInfo,AppState,Image,Modal,Pressable,requireNativeComponent,StyleSheet,Text,View,type ViewProps} from 'react-native';
 import {Camera,GeoJSONSource,Layer,Map as MapView} from '@maplibre/maplibre-react-native';
 import {defaultRotationSpeed,duration,rotationSpeeds,type Settings,type Slide} from '../../packages/story';
+import {defaultMapStyle} from '../../packages/maps';
 import type {Asset,Route} from '../../packages/domain';
 
 type MediaProps=ViewProps&{
@@ -31,7 +32,7 @@ function RouteMap({routes,mapStyle,fraction}:{routes:Route[];mapStyle?:string;fr
   const zoom=Math.min(14,Math.max(2,Math.log2(250/span)));
   const name={walk:'Wandelen',bike:'Fietsen',car:'Auto',train:'Trein',plane:'Vliegtuig',boat:'Boot',other:'Overig'}[current.mode];
   return <View style={styles.route}>
-    {mapStyle&&!failed?<MapView style={StyleSheet.absoluteFill} mapStyle={mapStyle} onDidFailLoadingMap={()=>setFailed(true)}>
+    {!failed?<MapView style={StyleSheet.absoluteFill} mapStyle={mapStyle||defaultMapStyle} onDidFailLoadingMap={()=>setFailed(true)}>
       <Camera center={[longitude,latitude]} zoom={zoom}/>
       <GeoJSONSource id="trail" data={{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:[...points.slice(0,step+1),[longitude,latitude]]}}}>
         <Layer id="trail-line" type="line" paint={{'line-color':'#265f52','line-width':4}}/>

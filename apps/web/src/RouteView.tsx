@@ -1,3 +1,4 @@
+import {defaultMapStyle} from '../../../packages/maps.ts';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Map,Marker,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import {MapPin,MoveUpRight} from 'lucide-react';
@@ -28,7 +29,8 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
   const [ready,setReady]=useState(false);
   const [failed,setFailed]=useState(false);
   const [routeProgress,setRouteProgress]=useState(0);
-  const mapStyle=styleURL||(online&&import.meta.env.DEV?developmentMap:undefined);
+  const [backup,setBackup]=useState(false);
+  const mapStyle=backup?developmentMap:styleURL||(online?defaultMapStyle:undefined);
   const showMap=!!mapStyle&&!failed;
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
   useEffect(()=>{
@@ -87,10 +89,9 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
     let instance:Map;
     try{instance=new Map({container:element.current,style:mapStyle,center:manualPoints?.[0]??prepared[0].points[0],zoom:manualPoints?.length?12:prepared[0].zoom,
       interactive:false,attributionControl:{compact:false},cancelPendingTileRequestsWhileZooming:false});}
-    catch{setFailed(true);return;}
+    catch{if(online&&!backup)setBackup(true);else setFailed(true);return;}
     map.current=instance;
-    const timeout=setTimeout(()=>setFailed(true),8000);
-    instance.on('error',()=>{if(!instance.isStyleLoaded()) setFailed(true);});
+    const timeout=setTimeout(()=>{if(online&&!backup)setBackup(true);else setFailed(true);},15000);
     instance.once('load',()=>{
       clearTimeout(timeout);
       instance.addSource('travel-route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
@@ -98,7 +99,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
       setReady(true);
     });
     return ()=>{clearTimeout(timeout);setReady(false);instance.remove();map.current=null;};
-  },[prepared,manualPoints,mapStyle,showMap]);
+  },[prepared,manualPoints,mapStyle,showMap,online,backup]);
   const progress=fraction??(reducedMotion?1:routeProgress);
   const stopIndex=manualPoints?.length?waypointIndex(manualPoints.length,progress):undefined;
   const frame=useMemo(()=>stopIndex!==undefined?{segment:0,center:manualPoints![stopIndex],zoom:12,inGap:false,points:prepared[0]?.points??[]}:routePlayback(prepared,progress),[prepared,progress,manualPoints,stopIndex]);

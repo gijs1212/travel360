@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Map,Marker} from 'maplibre-gl';
-import {developmentMap} from './RouteView.tsx';
+import {defaultMapStyle} from '../../../packages/maps.ts';
 import type {Trip} from '../../../packages/domain.ts';
 
 type Item={trip:Trip;coordinates:[number,number]};
@@ -9,7 +9,7 @@ export function WorldMap({items,styleURL,open}:{items:Item[];styleURL?:string;op
   const latest=useRef(open);
   const [failed,setFailed]=useState(false);
   latest.current=open;
-  const style=styleURL||(import.meta.env.DEV?developmentMap:undefined);
+  const style=styleURL||defaultMapStyle;
   useEffect(()=>{
     if(!ref.current||!style)return;
     let map:Map;

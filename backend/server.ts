@@ -1,3 +1,4 @@
+import {defaultMapStyle} from '../packages/maps.ts';
 import {dateInTrip,publication} from '../packages/publication.ts';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {isIP} from 'node:net';
@@ -23,7 +24,7 @@ import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,pr
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
 import {tripSlug} from '../packages/links.ts';
-import {batchDates,batchInput,dayGPSSettings,dayTracks,gpsSettingsKey,livePositions,planGPS,publishDelayedGPS,saveGPS,sharedDayRoutes,tripBatches,type Batch} from './gps.ts';
+import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,type Batch} from './gps.ts';
 import {estimateDayRoute,searchPlaces} from './location-routing.ts';
 import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
@@ -439,7 +440,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     if(!account&&await readiness()!=='ready')throw new HttpError(503,'De Travel360-database is tijdelijk niet beschikbaar.');
     const trips=await discover(account);
     const mapStyle=process.env.MAP_STYLE_URL;
-    return json(res,{trips,progress:account?await progress(account.id,trips):{},mapStyle:mapStyle?.startsWith('https://')?mapStyle:undefined,configured:true});
+    return json(res,{trips,progress:account?await progress(account.id,trips):{},mapStyle:mapStyle?.startsWith('https://')?mapStyle:defaultMapStyle,configured:true});
   }
   if(group==='search'&&method==='GET'){
     const query=(url.searchParams.get('q')??'').trim().toLowerCase().slice(0,160);
@@ -515,7 +516,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       if(second==='watch')return json(res,connection.watch);
       const trip=forViewer(await decorate(connection.trip));
       const mapStyle=process.env.MAP_STYLE_URL;
-      return json(res,{status:'connected',watch:connection.watch,trip,mapStyle:mapStyle?.startsWith('https://')?mapStyle:undefined});
+      return json(res,{status:'connected',watch:connection.watch,trip,mapStyle:mapStyle?.startsWith('https://')?mapStyle:defaultMapStyle});
     }
   }
   if(group==='watch'){
@@ -720,7 +721,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     if(action==='live-locations'&&method==='GET'){
       const visible=await readable(tripId,account?.id);
       const full=await loadTrip(tripId);
-      const positions=await livePositions(full,new Set(visible.days.map(day=>day.id)));
+      const positions=await livePositions(full,new Set(visible.days.map(day=>day.id)),account?.id);
       const allowed=[];
       for(const position of positions)if(!account||position.uid===account.id||!await blocked(account.id,position.uid))allowed.push(position);
       return json(res,allowed);
@@ -856,11 +857,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         for(let attempt=0;;attempt++){
           const current=await loadTrip(tripId);
           const dates=batchDates(current,batch.points);
-          const baseDays=[...current.days];
-          for(const date of [...dates].sort())if(dayGPSMode(current,{})==='android'&&!baseDays.some(day=>day.date===date)&&(!current.startDate||date>=current.startDate)&&(!current.endDate||date<=current.endDate)&&baseDays.length<365){
-            baseDays.push({id:keyFor('gps-day',tripId,date),gpsMode:'android',date,title:'Reisdag '+date,description:'',published:false,revision:1,routes:[],activities:[]});
-          }
-          const affected=[...dates].flatMap(date=>{const day=baseDays.find(day=>day.date===date&&dayGPSMode(current,day)==='android');return day?[day]:[];});
+          const affected=current.days.filter(day=>dates.has(day.date)&&dayGPSMode(current,day)==='android');
           const enabled=await Promise.all(affected.map(async day=>{
             const settings=await dayGPSSettings(tripId,day.id);
             return {day,settings,prepareDraft:!settings&&(!current.published||!day.published)};
@@ -872,12 +869,12 @@ async function handle(req:IncomingMessage,res:ServerResponse){
           const defaults={revision:current.revision,zones:[]};
           for(const {day,settings,prepareDraft} of enabled){
             if(!settings&&!prepareDraft)continue;
-            const {routes,saved}=await planGPS(day,await dayTracks(current,day,batches),settings??defaults);
+            const {routes,saved}=await planGPS(day,await dayTracks(current,day,batches),settings??defaults,current.gpsDelayMinutes);
             if(JSON.stringify(routes)!==JSON.stringify(day.routes))updates.set(day.id,{...day,routes,revision:day.revision+1});
             if((prepareDraft&&updates.has(day.id))||saved.nextAt!==settings?.nextAt)settingsUpdates.set(day.id,saved);
           }
-          if(!updates.size&&!settingsUpdates.size&&baseDays.length===current.days.length)break;
-          const next=tripSchema.parse({...current,days:publication({...current,days:baseDays.map(day=>{const updated=updates.get(day.id)??day;return !current.days.some(item=>item.id===day.id)&&current.published?{...updated,published:true}:updated;})}).days,
+          if(!updates.size&&!settingsUpdates.size)break;
+          const next=tripSchema.parse({...current,days:current.days.map(day=>updates.get(day.id)??day),
             revision:current.revision+1,updatedAt:updates.size?new Date().toISOString():current.updatedAt});
           try{
             await mutate(current,next,async tx=>{
@@ -905,10 +902,10 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const input=await body(req,gpsSettings);
       if(input.revision!==before.revision)return json(res,{error:'De reis is intussen gewijzigd. Open GPS-beheer opnieuw.',revision:before.revision},409);
       need(!input.primary||tracks.some(track=>track.id===input.primary),400,'Kies een beschikbaar hoofdspoor.');
-      const {routes,parts,tooMany,saved:settings}=await planGPS(day,tracks,input);
+      const {routes,parts,tooMany,saved:settings}=await planGPS(day,tracks,input,before.gpsDelayMinutes);
       need(!tooMany,400,'Een reisdag kan maximaal 90 routesegmenten bevatten.');
       if(method==='POST'){
-        const baseline=input.zones.length?(await planGPS(day,tracks,{...input,zones:[],routeEdits:[]})).parts:parts;
+        const baseline=input.zones.length?(await planGPS(day,tracks,{...input,zones:[],routeEdits:[]},before.gpsDelayMinutes)).parts:parts;
         const count=(segments:typeof parts,legs=false)=>segments.reduce((total,segment)=>total+segment.count-Number(legs),0);
         return json(res,{routes,parts,hiddenPoints:Math.max(0,count(baseline)-count(parts)),hiddenLegs:Math.max(0,count(baseline,true)-count(parts,true)),staleEdits:input.routeEdits?.filter(edit=>!parts.some(part=>part.segment===edit.segment)).length??0});
       }
@@ -990,9 +987,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const history=restoreCandidates.size?await listAll<History>('audit',{scope:tripId,state:'history'}):[];
       const restorable=new Set([...restoreCandidates].filter(id=>history.some(entry=>getAsset(entry.value.trip,id))));
       const awaitAlias:{id:string;value:Upload}[]=[];
-      const newDrafts=input.days.some(day=>!previous.has(day.id)&&(!input.published||!day.published));
-      const draftBatches=newDrafts?await tripBatches(tripId):[];
-      const autoGPS=new Set<string>();
+      const dateChanged=(day:Trip['days'][number])=>!previous.has(day.id)||previous.get(day.id)?.date!==day.date||before.timeZone!==input.timeZone;
+      const delayChanged=(before.gpsDelayMinutes??0)!==(input.gpsDelayMinutes??0);
+      const hasNewGPS=input.days.some(day=>(dateChanged(day)||delayChanged)&&(modes.get(day.id)??dayGPSMode(input,day))==='android');
+      const draftBatches=hasNewGPS?await tripBatches(tripId):[];
+      const autoGPS=new Map<string,Awaited<ReturnType<typeof planGPS>>['saved']>();
       const defaultGPS={revision:before.revision,zones:[]};
       const days=await Promise.all(input.days.map(async day=>{
         const old=previous.get(day.id);
@@ -1036,9 +1035,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         routes.push(...old?.routes.filter(isGPSRoute)??[]);
         const item={...day,gpsMode:old&&old.gpsMode===undefined&&input.gpsMode===before.gpsMode?undefined:mode,activities,routes};
         need((mode==='android'||mode==='manual')||(!routes.length&&!day.manualRoute?.places.length),400,'Deze reisdag gebruikt geen GPS-route.');
-        if(mode==='android'&&!old&&draftBatches.length&&(!input.published||!day.published)){
-          item.routes=await sharedDayRoutes(item,await dayTracks({...before,timeZone:input.timeZone},day,draftBatches),defaultGPS);
-          if(item.routes.some(isGPSRoute))autoGPS.add(day.id);
+        if(mode==='android'&&(dateChanged(day)||delayChanged)){
+          const settings=(old?await dayGPSSettings(tripId,day.id):undefined)??defaultGPS;
+          const {routes:generated,saved}=await planGPS(item,await dayTracks({...before,timeZone:input.timeZone},day,draftBatches),settings,input.gpsDelayMinutes);
+          item.routes=generated;
+          autoGPS.set(day.id,saved);
         }
         return {...item,revision:old?(JSON.stringify({...old,revision:0})===JSON.stringify({...item,revision:0})?old.revision:old.revision+1):1};
       }));
@@ -1053,7 +1054,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       if(tripContent(before)===tripContent(next)&&!awaitAlias.length&&!autoGPS.size)return json(res,visibleBefore);
       await mutate(before,next,async tx=>{
         for(const alias of awaitAlias)await create('uploads',alias.id,alias.value,{scope:tripId,actor:alias.value.owner,state:alias.value.state},tx);
-        for(const dayId of autoGPS)await put('gps',gpsSettingsKey(tripId,dayId),defaultGPS,{scope:tripId,actor:before.ownerId,state:'settings'},tx);
+        for(const [dayId,settings] of autoGPS)await saveGPS(before,dayId,settings,tx);
       },signedIn.id);
       return json(res,await decorate(next,signedIn.id));
     }

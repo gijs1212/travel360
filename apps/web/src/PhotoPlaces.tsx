@@ -1,14 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
 import {LngLatBounds,Map,Marker} from 'maplibre-gl';
 import {nearLongitude,type Coordinate} from '../../../packages/route.ts';
-import {developmentMap} from './RouteView.tsx';
+import {defaultMapStyle} from '../../../packages/maps.ts';
 
 type Place={id:string;title:string;point:Coordinate};
 
 export function PhotoPlaces({places,styleURL,online=false}:{places:Place[];styleURL?:string;online?:boolean}){
   const element=useRef<HTMLDivElement>(null);
   const [unavailable,setUnavailable]=useState(false);
-  const style=styleURL||(online&&import.meta.env.DEV?developmentMap:undefined);
+  const style=styleURL||(online?defaultMapStyle:undefined);
   const anchor=places[0].point[0];
   const coordinates=places.map(({point:[lon,lat]})=>[nearLongitude(lon,anchor),lat] as Coordinate);
   const lons=coordinates.map(([lon])=>lon),lats=coordinates.map(([,lat])=>lat);

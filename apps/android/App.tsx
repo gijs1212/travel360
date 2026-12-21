@@ -44,6 +44,8 @@ function Website(){
       if(data.type==='library'){setOffline(true);return;}
       if(data.type==='logout'){await device.controlTracking('stop');await device.storeSession(null);return;}
       if(data.type==='account'){void device.syncWebSession().then((uid:string)=>device.dayPush(uid,true,true)).catch(()=>{});return;}
+      if(data.type==='gps-accuracy'){await device.trackingAccuracy(data.trip);return;}
+      if(data.type==='gps-background-settings'){await Linking.openSettings();return;}
       if(data.type==='gps-stop'||data.type==='gps-pause'||data.type==='gps-resume'){await device.controlTracking(data.type.slice(4));return;}
       if(data.type==='gps-ready'){if(typeof data.trip==='string'){readyTrips.current.add(data.trip);await device.readyTracking(data.trip);}return;}
       if(busy||!['download','gps-start','gps-start-pending'].includes(data.type))return;
@@ -59,7 +61,10 @@ function Website(){
         if(Number(Platform.Version)>=33&&await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)!==PermissionsAndroid.RESULTS.GRANTED)throw new Error('Sta meldingen toe om de GPS-opname te kunnen stoppen.');
         if(data.type==='gps-start-pending'&&!readyTrips.current.has(data.trip))await device.startTrackingPending(uid,data.trip,true);
         else await device.startTracking(uid,data.trip,true);
-        Alert.alert('GPS gestart','Je locatie wordt gedeeld zolang de GPS-opname actief is. Je kunt pauzeren of stoppen via de permanente melding.');
+        if(Number(Platform.Version)>=29&&!await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION)){
+          Alert.alert('GPS gestart','Om de route ook na procesherstel te blijven opnemen, kies bij locatiemachtiging ‘Altijd toestaan’.',[
+            {text:'Later',style:'cancel'},{text:'Instellingen',onPress:()=>void Linking.openSettings()}]);
+        }else Alert.alert('GPS gestart','Je kunt pauzeren of stoppen via de permanente melding.');
       }
     }catch(error){Alert.alert('Travel360',(error as Error).message);}
     finally{if(ownsBusy)setBusy(false);}

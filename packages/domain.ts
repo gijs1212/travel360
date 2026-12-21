@@ -53,7 +53,7 @@ export const trip = z.object({
   highlights:z.array(id).max(100).optional(),
   linkSlug:tripSlug.optional(),creatorName:title.optional(),
   status:z.enum(['planned','active','complete']),privacy,published:z.boolean(),
-  startDate:date.optional(),endDate:date.optional(),gpsMode:gpsMode.optional(),
+  startDate:date.optional(),endDate:date.optional(),gpsMode:gpsMode.optional(),gpsDelayMinutes:z.number().int().min(0).max(1440).optional(),
   revision:z.number().int().positive(),updatedAt:z.iso.datetime(),
   scheduledAt:z.iso.datetime().optional(),members:z.array(z.object({uid:id,name:title,role,avatarId:id.optional(),permissions:memberPermissions.optional()})).max(100),coverId:id.optional(),
   coverAsset:asset.optional(),days:z.array(day).max(365),

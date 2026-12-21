@@ -1559,11 +1559,14 @@ test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',asy
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'GPS',exact:true})).toHaveAttribute('data-value','android');
   await page.getByLabel('Reisnaam').fill('Android GPS proef');
+  await page.getByLabel('Vertraging gedeelde GPS-locaties (minuten)').fill('15');
   const today=await page.getByLabel('Startdatum',{exact:true}).inputValue();
   await page.getByLabel('Einddatum',{exact:false}).fill(today);
   await page.getByRole('button',{name:'Offline opslaan',exact:true}).click();
   await expect.poll(()=>messages.filter(message=>message.type==='gps-start-pending').length).toBe(1);
   expect(messages.find(message=>message.type==='gps-start-pending')?.trip).toMatch(/^[a-z0-9-]{36}$/u);
+  await page.getByRole('button',{name:'Reis bewerken',exact:true}).click();
+  await expect(page.getByLabel('Vertraging gedeelde GPS-locaties (minuten)')).toHaveValue('15');
 });
 
 test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({page})=>{
@@ -1606,5 +1609,5 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.3\/Travel360-1\.4\.3\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.4\/Travel360-1\.4\.4\.apk$/u);
 });

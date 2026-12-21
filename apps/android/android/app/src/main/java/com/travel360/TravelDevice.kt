@@ -252,13 +252,26 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         val intent = Intent(context, TrackingService::class.java)
         try {
             when (control) {
-                "stop" -> context.stopService(intent)
+                "stop" -> {
+                    context.getSharedPreferences(TrackingService.PREFS, Context.MODE_PRIVATE).edit().remove("trip").remove("uid").putBoolean("paused", false).apply()
+                    context.stopService(intent)
+                }
                 "pause" -> context.startService(intent.setAction(TrackingService.PAUSE))
                 "resume" -> context.startService(intent.setAction(TrackingService.RESUME))
                 else -> throw IllegalArgumentException("Onbekende handeling.")
             }
             promise.resolve(null)
         } catch (error: Exception) { promise.reject("GPS", "GPS-opname kon niet worden aangepast.") }
+    }
+
+    @ReactMethod fun trackingAccuracy(mode: String, promise: Promise) {
+        try {
+            require(mode == "balanced" || mode == "high")
+            val state = context.getSharedPreferences(TrackingService.PREFS, Context.MODE_PRIVATE)
+            state.edit().putString("accuracy", mode).apply()
+            if (state.getString("trip", null) != null) context.startService(Intent(context, TrackingService::class.java).setAction(TrackingService.MODE))
+            promise.resolve(null)
+        } catch (error: Exception) { promise.reject("GPS", "GPS-instelling kon niet worden aangepast.") }
     }
 
     @ReactMethod fun trackingState(promise: Promise) {
