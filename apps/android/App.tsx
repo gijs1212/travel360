@@ -61,7 +61,7 @@ function Website(){
     <View style={[styles.root,offline&&styles.hidden]}>
       <View style={styles.header}><Text style={styles.title}>Travel360</Text><Pressable onPress={()=>setOffline(true)}><Text style={styles.link}>Offline reizen</Text></Pressable></View>
       {busy&&<Text style={styles.status}>Bezig met voorbereiden…</Text>}
-      {!!origin&&<WebView<{}> ref={web} style={styles.web} containerStyle={styles.web} onLoadEnd={()=>web.current?.injectJavaScript(insetScript)} injectedJavaScriptBeforeContentLoaded={insetScript} source={source} onMessage={message} sharedCookiesEnabled domStorageEnabled javaScriptEnabled
+      {!!origin&&<WebView<{}> ref={web} style={styles.web} containerStyle={styles.web} onLoadEnd={()=>web.current?.injectJavaScript(insetScript)} injectedJavaScriptBeforeContentLoaded={insetScript} source={source} onMessage={message} sharedCookiesEnabled domStorageEnabled javaScriptEnabled mediaPlaybackRequiresUserAction={false}
         originWhitelist={[origin]} onNavigationStateChange={state=>{canGoBack.current=state.canGoBack;}} onShouldStartLoadWithRequest={request=>{
           try{if(new URL(request.url).origin===origin)return true;}catch{}
           if(request.url.startsWith('https://'))void Linking.openURL(request.url);return false;

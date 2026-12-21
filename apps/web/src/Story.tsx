@@ -59,7 +59,7 @@ export function Story({slides,source,mapStyle,online,settings,change,close,compl
   const sphere=useRef<SphereControls>(null);
   const camera=useRef<SphereView|null>(null);
   const [remoteCamera,setRemoteCamera]=useState<{slideId:string;view:SphereView|null}>();
-  const nativeApp=!!(window as Window&{ReactNativeWebView?:unknown}).ReactNativeWebView;
+  const nativeApp=!!(window as Window&{ReactNativeWebView?:unknown}).ReactNativeWebView||navigator.userAgent.includes('Travel360TV');
   const panel=useRef<HTMLDivElement>(null);
   const tap=useRef<number|null>(null);
   const transition=useRef<ViewTransition|undefined>(undefined);

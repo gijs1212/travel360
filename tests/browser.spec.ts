@@ -786,8 +786,8 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   const before=await panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime);
   await expect.poll(()=>panoramicVideo.evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(before);
   await page.mouse.up();
-  // The Android bridge enables remote arrows without changing the slide.
-  await page.evaluate(()=>Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage(){}},configurable:true}));
+  // The TV WebView identifies itself using the native user-agent suffix.
+  await page.evaluate(()=>Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' Travel360TV',configurable:true}));
   await player.getByRole('button',{name:'Timer',exact:true}).click();
   await page.keyboard.press('Escape');
   const slideNumber=await player.getByRole('progressbar').getAttribute('aria-valuenow');
@@ -1569,5 +1569,5 @@ test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',asy
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.1\/Travel360-1\.4\.1\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.2\/Travel360-1\.4\.2\.apk$/u);
 });
