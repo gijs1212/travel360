@@ -84,8 +84,8 @@ android {
         applicationId "com.travel360"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode ((System.getenv('TRAVEL360_ANDROID_VERSION_CODE') ?: '13').toInteger())
-        versionName (System.getenv('TRAVEL360_ANDROID_VERSION_NAME') ?: '1.4.7')
+        versionCode ((System.getenv('TRAVEL360_ANDROID_VERSION_CODE') ?: '14').toInteger())
+        versionName (System.getenv('TRAVEL360_ANDROID_VERSION_NAME') ?: '1.4.8')
         def endpoint = System.getenv('TRAVEL360_ANDROID_API') ?: 'https://travel360.invalid/api/v1'
         if (!(endpoint ==~ /https:\/\/[A-Za-z0-9.\-]+(?::[0-9]+)?\/api\/v1/)) {
             throw new GradleException('TRAVEL360_ANDROID_API moet een HTTPS-endpoint met /api/v1 zijn.')

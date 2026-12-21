@@ -29,7 +29,7 @@ import {QRCode} from './QRCode.tsx';
 import {IncomingInvitations} from './IncomingInvitations.tsx';
 import {AdminPanel} from './AdminPanel.tsx';
 import {uploadAllowed,type UploadPolicy} from './network.ts';
-import {queued,setBackgroundUpload,stageDay,stageTrip,storeJob,type UploadJob} from './outbox.ts';
+import {queued,setBackgroundUpload,stageDay,stageTrip,stageSyncedTrip,storeJob,type UploadJob} from './outbox.ts';
 import {defaultNotifications,notificationSettings,playbackSettings} from '../../../packages/preferences.ts';
 import {NotificationPreferences} from './NotificationPreferences.tsx';
 import {GPSSettings} from './GPSSettings.tsx';
@@ -41,11 +41,12 @@ import type {UploadControl} from './uploads.ts';
 import {Editor,makeDay,makeTrip} from './Editor.tsx';
 import {TripMedia} from './TripMedia.tsx';
 import {getBlob,getLocal,listLocal,removeLocal,saveLocal,type Entry} from './library.ts';
+import {syncOwnTrips} from './trip-sync.ts';
 import {cloudTripPath,pagePaths,profilePath,readLocation,tripDetailsEndpoint,type Page} from './navigation.ts';
 import {nl} from './nl.ts';
 import './style.css';
 
-type Item={key:string;trip:Trip;local?:Entry};
+type Item={key:string;trip:Trip;local?:Entry;cached?:Entry};
 type Playing={slides:Slide[];lookup:Map<string,Item>;start:number;local:boolean;preview?:boolean;tv?:boolean;watch?:{id:string;leader:boolean;paused:boolean}};
 type Preferences={theme:'system'|'light'|'dark';prefetch:boolean;playback:PlaybackSettings;uploadPolicy:UploadPolicy;backgroundUploads:boolean;gpsAccuracy?:'high'|'balanced'};
 type Notice={id:string;message:string;time:string;tripId?:string;unread:boolean};
@@ -84,14 +85,17 @@ function stored<T>(key:string,fallback:T):T{
 function persist<T>(key:string,data:T){try{localStorage.setItem('travel360:'+key,JSON.stringify(data));}catch{/* Browser storage may be disabled. */}}
 function usePhoto(item:Item,cover?:Asset){
   const [url,setURL]=useState<string>();
+  const [checked,setChecked]=useState(false);
+  const cache=item.local??item.cached;
   useEffect(()=>{
-    if(!cover||!item.local)return;
+    setURL(undefined);setChecked(false);
+    if(!cover||!cache)return;
     let active=true;
     let created:string|undefined;
-    void getBlob(item.key,cover.id).then(blob=>{if(blob&&active){created=URL.createObjectURL(blob);setURL(created);}}).catch(()=>{});
+    void getBlob(cache.key,cover.id).then(blob=>{if(blob&&active){created=URL.createObjectURL(blob);setURL(created);}}).catch(()=>{}).finally(()=>{if(active)setChecked(true);});
     return ()=>{active=false;if(created)URL.revokeObjectURL(created);};
-  },[cover?.id,item.key,item.local]);
-  return cover&&(item.local?url:assetURL(item.trip.id,cover.id));
+  },[cover?.id,cache?.key,cache?.cachedAssets?.includes(cover?.id??''),cache?.savedAt]);
+  return cover&&(cache?url??(checked&&(!item.local||item.local.origin==='sync'&&navigator.onLine)?assetURL(item.trip.id,cover.id):undefined):assetURL(item.trip.id,cover.id));
 }
 function photosFor(item:Item){
   return tripAssets(item.trip).filter(asset=>asset.type==='photo'&&asset.status==='ready');
@@ -155,6 +159,8 @@ function App(){
   const [page,setPage]=useState<Page>(()=>readLocation().page);
   const [pageRefresh,setPageRefresh]=useState(0);
   const [library,setLibrary]=useState<Entry[]>([]);
+  const [ownedTrips,setOwnedTrips]=useState<Trip[]>([]);
+  const [syncStatus,setSyncStatus]=useState('');
   const [feed,setFeed]=useState<Feed>({trips:[],progress:{}});
   const [account,setAccount]=useState<AccountData>();
   const [offline,setOffline]=useState(!navigator.onLine);
@@ -234,13 +240,41 @@ function App(){
   const feedRequest=useRef(0);
   const [feedLoading,setFeedLoading]=useState(navigator.onLine);
   const refreshLocal=useCallback(async()=>setLibrary((await listLocal()).sort((a,b)=>b.savedAt.localeCompare(a.savedAt))),[]);
+  const syncWake=useRef<()=>void>(()=>{});
+  useEffect(()=>{
+    const uid=account?.id;
+    if(!uid){setOwnedTrips([]);return;}
+    if(offline)return;
+    const controller=new AbortController();
+    let running=false;
+    let rerun=false;
+    const refresh=async()=>{
+      if(controller.signal.aborted||!navigator.onLine)return;
+      if(running){rerun=true;return;}
+      running=true;setSyncStatus('Reizen offline bijwerken�');
+      try{
+        const download=()=>syncOwnTrips(uid,controller.signal,()=>void refreshLocal());
+        const trips=navigator.locks?await navigator.locks.request('travel360-trip-sync-'+uid,{ifAvailable:true},lock=>lock?download():undefined):await download();
+        if(!controller.signal.aborted){if(trips){setOwnedTrips(trips);setFeed(current=>({...current,trips:[...current.trips.filter(trip=>trip.ownerId!==uid),...trips]}));}setSyncStatus('');}
+      }catch(error){if(!controller.signal.aborted)setSyncStatus('Offline kopie�n bijwerken lukt nog niet. '+(error instanceof Error?error.message:''));}
+      finally{running=false;if(rerun&&!controller.signal.aborted){rerun=false;void refresh();}}
+    };
+    syncWake.current=()=>void refresh();
+    void navigator.storage?.persist?.().catch(()=>{});
+    void refresh();
+    const timer=setInterval(()=>{if(!document.hidden)void refresh();},30000);
+    const foreground=()=>{if(!document.hidden)void refresh();};
+    document.addEventListener('visibilitychange',foreground);
+    window.addEventListener('online',foreground);
+    return ()=>{controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('online',foreground);syncWake.current=()=>{};};
+  },[account?.id,offline,refreshLocal]);
   const refreshCloud=useCallback(async()=>{
     const request=++feedRequest.current;
     try{
       const response=await api<Feed>('/feed');
       if(request!==feedRequest.current)return;
       if(!Array.isArray(response?.trips)||!response.progress)throw new Error('De API gaf een onverwacht antwoord. Probeer de verbinding opnieuw.');
-      setFeed(response);setOnline(response.configured!==false);
+      setFeed(response);setOnline(response.configured!==false);syncWake.current();
       setCloudIssue(response.configured===false?'De API heeft nog geen Appwrite-configuratie.':'');
     }catch(error){
       if(request!==feedRequest.current)return;
@@ -252,7 +286,7 @@ function App(){
     if(!navigator.onLine)return Promise.resolve();
     const version=sessionVersion.current;
     return connecting.current??=Promise.allSettled([
-      refreshCloud(),api<AccountData>('/account').then(user=>{if(version===sessionVersion.current&&!currentUID.current)setAccount(user);}),
+      refreshCloud(),api<AccountData>('/account').then(user=>{if(version===sessionVersion.current&&!currentUID.current)setAccount(user);}).catch(error=>{if(error instanceof ApiError&&error.status===401&&version===sessionVersion.current&&!currentUID.current){setDraftOwner(null);persist('draft-owner',null);}}),
     ]).then(()=>{}).finally(()=>{connecting.current=undefined;});
   },[refreshCloud]);
   useEffect(()=>{
@@ -379,9 +413,32 @@ function App(){
     window.addEventListener('travel360-outbox',update);
     return ()=>{live=false;window.removeEventListener('travel360-outbox',update);};
   },[queueUID]);
-  const items:Item[]=[...feed.trips.map(trip=>({key:trip.id,trip})),...library.map(local=>({key:local.key,trip:local.trip,local}))];
+  const visibleLibrary=library.filter(entry=>entry.origin!=='sync'||entry.uid===queueUID);
+  const synced=visibleLibrary.filter(entry=>entry.origin==='sync');
+  const cloudByID=new Map<string,Trip>();
+  for(const trip of [...ownedTrips,...feed.trips])if((cloudByID.get(trip.id)?.revision??0)<=trip.revision)cloudByID.set(trip.id,trip);
+  const cloudTrips=[...cloudByID.values()];
+  const jobFor=(id:string)=>pendingJobs.find(job=>job.trip.id===id&&job.uid===queueUID);
+  const localItem=(local:Entry):Item=>({key:local.key,local,trip:local.origin==='sync'?jobFor(local.trip.id)?.trip??local.trip:local.trip});
+  const localPreferred=(id:string)=>synced.find(entry=>entry.trip.id===id&&(offlinePreparing||!!jobFor(id)));
+  const items:Item[]=[...cloudTrips.filter(trip=>!localPreferred(trip.id)).map(trip=>({key:trip.id,trip,cached:synced.find(entry=>entry.trip.id===trip.id)})),...visibleLibrary.filter(entry=>entry.origin!=='sync'||offlinePreparing||!!jobFor(entry.trip.id)||!cloudTrips.some(trip=>trip.id===entry.trip.id)).map(localItem)];
   const cloudItems=items.filter(item=>!item.local);
-  const myTrips=items.filter(item=>item.local||item.trip.members.some(member=>member.uid===account?.id));
+  const myTrips=items.filter(item=>item.local||item.trip.members.some(member=>member.uid===queueUID));
+  useEffect(()=>{
+    setActive(current=>{
+      if(!current||current.local&&current.local.origin!=='sync')return current;
+      const cache=synced.find(entry=>entry.trip.id===current.trip.id);
+      if(!cache)return current;
+      const job=jobFor(current.trip.id);
+      if(offlinePreparing||job||current.local){
+        const next=job?.trip??cache.trip;
+        if(!offlinePreparing&&!job&&current.local&&cloudTrips.some(trip=>trip.id===next.id))return {key:next.id,trip:cloudTrips.find(trip=>trip.id===next.id)!,cached:cache};
+        if(current.trip===next&&current.local===cache)return current;
+        return {key:cache.key,trip:next,local:cache};
+      }
+      return current.cached===cache?current:{...current,cached:cache};
+    });
+  },[library,pendingJobs,offlinePreparing,account?.id,ownedTrips,feed.trips]);
   const newSlides=unseenStory(cloudItems.map(item=>item.trip),feed.progress);
   const freshDays=new Set(newSlides.filter(slide=>slide.dayId).map(slide=>slide.tripId+'/'+slide.dayId)).size;
   const unseenCount=(id:string)=>new Set(newSlides.filter(slide=>slide.tripId===id&&slide.dayId).map(slide=>slide.dayId)).size;
@@ -402,9 +459,10 @@ function App(){
     void refreshLocal().catch(()=>setProblem('Lokale opslag is niet beschikbaar.'));
     if(navigator.onLine)void reconnect();
   },[resetDetail,refreshLocal,reconnect]);
+  useEffect(()=>{const openLibrary=()=>navigate('local');window.addEventListener('travel360-library',openLibrary);return ()=>window.removeEventListener('travel360-library',openLibrary);},[navigate]);
   function open(item:Item){
     navigation.current++;
-    const path=item.local?'/bibliotheek/'+item.key:cloudTripPath(item.trip);
+    const path=item.local&&item.local.origin!=='sync'?'/bibliotheek/'+item.key:cloudTripPath(item.trip);
     if(location.pathname!==path){
       history.pushState({travel360From:readLocation().page},'',path);
       window.scrollTo(0,0);
@@ -425,18 +483,18 @@ function App(){
     else navigate(page,true);
   }
   function newTrip(local:boolean){
-    const owner=account??(!local&&queueUID?{id:queueUID,name:draftName}:undefined);
+    const owner=account??(queueUID?{id:queueUID,name:draftName}:undefined);
     if(!owner){setAuth(true);return;}
     setEditing({trip:{...makeTrip(owner.id,owner.name),gpsMode:nativeAvailable()?'android':'none'},local});
   }
   function newDay(item:Item){
     if(item.trip.days.length>=365){setProblem('Een reis kan maximaal 365 dagen bevatten.');return;}
     const date=newDayDate(item.trip);
-    setEditing({trip:{...item.trip,coverId:undefined,days:[makeDay(!!item.local||item.trip.published,date,item.trip.gpsMode)]},
+    setEditing({trip:{...item.trip,coverId:undefined,days:[makeDay(item.local?.origin==='draft'||item.trip.published,date,item.trip.gpsMode)]},
       local:!!item.local,item,dayOnly:true});
   }
   function canEditDay(item:Item,day:Day){
-    if(item.local)return item.local.origin==='draft';
+    if(item.local&&item.local.origin!=='sync')return item.local.origin==='draft';
     return canManage(item.trip,queueUID)||permitted(item.trip,queueUID,'contribute')||
       permitted(item.trip,queueUID,'route')||permitted(item.trip,queueUID,'publish')||
       (permitted(item.trip,queueUID,'editOthers')&&day.activities.some(activity=>activity.authorId!==queueUID));
@@ -453,12 +511,16 @@ function App(){
   }
   async function save(trip:Trip,files:Map<string,File>,control:UploadControl,mode:'save'|'draft'|'queue'|'offline'='save'){
     if(!editing)return;
+    const syncEntry=editing.item?.local?.origin==='sync'?editing.item.local:undefined;
+    const draftJob=editing.item?.local?.origin==='draft'?jobFor(editing.item.trip.id):undefined;
+    const editedDay=editing.dayOnly?trip.days[0]?.id:undefined;
+    const owned=editing.item?.trip.ownerId===queueUID&&editing.item?.local?.origin!=='draft'&&editing.item?.local?.origin!=='archive';
     const startGPS=!editing.item&&!editing.queued&&!editing.dayOnly&&trip.gpsMode==='android'&&trip.status==='active'&&dateInTrip(trip,localTripDate(trip.timeZone));
     if(editing.dayOnly&&editing.item){
       const base=editing.item.trip;
       const day=trip.days[0];
       if(!day)throw new Error('Voeg eerst een reisdag toe.');
-      if(!editing.local){
+      if(!editing.local&&!owned){
         if(!queueUID||(editing.dayEdit?!canEditDay(editing.item,base.days.find(item=>item.id===day.id)??day):!canManage(base,queueUID)))throw new Error('Je hebt geen rechten om deze reisdag op te slaan.');
         if(appleMobile&&homeScreen())void navigator.storage?.persist?.().catch(()=>{});
         await stageDay(queueUID,base,day,files,trip.highlights);
@@ -466,9 +528,23 @@ function App(){
         setNotice(queuedNotice('Dag'));
         return;
       }
-      trip=upsertDay(base,editing.dayEdit?{...day,revision:day.revision+1}:day,trip.highlights);
+      trip=upsertDay(base,editing.local&&!owned&&editing.dayEdit?{...day,revision:day.revision+1}:day,trip.highlights);
     }
     if(mode==='draft')trip={...trip,published:false};
+    if(owned&&editing.item&&queueUID){
+      const base=syncEntry?.trip??editing.item.trip;
+      const entry:Entry=syncEntry??(await getLocal(trip.id))??{key:trip.id,origin:'sync',uid:queueUID,trip:base,savedAt:new Date().toISOString(),complete:false};
+      await saveLocal(entry,new Map([...files].filter(([id])=>tripAssets(trip).some(asset=>asset.id===id))));
+      const job=await stageSyncedTrip(queueUID,base,trip,files,editing.item.trip,editedDay);
+      await refreshLocal();setPendingJobs(await queued(queueUID));
+      setActive({key:entry.key,trip:job.trip,local:entry});setEditing(undefined);setNotice(queuedNotice(editing.dayOnly?'Dag':'Reis'));return;
+    }
+    if(draftJob&&editing.item?.local&&queueUID){
+      const entry:Entry={...editing.item.local,trip:{...trip,revision:draftJob.trip.revision,updatedAt:new Date().toISOString()},savedAt:new Date().toISOString()};
+      const job=await stageSyncedTrip(queueUID,draftJob.base??draftJob.trip,entry.trip,files,editing.item.trip,editedDay);
+      await saveLocal({...entry,trip:job.trip},new Map([...files].filter(([id])=>tripAssets(job.trip).some(asset=>asset.id===id))));
+      await refreshLocal();setPendingJobs(await queued(queueUID));setActive({key:entry.key,trip:job.trip,local:entry});setEditing(undefined);setNotice(queuedNotice('Reis'));return;
+    }
     if(editing.local||mode==='offline'||(!editing.item&&!editing.queued)){
       const adjusted={...trip,revision:editing.item?trip.revision+1:trip.revision,updatedAt:new Date().toISOString()};
       const key=editing.item?.key??crypto.randomUUID();
@@ -514,14 +590,21 @@ function App(){
     await refreshCloud();open({key:saved.id,trip:saved});setEditing(undefined);setNotice('Reis opgeslagen.');
   }
   function uploadCompleted(job:UploadJob){
-    setNotice('Upload voltooid: '+job.trip.title+'.');
+    setNotice('Upload voltooid: '+job.trip.title+'.');syncWake.current();
     if(job.trip.gpsMode==='android')nativeAction('gps-ready',job.trip.id);
     const request=navigation.current;
     void (async()=>{
       await refreshCloud();
       const cached=(await listLocal()).find(entry=>entry.origin==='draft'&&entry.trip.id===job.trip.id&&entry.trip.ownerId===job.uid&&entry.trip.updatedAt===job.trip.updatedAt);
       const trip=await api<Trip>('/trips/'+job.trip.id);
-      if(cached){await removeLocal(cached.key);await refreshLocal();}
+      if(cached){
+        // Keep the new trip's local files until the server variants have been cached.
+        const existing=await getLocal(trip.id);
+        const entry:Entry=existing?.origin==='sync'?existing:{key:trip.id,uid:job.uid,origin:'sync',trip,savedAt:new Date().toISOString(),complete:false};
+        const files=new Map<string,Blob>();
+        for(const asset of tripAssets(cached.trip)){const blob=await getBlob(cached.key,asset.id);if(blob)files.set(asset.id,blob);}
+        await saveLocal(entry,files);await removeLocal(cached.key);await refreshLocal();syncWake.current();
+      }
       if(request===navigation.current&&active?.trip.id===trip.id&&(!active.local||active.local.key===cached?.key)){
         history.replaceState(history.state,'',cloudTripPath(trip));
         setActive({key:trip.id,trip});
@@ -529,11 +612,13 @@ function App(){
     })().catch(()=>{});
   }
   async function publishTrip(item:Item,when?:string){
-    if(!account||!canManage(item.trip,account.id))return;
+    if(!queueUID||!canManage(item.trip,queueUID))return;
     try{
       const scheduledAt=when?dateTimeInZone(when,item.trip.timeZone):undefined;
       const trip=publication({...item.trip,published:!scheduledAt,scheduledAt,days:item.trip.days.map(day=>({...day,published:true,scheduledAt:undefined}))});
-      if(item.local){
+      if(item.local?.origin==='sync'){
+        await stageSyncedTrip(queueUID,item.local.trip,trip,new Map(),item.trip);setNotice(queuedNotice('Reis'));
+      }else if(item.local){
         const files=new Map<string,File>();
         for(const asset of tripAssets(trip)){
           const blob=await getBlob(item.key,asset.id);
@@ -541,7 +626,7 @@ function App(){
           files.set(asset.id,new File([blob],asset.id,{type:asset.mime}));
         }
         const existing=feed.trips.find(value=>value.id===trip.id);
-        await stageTrip(account.id,existing?{...trip,revision:existing.revision}:trip,files,!!existing,undefined,existing);
+        await stageTrip(queueUID,existing?{...trip,revision:existing.revision}:trip,files,!!existing,undefined,existing);
         setNotice(queuedNotice('Reis'));
       }else{
         const saved=await api<Trip>('/trips/'+trip.id,'PUT',trip);
@@ -578,7 +663,7 @@ function App(){
   }
   async function playTrip(item:Item,dayId?:string,tv=false){
     const budget=tv?430:window.innerWidth<500?220:430;
-    let journey:Trip['days'][number]['routes']|undefined;
+    let journey:Trip['days'][number]['routes']|undefined=item.local?.journey;
     if(!dayId&&!item.local&&item.trip.gpsMode==='android'&&navigator.onLine){
       try{journey=(await api<{journey:Trip['days'][number]['routes']}>('/trips/'+item.trip.id+'/live-map')).journey;}catch{}
     }
@@ -595,12 +680,13 @@ function App(){
   const source=useCallback(async(tripId:string,id:string)=>{
     const item=playing?.lookup.get(tripId);
     if(!item) return;
-    if(!item.local) return assetURL(tripId,id);
-    const key=item.key+':'+id;
+    const cache=item.local??item.cached;
+    if(!cache)return assetURL(tripId,id);
+    const key=cache.key+':'+id;
     const url=objectURLs.current.get(key);
     if(url) return url;
-    const blob=await getBlob(item.key,id);
-    if(!blob) return;
+    const blob=await getBlob(cache.key,id);
+    if(!blob)return (!item.local||item.local.origin==='sync')&&navigator.onLine?assetURL(tripId,id):undefined;
     const created=URL.createObjectURL(blob);
     objectURLs.current.set(key,created);
     return created;
@@ -620,10 +706,18 @@ function App(){
       try{
         if(detail.local){
           const entry=await getLocal(detail.id);
-          if(!entry)throw new Error('Deze lokale reis staat niet op dit apparaat.');
+          if(!entry||entry.origin==='sync'&&entry.uid!==stored<string|null>('draft-owner',null))throw new Error('Deze lokale reis staat niet op dit apparaat.');
           if(request===navigation.current)setActive({key:entry.key,trip:entry.trip,local:entry});
         }else{
-          const trip=await api<Trip>(tripDetailsEndpoint(detail.id));
+          let trip:Trip;
+          try{trip=await api<Trip>(tripDetailsEndpoint(detail.id));}catch(error){
+            if(error instanceof ApiError&&[401,403,404].includes(error.status))throw error;
+            const uid=stored<string|null>('draft-owner',null);
+            const cached=(await listLocal()).find(entry=>entry.origin==='sync'&&entry.uid===uid&&(entry.trip.id===detail.id||entry.trip.linkSlug===detail.id));
+            if(!cached)throw error;
+            const job=uid?(await queued(uid)).find(item=>item.trip.id===cached.trip.id):undefined;
+            if(request===navigation.current)setActive({key:cached.key,local:cached,trip:job?.trip??cached.trip});return;
+          }
           if(request===navigation.current){
             const canonical=cloudTripPath(trip);
             if(location.pathname!==canonical)history.replaceState(history.state,'',canonical+location.search+location.hash);
@@ -698,7 +792,7 @@ function App(){
     }finally{setArchiveImport(undefined);setBusy('');}
   }
   async function download(item:Item){
-    if(!item.local){
+    if(!item.local||item.local.origin==='sync'&&!offlinePreparing){
       if(nativeAction('download',item.trip.id))return;
       try{
         const latest=await api<Trip>('/trips/'+item.trip.id);
@@ -787,7 +881,7 @@ function App(){
     sessionVersion.current++;
     if(account)void setBackgroundUpload(account.id,false).catch(()=>{});
     closeStory();const current=readLocation();if(current.detail||current.profile)navigate(current.page,true);setActive(undefined);setEditing(undefined);setAccount(undefined);setConnectionKind(undefined);
-    setFeed({trips:[],progress:{}});setThread(undefined);setInbox([]);setInboxOpen(false);setNoticeConfig(defaultNotifications);
+    setOwnedTrips([]);setFeed({trips:[],progress:{}});setThread(undefined);setInbox([]);setInboxOpen(false);setNoticeConfig(defaultNotifications);
     setDraftOwner(null);persist('draft-owner',null);setDraftName('Reiziger');persist('draft-name',null);setConflict(undefined);
     setNotice('Uitgelogd.');void refreshCloud();
   }
@@ -892,8 +986,8 @@ function App(){
         </>:active?<section>
           <button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
           <div className={'detail-head'+(photosFor(active).length?' has-cover':'')}>
-            <div className="detail-intro"><div className="detail-meta">{active.trip.location&&<span><MapPin size={15}/> {active.trip.location}</span>}<span>{active.local?active.local.origin==='archive'?'Lokaal archief':'Lokaal concept':nl.privacy[active.trip.privacy]}</span></div>
-              <h1>{active.trip.title}</h1>{daysUntilStart(active.trip)>0&&<p className="trip-countdown">Nog <strong>{daysUntilStart(active.trip)}</strong> {daysUntilStart(active.trip)===1?'dag':'dagen'} tot vertrek</p>}{active.trip.description&&<p>{active.trip.description}</p>}
+            <div className="detail-intro"><div className="detail-meta">{active.trip.location&&<span><MapPin size={15}/> {active.trip.location}</span>}<span>{active.local?active.local.origin==='archive'?'Lokaal archief':active.local.origin==='sync'?'Offline reis':'Lokaal concept':nl.privacy[active.trip.privacy]}</span></div>
+              <h1>{active.trip.title}</h1>{daysUntilStart(active.trip)>0&&<p className="trip-countdown">Nog <strong>{daysUntilStart(active.trip)}</strong> {daysUntilStart(active.trip)===1?'dag':'dagen'} tot vertrek</p>}{active.trip.description&&<p>{active.trip.description}</p>}{active.local?.origin==='sync'&&<p role="status">{jobFor(active.trip.id)?'Wijzigingen lokaal opgeslagen. '+(!uploadAllowed(prefs.uploadPolicy)?'Wacht op wifi of internet.':'Synchronisatie volgt automatisch.'):active.local.complete?'Offline beschikbaar':'Offline kopie wordt bijgewerkt'}</p>}
               {(active.trip.startDate||active.trip.endDate)&&<p>{[active.trip.startDate,active.trip.endDate].filter(Boolean).map(date=>new Intl.DateTimeFormat('nl-NL',{dateStyle:'long',timeZone:'UTC'}).format(new Date(date!))).join(' – ')}</p>}
               <div className="host-line"><MemberAvatars item={active}/><span>{active.trip.members.map(member=>member.name).join(' · ')}</span></div>
               {estimate.seconds>0&&<small>{estimate.incomplete?'Minimaal ongeveer':'Ongeveer'} {estimate.seconds<60?Math.round(estimate.seconds)+' seconden':Math.round(estimate.seconds/60)+' min'}</small>}
@@ -901,10 +995,10 @@ function App(){
             {photosFor(active).length>0&&<TripCover item={active}/>}
           </div>
           <div className="inline detail-actions">
-            {(active.local?.origin==='draft'||!active.trip.published&&!active.local)&&canManage(active.trip,account?.id)&&<div className="publication-actions"><button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Direct online zetten</button><label>Publicatiedatum en tijd ({active.trip.timeZone})<input type="datetime-local" value={publicationTime} onChange={event=>setPublicationTime(event.target.value)}/></label><button className="button outline" disabled={!publicationTime||pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>void publishTrip(active,publicationTime)}>Publicatie plannen</button>{active.trip.scheduledAt&&<small>Gepland: {new Date(active.trip.scheduledAt).toLocaleString('nl-NL',{timeZone:active.trip.timeZone})}</small>}</div>}
+            {(active.local?.origin==='draft'||!active.trip.published&&(!active.local||active.local.origin==='sync'))&&canManage(active.trip,queueUID)&&<div className="publication-actions"><button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Direct online zetten</button><label>Publicatiedatum en tijd ({active.trip.timeZone})<input type="datetime-local" value={publicationTime} onChange={event=>setPublicationTime(event.target.value)}/></label><button className="button outline" disabled={!publicationTime||pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>void publishTrip(active,publicationTime)}>Publicatie plannen</button>{active.trip.scheduledAt&&<small>Gepland: {new Date(active.trip.scheduledAt).toLocaleString('nl-NL',{timeZone:active.trip.timeZone})}</small>}</div>}
             <button className="button primary play-trip-action" onClick={()=>active&&playTrip(active)}><Play size={16}/> Verhaal afspelen</button>
             <button className="button outline" aria-expanded={showTV} onClick={()=>{setShowTV(!showTV);setShowWatch(false);}}><Monitor size={17}/> Op tv bekijken</button>
-            {(active.local?.origin==='draft'||(!active.local&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,account?.id,permission))))&&<button className="button outline" disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
+            {(active.local?.origin==='draft'||((!active.local||active.local.origin==='sync')&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,queueUID,permission))))&&<button className="button outline" disabled={!active.local&&pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
             {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account){setShowWatch(!showWatch);setShowTV(false);}else setAuth(true);}}><Users size={17}/> Samen kijken</button>}
             <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(!showMedia)}><Eye size={17}/> Mediaoverzicht</button>
             <ActionMenu label="Meer" trigger={<><MoreHorizontal size={20}/> Meer</>}>
@@ -931,7 +1025,7 @@ function App(){
 
               {(active.local||active.trip.ownerId===account?.id)&&<div className="menu-group"/>}
               {!active.local&&active.trip.ownerId===account?.id&&<button className="danger-action" onClick={()=>setConfirmCloudDelete(active.trip)}><Trash2 size={17}/> Reis verwijderen</button>}
-              {active.local&&<button className="danger-action" onClick={()=>setConfirmDelete(active.local)}><Trash2 size={17}/> Reis verwijderen</button>}
+              {active.local&&active.local.origin!=='sync'&&<button className="danger-action" onClick={()=>setConfirmDelete(active.local)}><Trash2 size={17}/> Reis verwijderen</button>}
             </ActionMenu>
           </div>
           {showTV&&<section className="surface tv-options" aria-label="Op tv bekijken">
@@ -962,12 +1056,13 @@ function App(){
           {thread&&!thread.target&&<section className="surface"><h2>Reacties</h2><Comments key={active.trip.id} tripId={active.trip.id} members={active.trip.members} uid={account?.id} moderate={canManage(active.trip,account?.id)} signIn={()=>setAuth(true)}/></section>}
           <div className="section-line detail-title"><h2>Tijdlijn</h2><div className="inline">
             <span className="muted">{active.trip.days.length} reisdagen</span>
-            {(active.local?.origin==='draft'||(!active.local&&canManage(active.trip,queueUID)))&&
-              <button className="button outline small" disabled={!!active.local&&pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>newDay(active)}><Plus size={16}/> Dag toevoegen</button>}
+            {(active.local?.origin==='draft'||((!active.local||active.local.origin==='sync')&&canManage(active.trip,queueUID)))&&
+              <button className="button outline small" onClick={()=>newDay(active)}><Plus size={16}/> Dag toevoegen</button>}
           </div></div>
           {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
           {!active.local&&active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&dateInTrip(active.trip,localTripDate(active.trip.timeZone))&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline">{nativeTracking?.trip===active.trip.id?<><strong role="status">{nativeTracking.paused?'GPS gepauzeerd':'GPS actief'}</strong><button className="button outline" onClick={()=>nativeAction(nativeTracking.paused?'gps-resume':'gps-pause')}>{nativeTracking.paused?'Hervatten':'Pauzeren'}</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></>:<><span role="status">GPS staat niet aan</span><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button></>}</div>}
+          {active.local?.origin==='sync'&&!!active.local.journey?.length&&<section className="surface"><h2>Opgeslagen reisroute</h2><Suspense fallback={null}><TimelineMap routes={active.local.journey} online={false}/></Suspense></section>}
           {!active.local&&active.trip.gpsMode==='android'&&<Suspense fallback={<p>Kaart laden…</p>}><LiveTripMap key={active.trip.id} trip={active.trip} styleURL={feed.mapStyle}/></Suspense>}
           <div className="timeline">{active.trip.days.map((day,index)=>{
             const photos=day.activities.flatMap(activity=>activity.media).filter(asset=>asset.type==='photo'&&asset.status==='ready').sort((a,b)=>Number(b.id===day.coverId)-Number(a.id===day.coverId)).slice(0,3);
@@ -1028,21 +1123,22 @@ function App(){
             <div className="filters">{Object.entries({all:'Alles',...nl.status}).map(([key,name])=><button key={key} className={filter===key?'selected':''} onClick={()=>setFilter(key as typeof filter)}>{name}</button>)}</div>
             {filtered.length?<div className="cards">{filtered.map(item=><TripCard key={item.key} item={item} unseen={item.local?0:unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:feedLoading?<div className="loading-cards" role="status" aria-label="Reizen laden"><span/><span/><span/></div>:<Empty type="trips" action={openNew}/>}
           </>}
-          {page==='local'&&<><section className="welcome"><div><h1>Lokale bibliotheek</h1><p>Bekijk je reizen, download een reisbestand of open je offline kopieën.</p></div><button className="button outline" onClick={nativeAvailable()?()=>nativeAction('library'):chooseArchive}><FolderOpen size={17}/> {nativeAvailable()?'Offline reizen openen':'Reisbestand openen'}</button></section>
+          {page==='local'&&<><section className="welcome"><div><h1>Lokale bibliotheek</h1><p>Bekijk je reizen, download een reisbestand of open je offline kopieën.</p></div><button className="button outline" onClick={nativeAvailable()?()=>nativeAction('library'):chooseArchive}><FolderOpen size={17}/> {nativeAvailable()?'Gedownloade reisbestanden':'Reisbestand openen'}</button></section>
             {appleMobile&&<details className="surface" open={offline||undefined}>
               <summary>Travel360 offline op iPhone of iPad</summary>
               {!homeScreen()&&<p>Open Travel360 in Safari en kies Deel → Zet op beginscherm → Open als webapp. Open daarna Travel360 één keer online vanaf je beginscherm.</p>}
               {homeScreen()&&import.meta.env.PROD&&<p role="status">{offlineReady?'De webapp is klaar voor offline gebruik.':'Laat Travel360 online openstaan tot de webapp klaar is voor offline gebruik.'}</p>}
-              <p>Kies Offline bewaren in bibliotheek om een reis direct offline beschikbaar te maken. Je kunt ook het .travel360-bestand bewaren in Bestanden. Je kunt het ook ontvangen via AirDrop. Kies in deze bibliotheek Reisbestand openen, ook zonder internet of account.</p>
+              <p>Je eigen reizen worden automatisch offline bewaard terwijl Travel360 online is. Je kunt ook het .travel360-bestand bewaren in Bestanden. Je kunt het ook ontvangen via AirDrop. Kies in deze bibliotheek Reisbestand openen, ook zonder internet of account.</p>
             </details>}
-            {myTrips.some(item=>!item.local)&&<><div className="section-line overview-title"><h2>Mijn reizen</h2></div>
-              <div className="cards library-cards">{myTrips.filter(item=>!item.local).map(item=><div className="library-card" key={item.key}>
+            {myTrips.some(item=>!item.local&&!synced.some(entry=>entry.trip.id===item.trip.id))&&<><div className="section-line overview-title"><h2>Mijn reizen</h2></div>
+              <div className="cards library-cards">{myTrips.filter(item=>!item.local&&!synced.some(entry=>entry.trip.id===item.trip.id)).map(item=><div className="library-card" key={item.key}>
                 <TripCard item={item} unseen={unseenCount(item.trip.id)} open={()=>open(item)}/>
                 {permitted(item.trip,account?.id,'export')&&<button className="button outline library-download" disabled={!!busy} onClick={()=>void download(item)} aria-label={'Downloaden: '+item.trip.title}><ArrowDownToLine size={17}/> Downloaden</button>}
               </div>)}</div></>}
-            {library.length>0&&<><div className="section-line overview-title"><h2>Op dit apparaat</h2></div><div className="cards library-cards">{items.filter(item=>item.local).map(item=><div className="library-card" key={item.key}>
+            {syncStatus&&<p role="status">{syncStatus}</p>}
+            {visibleLibrary.length>0&&<><div className="section-line overview-title"><h2>Op dit apparaat</h2></div><div className="cards library-cards">{visibleLibrary.map(localItem).map(item=><div className="library-card" key={item.key}>
               <TripCard item={item} open={()=>open(item)}/>
-              <div className="library-offline"><Check size={15}/> Offline beschikbaar</div><button className="button outline library-download" disabled={!!busy} onClick={()=>void download(item)} aria-label={'Downloaden: '+item.trip.title}><ArrowDownToLine size={17}/> Downloaden</button>
+              <div className="library-offline"><Check size={15}/> {item.local?.origin==='sync'?(jobFor(item.trip.id)?'Wijzigingen klaar voor synchronisatie':item.local.complete?'Offline beschikbaar':'Offline kopie wordt bijgewerkt'):'Offline beschikbaar'}</div><button className="button outline library-download" disabled={!!busy} onClick={()=>void download(item)} aria-label={'Downloaden: '+item.trip.title}><ArrowDownToLine size={17}/> Downloaden</button>
             </div>)}</div></>}
             {!myTrips.length&&<Empty type="local" action={chooseArchive}/>}
           </>}
@@ -1095,7 +1191,7 @@ function App(){
     </main>
     {queueUID&&<div className={page==='settings'&&!active&&!profileUID?'queue-container':playing?'queue-hidden':'queue-floating'}><UploadQueue uid={queueUID} policy={prefs.uploadPolicy} completed={uploadCompleted} visible={page==='settings'&&!active&&!profileUID} openQueue={()=>navigate('settings')} edit={(job,files)=>setEditing({trip:job.trip,local:false,queued:job,files})} compare={compareDraft}/></div>}
     {notice&&<div className="toast" role="status"><Check size={18}/>{notice}<button className="icon-btn inverse" onClick={()=>setNotice('')} aria-label="Melding sluiten"><X size={16}/></button></div>}
-    {editing&&<Modal close={()=>setEditing(undefined)} wide><Editor key={editing.trip.id+'-'+editing.trip.revision} initial={editing.trip} initialFiles={editing.files} loadMedia={editing.item?.local?(id=>getBlob(editing.item!.key,id)):undefined} local={editing.local} dayOnly={editing.dayOnly} dayEdit={editing.dayEdit} contributor={editing.trip.members.find(member=>member.uid===queueUID&&member.role==='companion')?.uid} close={()=>setEditing(undefined)} save={save}/></Modal>}
+    {editing&&<Modal close={()=>setEditing(undefined)} wide><Editor key={editing.trip.id+'-'+editing.trip.revision} initial={editing.trip} initialFiles={editing.files} loadMedia={editing.item?.local||editing.item?.cached?(id=>getBlob(editing.item!.key,id)):undefined} local={editing.local&&editing.item?.local?.origin!=='sync'} dayOnly={editing.dayOnly} dayEdit={editing.dayEdit} contributor={editing.trip.members.find(member=>member.uid===queueUID&&member.role==='companion')?.uid} close={()=>setEditing(undefined)} save={save}/></Modal>}
     {connectionKind&&account&&page==='home'&&!active&&<Modal label={connectionLabels[connectionKind]} close={()=>setConnectionKind(undefined)}>
       <div className="account-form">
         <header className="dialog-heading"><h2>{connectionLabels[connectionKind]}</h2><button className="icon-btn" onClick={()=>setConnectionKind(undefined)} aria-label="Lijst sluiten"><X/></button></header>

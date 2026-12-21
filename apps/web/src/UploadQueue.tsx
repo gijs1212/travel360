@@ -77,6 +77,7 @@ export function UploadQueue({uid,policy,completed,visible,openQueue,edit,compare
     window.addEventListener('travel360-outbox',refresh);
     window.addEventListener('online',network);
     window.addEventListener('offline',network);
+    window.addEventListener('travel360-network',network);
     document.addEventListener('visibilitychange',foreground);
     const info=connection();
     info?.addEventListener('change',network);
@@ -87,6 +88,7 @@ export function UploadQueue({uid,policy,completed,visible,openQueue,edit,compare
       navigator.serviceWorker?.removeEventListener('message',workerMessage);
       window.removeEventListener('online',network);
       window.removeEventListener('offline',network);
+      window.removeEventListener('travel360-network',network);
       document.removeEventListener('visibilitychange',foreground);
       info?.removeEventListener('change',network);
       clearInterval(interval);

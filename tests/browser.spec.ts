@@ -1618,7 +1618,7 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.7\/Travel360-1\.4\.7\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.8\/Travel360-1\.4\.8\.apk$/u);
 });
 
 
@@ -1634,4 +1634,76 @@ test('Android instellingen openen de ingebouwde updatecontrole',async({page})=>{
   await page.goto('/instellingen');
   await page.getByRole('button',{name:'Controleren op updates',exact:true}).click();
   await expect.poll(()=>messages).toContain('check-update');
+});
+
+
+test('eigen reis synchroniseert media en GPS, bewaart herhaalde offline edits en haalt nieuwe informatie op',async({page,context})=>{
+  const account={id:'sync-owner',name:'Reiziger',email:'sync@example.test',verified:true};
+  const photograph=await readFile(resolve('tests/fixtures/texel/harbour.jpg'));
+  const photo={id:'sync-photo',type:'photo' as const,mime:'image/jpeg' as const,caption:'Offline foto',status:'ready' as const};
+  const journey=[{id:'sync-route',mode:'walk' as const,source:'recorded' as const,points:[[4.8,53],[4.81,53.01]] as [number,number][]}];
+  let trip:Trip={id:'sync-trip',ownerId:account.id,title:'Offline eigen reis',description:'Oorspronkelijk',location:'Texel',timeZone:'Europe/Amsterdam',
+    status:'active',startDate:'2026-01-01',endDate:'2099-12-31',gpsMode:'android',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],coverAsset:photo,days:[]};
+  let writes=0,downloads=0,uploaded='';
+  const png=await readFile(resolve('apps/web/public/icon-192.png'));
+  await page.addInitScript(()=>{
+    const network=new EventTarget() as EventTarget&{type:string};network.type='wifi';Object.defineProperty(navigator,'connection',{value:network,configurable:true});
+  });
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/mine'))return route.fulfill({json:[trip]});
+    if(path.endsWith('/live-map'))return route.fulfill({json:{journey,routes:journey.map(item=>item.points),positions:[]}});
+    if(path.endsWith('/assets/sync-photo')){if(route.request().resourceType()==='fetch')downloads++;return route.fulfill({body:photograph,contentType:'image/jpeg'});}
+    if(path.includes('/uploads/')){
+      if(route.request().method()==='GET')return route.fulfill({status:404,json:{}});
+      uploaded=path.split('/').at(-1)!;return route.fulfill({json:{received:png.length}});
+    }
+    if(uploaded&&path.endsWith('/assets/'+uploaded))return route.fulfill({body:png,contentType:'image/png'});
+    if(path.endsWith('/trips/sync-trip')){
+      if(route.request().method()==='PUT'){const next=route.request().postDataJSON() as Trip;if(next.revision!==trip.revision)return route.fulfill({status:409,json:{error:'Conflict'}});trip={...next,revision:trip.revision+1,updatedAt:new Date().toISOString()};writes++;}
+      return route.fulfill({json:trip});
+    }
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/bibliotheek');
+  await expect(page.getByText('Offline beschikbaar',{exact:true})).toBeVisible();
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByText('Offline eigen reis',{exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Opgeslagen reisroute'})).toBeVisible();
+  await expect(page.getByAltText('Offline foto')).toHaveAttribute('src',/^blob:/);
+  for(const name of ['Eerste offline bewerking','Tweede offline bewerking']){
+    await page.getByRole('button',{name:'Reis bewerken'}).click();
+    await page.getByLabel('Reisnaam').fill(name);
+    await page.getByRole('button',{name:'Reis opslaan',exact:true}).click();
+    await expect(page.getByRole('heading',{name,exact:true})).toBeVisible();
+  }
+  await page.getByRole('button',{name:'Dag toevoegen',exact:true}).click();
+  await page.getByLabel('Dagnaam').fill('Nieuwe offline dag');
+  await page.getByLabel('Dagmedia toevoegen').setInputFiles({name:'offline.png',mimeType:'image/png',buffer:png});
+  await expect(page.getByText('offline.png',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Dag opslaan',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Nieuwe offline dag',exact:true})).toBeVisible();
+  expect(writes).toBe(0);
+  trip={...trip,description:'Bijgewerkt op tweede apparaat',revision:2,updatedAt:new Date().toISOString()};
+  const network=async(type:string)=>page.evaluate(type=>{
+    const connection=(navigator as Navigator&{connection:EventTarget&{type:string}}).connection;connection.type=type;connection.dispatchEvent(new Event('change'));
+  },type);
+  await network('cellular');await context.setOffline(false);
+  await expect(page.getByRole('complementary',{name:'Uploadstatus'}).getByText('Wacht op wifi.')).toBeVisible();
+  expect(writes).toBe(0);await network('wifi');
+  await expect.poll(()=>writes,{timeout:15000}).toBe(1);
+  expect(trip.title).toBe('Tweede offline bewerking');expect(trip.description).toBe('Bijgewerkt op tweede apparaat');expect(trip.days[0]?.activities[0]?.media[0]?.id).toBe(uploaded);
+  await page.goto('/bibliotheek');
+  await expect(page.getByText('Offline beschikbaar',{exact:true})).toBeVisible();
+  expect(downloads).toBe(1);
+  await context.setOffline(true);await page.reload();
+  await page.getByText('Tweede offline bewerking',{exact:true}).click();
+  await expect(page.getByText('Bijgewerkt op tweede apparaat',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Nieuwe offline dag',exact:true})).toBeVisible();
+  await expect(page.getByAltText('Offline foto')).toHaveAttribute('src',/^blob:/);
 });

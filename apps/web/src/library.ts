@@ -1,7 +1,7 @@
 import {mediaExtension,validSignature} from '../../../packages/media.ts';
 import type {Asset,Trip} from '../../../packages/domain.ts';
 
-export type Entry = {key:string,trip:Trip,origin:'draft'|'archive'; savedAt:string; size?:number};
+export type Entry = {key:string,trip:Trip,origin:'draft'|'archive'|'sync'; savedAt:string; size?:number; uid?:string; cachedAssets?:string[]; complete?:boolean; journey?:Trip['days'][number]['routes']};
 export const extension=mediaExtension;
 
 async function database():Promise<IDBDatabase>{
@@ -53,7 +53,15 @@ export async function saveLocal(entry:Entry,blobs:Map<string,Blob>=new Map()){
   const db=await database();
   const write=(assets:Map<string,StoredAsset>)=>new Promise<void>((resolve,reject)=>{
     const txn=db.transaction(['trips','assets'],'readwrite');
-    txn.objectStore('trips').put(entry);
+    const trips=txn.objectStore('trips');
+    if(entry.origin==='sync'){
+      const existing=trips.get(entry.key);
+      existing.onsuccess=()=>{
+        const previous=existing.result as Entry|undefined;
+        if(previous?.origin==='sync'&&previous.uid===entry.uid&&previous.trip.revision>entry.trip.revision)return;
+        trips.put(entry);
+      };
+    }else trips.put(entry);
     for(const [id,blob] of assets)txn.objectStore('assets').put(blob,entry.key+'/'+id);
     txn.oncomplete=()=>resolve();
     txn.onabort=()=>reject(txn.error??new Error('Opslaan afgebroken.'));

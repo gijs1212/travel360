@@ -12,7 +12,7 @@ function Website(){
   const readyTrips=useRef(new Set<string>());
   const source=useMemo(()=>({uri:origin+'/'}),[origin]);
   const insets=useSafeAreaInsets();
-  const insetScript='window.travel360NativeCast=true;window.travel360NativeUpdater=true;document.documentElement.style.setProperty("--native-inset-bottom","'+insets.bottom+'px");true;';
+  const insetScript='window.travel360NativeCast=true;window.travel360NativeUpdater=true;window.travel360NetworkType??="unknown-native";document.documentElement.style.setProperty("--native-inset-bottom","'+insets.bottom+'px");true;';
   useEffect(()=>{web.current?.injectJavaScript(insetScript);},[insetScript]);
   useEffect(()=>{
     const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(offline){setOffline(false);return true;}if(canGoBack.current){web.current?.goBack();return true;}return false;});
@@ -22,8 +22,8 @@ function Website(){
   useEffect(()=>{
     if(!origin)return;
     let active=true;
-    const publish=()=>void device.trackingState().then((state:{trip?:string;paused:boolean})=>{
-      if(active)web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("travel360-tracking",{detail:'+JSON.stringify(state)+'}));true;');
+    const publish=()=>void device.trackingState().then((state:{trip?:string;paused:boolean;networkType?:string})=>{
+      if(active)web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("travel360-tracking",{detail:'+JSON.stringify(state)+'}));var networkType='+JSON.stringify(state.networkType??'unknown-native')+';if(window.travel360NetworkType!==networkType){window.travel360NetworkType=networkType;window.dispatchEvent(new Event("travel360-network"));}true;');
     }).catch(()=>{});
     publish();const timer=setInterval(publish,2500);
     return ()=>{active=false;clearInterval(timer);};
@@ -72,7 +72,7 @@ function Website(){
   }
   return <SafeAreaView style={styles.root} edges={offline?['top','left','right','bottom']:['top','left','right']}>
     <View style={[styles.root,offline&&styles.hidden]}>
-      <View style={styles.header}><Text style={styles.title}>Travel360</Text><Pressable onPress={()=>setOffline(true)}><Text style={styles.link}>Offline reizen</Text></Pressable></View>
+      <View style={styles.header}><Text style={styles.title}>Travel360</Text><Pressable onPress={()=>web.current?.injectJavaScript('window.dispatchEvent(new Event("travel360-library"));true;')}><Text style={styles.link}>Offline reizen</Text></Pressable></View>
       {busy&&<Text style={styles.status}>Bezig met voorbereiden…</Text>}
       {!!origin&&<WebView<{}> ref={web} style={styles.web} containerStyle={styles.web} onLoadEnd={()=>web.current?.injectJavaScript(insetScript)} injectedJavaScriptBeforeContentLoaded={insetScript} source={source} onMessage={message} sharedCookiesEnabled domStorageEnabled javaScriptEnabled mediaPlaybackRequiresUserAction={false}
         originWhitelist={[origin]} onNavigationStateChange={state=>{canGoBack.current=state.canGoBack;}} onShouldStartLoadWithRequest={request=>{

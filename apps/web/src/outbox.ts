@@ -3,7 +3,7 @@ import {api,ApiError} from './api.ts';
 import {uploadFile,UploadControl} from './uploads.ts';
 import {tripAssets,type Day,type Trip} from '../../../packages/domain.ts';
 import {mergeTrip} from '../../../packages/merge.ts';
-import {rejectsBlobStorage} from './library.ts';
+import {getLocal,saveLocal,rejectsBlobStorage} from './library.ts';
 
 export type UploadJob={
   id:string;uid:string;trip:Trip;existing:boolean;fileIDs:string[];createdAt:string;
@@ -93,6 +93,31 @@ export async function stageTrip(uid:string,trip:Trip,files:Map<string,File>,exis
   await writeJobFiles(job,kept,!!replaceID);
   changed(state==='waiting'?uid:undefined);
   return job;
+}
+
+// Update the same pending trip under the upload lock, keeping its original merge base and files.
+export async function stageSyncedTrip(uid:string,base:Trip,trip:Trip,files:Map<string,File>,editedFrom=base,dayId?:string){
+  const write=async()=>{
+    const existing=(await queued(uid)).find(job=>job.trip.id===trip.id);
+    if(existing&&existing.state!=='waiting')throw new Error('Los eerst de klaargezette wijziging op in Instellingen.');
+    if(existing&&JSON.stringify(editedFrom)!==JSON.stringify(existing.trip)){
+      const merged=mergeTrip(editedFrom,trip,existing.trip);
+      if(merged.conflicts.length)throw new Error('Deze reis is inmiddels op dit apparaat gewijzigd. Open de reis opnieuw.');
+      trip=merged.trip;
+    }
+    const selected=new Set(tripAssets(trip).map(asset=>asset.id));
+    const kept=[...files].filter(([id])=>selected.has(id));
+    const fileIDs=[...new Set([...(existing?.fileIDs??[]),...kept.map(([id])=>id)])].filter(id=>selected.has(id));
+    const job:UploadJob={id:existing?.id??crypto.randomUUID(),uid,trip,base:existing?existing.base:base,existing:existing?.existing??true,
+      dayIDs:[...new Set([...(existing?.dayIDs??[]),...(dayId?[dayId]:[])])].filter(id=>trip.days.some(day=>day.id===id)),
+      fileIDs,fileSizes:{...existing?.fileSizes,...Object.fromEntries(kept.map(([id,file])=>[id,file.size]))},createdAt:existing?.createdAt??new Date().toISOString(),state:'waiting'};
+    await writeJobFiles(job,kept,false);changed(uid);
+    return job;
+  };
+  return navigator.locks?navigator.locks.request('travel360-upload-outbox',{ifAvailable:true},lock=>{
+    if(!lock)throw new Error('De reis synchroniseert. Probeer het over enkele ogenblikken opnieuw.');
+    return write();
+  }):write();
 }
 
 export async function stageDay(uid:string,trip:Trip,day:Day,files:Map<string,File>,highlights?:string[]){
@@ -188,7 +213,13 @@ export async function runJob(job:UploadJob,control:UploadControl){
     control.beginFile(sent,total,ids.length,ids.length);
     control.update({name:'Reis synchroniseren',sent:0,total:0});
     await control.checkpoint();
-    await api('/trips/'+job.trip.id,'PUT',job.trip);
+    const saved=await api<Trip>('/trips/'+job.trip.id,'PUT',job.trip);
+    if(saved?.ownerId===job.uid)try{
+      const cached=await getLocal(job.trip.id);
+      if(cached?.origin==='sync'&&cached.uid===job.uid&&cached.trip.revision<=saved.revision){
+        await saveLocal({...cached,trip:saved,complete:false,savedAt:new Date().toISOString()});
+      }
+    }catch{/* The server has saved the change; the next sync repairs the local snapshot. */}
     await removeJob(job.id);
   }catch(error){
     if(control.signal.signal.aborted)return;

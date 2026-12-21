@@ -5,5 +5,6 @@ export function mayUpload(policy:UploadPolicy,type:string|undefined,online:boole
   return online&&(policy==='all'||type==='wifi'||type==='ethernet'||!type||type==='unknown');
 }
 export function uploadAllowed(policy:UploadPolicy){
-  return mayUpload(policy,connection()?.type,navigator.onLine);
+  const native=typeof window!=='undefined'?(window as Window&{travel360NetworkType?:string}).travel360NetworkType:undefined;
+  return mayUpload(policy,native??connection()?.type,navigator.onLine&&native!=='none');
 }

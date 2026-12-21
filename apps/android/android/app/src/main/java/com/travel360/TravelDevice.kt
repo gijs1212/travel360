@@ -282,6 +282,14 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         val state = com.facebook.react.bridge.Arguments.createMap().apply {
             putString("trip", trip)
             putBoolean("paused", shared.getBoolean("paused", false))
+            val network=GpsUploadSync.network(context)
+            putString("networkType", when {
+                network==null -> "none"
+                network.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                network.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                network.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                else -> "unknown-native"
+            })
         }
         promise.resolve(state)
     }

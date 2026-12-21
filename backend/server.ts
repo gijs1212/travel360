@@ -693,6 +693,12 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     await notify(invitation.value.by,'joined-'+before.id+'-'+signedIn.id,{kind:'joined',tripId:before.id,sender:signedIn.id}).catch(()=>{});
     return json(res,{ok:true});
   }
+  if(group==='trips'&&second==='mine'&&!action&&method==='GET'){
+    const uid=actor(account).id;
+    const rows=await listAll<Trip>('trips',{actor:uid});
+    const trips=rows.filter(entry=>entry.state!=='deleted'&&entry.value.ownerId===uid);
+    return json(res,await Promise.all(trips.map(entry=>readable(entry.value.id,uid))));
+  }
   if(group==='trips'&&!second&&method==='POST'){
     const signedIn=actor(account);
     const input=await body(req,tripSchema);
