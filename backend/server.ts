@@ -1093,7 +1093,23 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       need(upload&&upload.owner===signedIn.id,404,'Deze upload is niet beschikbaar.');
       return json(res,{received:upload.received,state:upload.state});
     }
-    if(action==='invitations'&&method==='POST'){
+    if(action==='invitations'&&resource==='lookup'&&method==='POST'){
+      const input=await body(req,z.object({email:z.string().trim().pipe(email).transform(value=>value.toLowerCase())}));
+      const params=new URLSearchParams();
+      params.append('queries[]',JSON.stringify({method:'equal',attribute:'email',values:[input.email]}));
+      params.append('queries[]',JSON.stringify({method:'limit',values:[1]}));
+      const {users}=await call<{users:{$id:string;email:string;status:boolean}[]}>('/users?'+params,'GET',undefined,{key:process.env.APPWRITE_ADMIN_KEY||true});
+      const user=users.find(item=>item.status&&item.email.toLowerCase()===input.email);
+      if(!user||tripRole(before,user.$id)||await blocked(signedIn.id,user.$id)||await blocked(before.ownerId,user.$id))return json(res,{people:[]});
+      if(!(await row<Profile>('profiles',user.$id)))return json(res,{people:[]});
+      const profile=await getProfile(user.$id,signedIn.id).catch(error=>{
+        if(error instanceof HttpError&&error.status===404)return undefined;
+        throw error;
+      });
+      return json(res,{people:[{uid:user.$id,name:profile?.name??'Afgeschermd profiel'}]});
+    }
+    if(action==='invitations'&&!resource&&method==='POST'){
+
       const input=await body(req,z.object({targetUid:id.optional(),validHours:z.number().int().min(1).max(168).default(24)}));
       if(input.targetUid)need(await row('profiles',input.targetUid)&&!await blocked(signedIn.id,input.targetUid),404,'Deze reiziger is niet beschikbaar.');
       need(!input.targetUid||!tripRole(before,input.targetUid),409,'Deze reiziger is al lid van de reis.');

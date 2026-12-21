@@ -31,19 +31,20 @@ export function InviteTraveler({tripId,memberIds,validHours,invited}:{tripId:str
   const [query,setQuery]=useState('');
   const [people,setPeople]=useState<{uid:string;name:string;blocked?:boolean}[]>([]);
   const [error,setError]=useState('');
+  const [searched,setSearched]=useState(false);
   const [busy,setBusy]=useState(false);
   async function search(){
-    if(query.trim().length<2)return;
-    setBusy(true);setError('');
-    try{const result=await api<{people:typeof people}>('/search?q='+encodeURIComponent(query.trim()));setPeople(result.people.filter(person=>!person.blocked&&!memberIds.includes(person.uid)));}
+    if(!query.trim())return;
+    setBusy(true);setError('');setPeople([]);setSearched(false);
+    try{const result=await api<{people:typeof people}>('/trips/'+tripId+'/invitations/lookup','POST',{email:query.trim()});setPeople(result.people.filter(person=>!person.blocked&&!memberIds.includes(person.uid)));setSearched(true);}
     catch(error){setError((error as Error).message);}
     finally{setBusy(false);}
   }
   async function invite(uid:string){
     setBusy(true);setError('');
-    try{await api('/trips/'+tripId+'/invitations','POST',{targetUid:uid,validHours});setPeople(current=>current.filter(person=>person.uid!==uid));invited();}
+    try{await api('/trips/'+tripId+'/invitations','POST',{targetUid:uid,validHours});setPeople(current=>current.filter(person=>person.uid!==uid));setSearched(false);invited();}
     catch(error){setError((error as Error).message);}
     finally{setBusy(false);}
   }
-  return <div className="invite-traveler"><form className="inline" onSubmit={event=>{event.preventDefault();void search();}}><label>Zoek een medereiziger<input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Naam van reiziger"/></label><button className="button outline small" disabled={busy||query.trim().length<2}>Zoeken</button></form>{people.map(person=><div className="person" key={person.uid}><strong>{person.name}</strong><button className="button outline small" disabled={busy} onClick={()=>void invite(person.uid)}>Uitnodigen</button></div>)}{error&&<p className="error" role="alert">{error}</p>}</div>;
+  return <div className="invite-traveler"><form className="inline" onSubmit={event=>{event.preventDefault();void search();}}><label>E-mailadres medereiziger<input type="email" autoComplete="off" required disabled={busy} value={query} onChange={event=>{setQuery(event.target.value);setPeople([]);setSearched(false);setError('');}} placeholder="naam@voorbeeld.nl"/></label><button className="button outline small" disabled={busy||!query.trim()}>Zoeken</button></form>{people.map(person=><div className="person" key={person.uid}><strong>{person.name}</strong><button className="button outline small" disabled={busy} onClick={()=>void invite(person.uid)}>Uitnodigen</button></div>)}{searched&&!people.length&&<p role="status">Geen beschikbare medereiziger gevonden.</p>}{error&&<p className="error" role="alert">{error}</p>}</div>;
 }

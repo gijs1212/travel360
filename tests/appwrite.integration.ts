@@ -78,8 +78,15 @@ test('revisies en historie veranderen alleen door een toegestane echte bewerking
   const owner=await register('revision-owner'),companion=await register('revision-companion');
   let trip=await result<Trip>('/trips','POST',{id:crypto.randomUUID(),title:'Revisieproef '+nameSuffix,description:'',location:'',ownerId:owner.id,timeZone:'Europe/Amsterdam',status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:'Dezelfde reiziger',role:'owner'}],days:[]},owner,201);
   const path='/trips/'+trip.id;
-  const invitation=await result<{code:string}>(path+'/invitations','POST',{},owner,201);
+  const lookup=path+'/invitations/lookup';
+  await result(lookup,'POST',{email:companion.email},undefined,401);
+  await result(lookup,'POST',{email:companion.email},companion,404);
+  await result(lookup,'POST',{email:'revision-companion'},owner,400);
+  const found=await result<{people:{uid:string;name:string}[]}>(lookup,'POST',{email:companion.email!.toUpperCase()},owner);
+  equal(found.people.length,1);equal(found.people[0].uid,companion.id);equal('email' in found.people[0],false);
+  const invitation=await result<{code:string}>(path+'/invitations','POST',{targetUid:found.people[0].uid},owner,201);
   await result('/invitations/'+invitation.code+'/accept','POST',{},companion);
+  deepEqual(await result(lookup,'POST',{email:companion.email},owner),{people:[]});
   trip=await result<Trip>(path,'GET',undefined,owner);
   const history=await result<unknown[]>(path+'/history','GET',undefined,owner);
   equal((await send(path,'PUT',{...trip,title:'Verboden'},companion)).status,403);

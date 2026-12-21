@@ -1709,11 +1709,11 @@ test('eigen reis synchroniseert media en GPS, bewaart herhaalde offline edits en
 });
 
 
-test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zoekt op naam',async({page})=>{
+test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zoekt op e-mailadres',async({page})=>{
   const owner={id:'gps-owner',name:'Eigenaar',email:'gps-owner@example.test',verified:true};
   const companion={uid:'gps-member',name:'Reisgenoot',role:'companion' as const};
   const trip:Trip={id:'gps-select',ownerId:owner.id,title:'GPS met reisgenoten',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'active',startDate:'2026-01-01',endDate:'2099-12-31',gpsMode:'android',privacy:'public',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:owner.name,role:'owner'},companion],days:[]};
-  let viewer=owner.id,selected=owner.id,invite='',gets=0;
+  let viewer=owner.id,selected=owner.id,invite='',gets=0,lookupEmail='';
   await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname;const method=route.request().method();
     if(path.endsWith('/account'))return viewer?route.fulfill({json:{...owner,id:viewer,name:viewer===owner.id?owner.name:companion.name}}):route.fulfill({status:401,json:{error:'Log in'}});
@@ -1723,7 +1723,7 @@ test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zo
     if(path.endsWith('/gps-recorder')){if(method==='PUT')selected=route.request().postDataJSON().uid;else gets++;return route.fulfill({json:{uid:selected,lastUploadAt:Date.now(),nextUploadAt:Date.now()+300000}});}
     if(path.endsWith('/live-map'))return route.fulfill({json:{positions:[],routes:[],journey:[]}});
     if(path.endsWith('/invitations')){if(method==='POST'){invite=route.request().postDataJSON().targetUid;return route.fulfill({status:201,json:{code:'test-code'}});}return route.fulfill({json:[]});}
-    if(path.endsWith('/search'))return route.fulfill({json:{trips:[],people:[{uid:'new-traveler',name:'Nieuwe reiziger'}]}});
+    if(path.endsWith('/invitations/lookup')){lookupEmail=route.request().postDataJSON().email;return route.fulfill({json:{people:lookupEmail.toLowerCase()==='nieuwe@example.test'?[{uid:'new-traveler',name:'Nieuwe reiziger'}]:[]}});}
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
   });
@@ -1735,9 +1735,13 @@ test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zo
   await expect.poll(()=>selected).toBe(companion.uid);
   await expect(panel.getByText('Reisgenoot stuurt de GPS-route via de Android-app.')).toBeVisible();
   await page.getByRole('button',{name:'Medereiziger toevoegen'}).click();
-  await page.getByLabel('Zoek een medereiziger').fill('Nieuwe');
+  await page.getByLabel('E-mailadres medereiziger').fill('onbekend@example.test');
+  await page.locator('.invite-traveler').getByRole('button',{name:'Zoeken',exact:true}).click();
+  await expect(page.getByText('Geen beschikbare medereiziger gevonden.')).toBeVisible();
+  await page.getByLabel('E-mailadres medereiziger').fill('Nieuwe@example.test');
   await page.locator('.invite-traveler').getByRole('button',{name:'Zoeken',exact:true}).click();
   await page.locator('.invite-traveler').getByRole('button',{name:'Uitnodigen',exact:true}).click();
+  expect(lookupEmail).toBe('Nieuwe@example.test');
   await expect.poll(()=>invite).toBe('new-traveler');
   viewer=companion.uid;await page.reload();
   await expect(panel.getByText('Volgende GPS-upload over')).toBeVisible();
