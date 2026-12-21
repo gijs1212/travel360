@@ -8,12 +8,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object GpsUploadSync {
-    enum class Result { COMPLETE, MORE, OFFLINE, RETRY, AUTH }
+    enum class Result { COMPLETE, MORE, OFFLINE, RETRY, AUTH, WAIT }
 
     fun network(context: Context): NetworkCapabilities? {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities) ?: return null
-        return capabilities.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+        return capabilities.takeIf { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
+    }
+
+    private fun times(context: Context) = context.getSharedPreferences("gps_upload_times", Context.MODE_PRIVATE)
+    fun lastUpload(context: Context, uid: String) = times(context).getLong(uid, 0L)
+    fun remaining(context: Context, uid: String, capabilities: NetworkCapabilities): Long {
+        val interval = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 300000L else 900000L
+        return (interval - (System.currentTimeMillis() - lastUpload(context, uid)).coerceAtLeast(0L)).coerceAtLeast(0L)
     }
 
     private fun connection(path: String, token: String): HttpURLConnection = (URL(BuildConfig.TRAVEL_API.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
@@ -24,8 +31,9 @@ object GpsUploadSync {
         setRequestProperty("X-Travel360-Native", "1")
     }
 
-    @Synchronized fun flush(context: Context, uid: String, active: () -> Boolean = { true }): Result {
-        if (network(context) == null) return Result.OFFLINE
+    @Synchronized fun flush(context: Context, uid: String, immediate: Boolean = false, preferredTrip: String? = null, active: () -> Boolean = { true }): Result {
+        val capabilities = network(context) ?: return Result.OFFLINE
+        if (!immediate && remaining(context, uid, capabilities) > 0L) return Result.WAIT
         val token = SessionVault(context).read() ?: return Result.AUTH
         try {
             TrackStore(context).use { store ->
@@ -41,7 +49,7 @@ object GpsUploadSync {
                     if (!active() || Thread.currentThread().isInterrupted) return Result.RETRY
                     if (network(context) == null) return Result.OFFLINE
                     if (SessionVault(context).read() != token) return Result.AUTH
-                    val batch = store.nextBatch(uid) ?: return Result.COMPLETE
+                    val batch = store.nextBatch(uid, preferredTrip) ?: return Result.COMPLETE
                     val data = JSONObject().put("batchId", batch.id).put("trackId", "android")
                         .put("share", batch.share).put("points", batch.points)
                     val request = connection("/trips/${batch.trip}/gps", token)
@@ -57,6 +65,7 @@ object GpsUploadSync {
                             else -> return Result.RETRY
                         }
                         store.confirm(uid, batch.ids)
+                        times(context).edit().putLong(uid, System.currentTimeMillis()).apply()
                     } finally { request.disconnect() }
                 }
                 return if (store.hasPending(uid)) Result.MORE else Result.COMPLETE

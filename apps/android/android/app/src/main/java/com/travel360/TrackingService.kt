@@ -7,6 +7,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
@@ -34,27 +38,45 @@ class TrackingService : Service(), LocationListener {
     private var paused = false
     private var balanced = false
     private val main = Handler(Looper.getMainLooper())
-    private var gpsFallback = false
-    private val requestFallback = Runnable {
-        if (balanced && !paused && trip != null && manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            runCatching { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 60000L, 30f, this) }
-            gpsFallback = true
+    private val gpsListener = LocationListener { location ->
+        onLocationChanged(location)
+        if (location.accuracy <= 50f) stopGpsBurst()
+    }
+    private val stopBurst = Runnable { stopGpsBurst() }
+    private val requestFallback = object : Runnable {
+        override fun run() {
+            if (!balanced || paused || trip == null) return
+            val recent = last?.let { it.accuracy <= 25f && System.currentTimeMillis() - it.time in 0..90000L } == true
+            if (!recent && manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                runCatching { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10000L, 10f, gpsListener) }
+                main.removeCallbacks(stopBurst)
+                main.postDelayed(stopBurst, 45000L)
+            }
+            main.postDelayed(this, 120000L)
         }
     }
-    private var last: Location? = null
+    private fun stopGpsBurst() {
+        main.removeCallbacks(stopBurst)
+        manager.removeUpdates(gpsListener)
+    }
+    @Volatile private var last: Location? = null
     private var lastWrite = 0L
     private val syncExecutor = Executors.newSingleThreadScheduledExecutor()
-    @Volatile private var lastSync = 0L
     @Volatile private var firstPending = false
     @Volatile private var deferred = false
     @Volatile private var syncingUid: String? = null
     @Volatile private var waitingForInternet = false
     @Volatile private var retryAt = 0L
     private lateinit var connectivity: ConnectivityManager
+    private val powerChange = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (trip != null && !paused) beginSampling()
+        }
+    }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onLost(network: Network) { waitingForInternet = true; retryAt = 0L }
+        override fun onLost(network: Network) { if (GpsUploadSync.network(this@TrackingService) == null) { waitingForInternet = true; retryAt = 0L } }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                 waitingForInternet = true; retryAt = 0L
             } else if (waitingForInternet && !syncExecutor.isShutdown) {
                 runCatching { syncExecutor.execute { runCatching { syncPending() } } }
@@ -69,7 +91,8 @@ class TrackingService : Service(), LocationListener {
         store = TrackStore(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
         connectivity.registerDefaultNetworkCallback(networkCallback)
-        syncExecutor.scheduleWithFixedDelay({ runCatching { syncPending() } }, 10, 15, TimeUnit.SECONDS)
+        androidx.core.content.ContextCompat.registerReceiver(this, powerChange, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        syncExecutor.scheduleWithFixedDelay({ runCatching { syncPending() } }, 10, 30, TimeUnit.SECONDS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Travel360 GPS", NotificationManager.IMPORTANCE_LOW)
@@ -83,7 +106,7 @@ class TrackingService : Service(), LocationListener {
             Intent(this, TrackingService::class.java).setAction(START)
                 .putExtra("trip", saved).putExtra("uid", state.getString("uid", null))
                 .putExtra("share", state.getBoolean("share", false)).putExtra("deferred", state.getBoolean("deferred", false))
-                .putExtra("paused", state.getBoolean("paused", false))
+                .putExtra("paused", state.getBoolean("paused", false)).putExtra("restored", true)
         }
         when (command?.action) {
             STOP -> stopRecording()
@@ -102,6 +125,7 @@ class TrackingService : Service(), LocationListener {
                     paused = true
                     main.removeCallbacks(requestFallback)
                     manager.removeUpdates(this)
+                    stopGpsBurst()
                     saveState()
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
                 }
@@ -119,13 +143,14 @@ class TrackingService : Service(), LocationListener {
                     stopRecording()
                     return START_NOT_STICKY
                 }
+                val fresh = !command.getBooleanExtra("restored", false) && (trip != newTrip || uid != newUid)
                 manager.removeUpdates(this)
+                stopGpsBurst()
                 uid = newUid
                 syncingUid = newUid
-                lastSync = SystemClock.elapsedRealtime()
-                firstPending = true
+                firstPending = fresh || GpsUploadSync.lastUpload(this, newUid) == 0L
                 deferred = command.getBooleanExtra("deferred", false)
-                waitingForInternet = GpsUploadSync.network(this) == null || store.hasPending(newUid)
+                waitingForInternet = GpsUploadSync.network(this) == null
                 retryAt = 0L
                 trip = newTrip
                 share = command.getBooleanExtra("share", false)
@@ -150,20 +175,24 @@ class TrackingService : Service(), LocationListener {
     private fun beginSampling() {
         try {
             main.removeCallbacks(requestFallback)
-            gpsFallback = false
+            stopGpsBurst()
             manager.removeUpdates(this)
-            balanced = getSharedPreferences(PREFS, MODE_PRIVATE).getString("accuracy", "high") == "balanced"
+            balanced = getSystemService(PowerManager::class.java).isPowerSaveMode ||
+                getSharedPreferences(PREFS, MODE_PRIVATE).getString("accuracy", "balanced") == "balanced"
             val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
                 .filter { manager.isProviderEnabled(it) }
-            if (providers.isEmpty()) { stopRecording(); return }
+            if (providers.isEmpty()) {
+                manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 30000L, 20f, this)
+                main.postDelayed(requestFallback, 120000L)
+                return
+            }
             if (LocationManager.NETWORK_PROVIDER in providers)
-                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, if (balanced) 60000L else 30000L, if (balanced) 40f else 20f, this)
-            if (LocationManager.GPS_PROVIDER in providers && (!balanced || LocationManager.NETWORK_PROVIDER !in providers))
-                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, if (balanced) 60000L else 5000L, if (balanced) 30f else 5f, this)
+                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, if (balanced) 60000L else 30000L, if (balanced) 30f else 20f, this)
+            if (LocationManager.GPS_PROVIDER in providers && !balanced)
+                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 15000L, 10f, this)
             if (balanced) {
-                manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 15000L, 15f, this)
-                if (LocationManager.NETWORK_PROVIDER in providers && LocationManager.GPS_PROVIDER in providers)
-                    main.postDelayed(requestFallback, 90000L)
+                manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 30000L, 20f, this)
+                if (LocationManager.GPS_PROVIDER in providers) main.post(requestFallback)
             }
             val recent = providers.mapNotNull { manager.getLastKnownLocation(it) }
                 .filter { System.currentTimeMillis() - it.time in 0..60000L }
@@ -227,35 +256,29 @@ class TrackingService : Service(), LocationListener {
             if (seconds < (if (balanced) 120 else 40) && meters < noise) return
             if (meters / seconds > 370) return
         }
-        if (balanced && location.provider == LocationManager.NETWORK_PROVIDER) {
-            if (gpsFallback) main.post { if (!paused && trip != null) beginSampling() }
-            main.removeCallbacks(requestFallback)
-            main.postDelayed(requestFallback, 120000L)
-        }
         store.insert(activeUid, activeTrip, share, location)
-        if (!deferred && GpsUploadSync.network(this) == null) {
-            waitingForInternet = true
-            GpsUploadJob.schedule(this, activeUid)
-        }
         lastWrite = location.time
         last = Location(location)
-        if (firstPending && !deferred) runCatching { syncExecutor.execute { runCatching { syncPending() } } }
+        val network = GpsUploadSync.network(this)
+        if (network == null) waitingForInternet = true
+        if (!deferred && network != null && (firstPending || waitingForInternet || GpsUploadSync.remaining(this, activeUid, network) == 0L))
+            runCatching { syncExecutor.execute { runCatching { syncPending() } } }
     }
 
     private fun syncPending() {
         val account = syncingUid ?: return
-        if (deferred || !store.hasPending(account)) return
+        if (deferred || (firstPending && last == null) || !store.hasPending(account)) return
         val capabilities = GpsUploadSync.network(this)
         if (capabilities == null) {
             waitingForInternet = true
             GpsUploadJob.schedule(this, account)
             return
         }
-        val interval = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 300000L else 900000L
         val now = SystemClock.elapsedRealtime()
-        if (now < retryAt || (!firstPending && !waitingForInternet && now - lastSync < interval)) return
-        when (GpsUploadSync.flush(this, account) { syncingUid == account }) {
-            GpsUploadSync.Result.COMPLETE -> { lastSync = now; firstPending = false; waitingForInternet = false; retryAt = 0L }
+        if (now < retryAt || (!firstPending && !waitingForInternet && GpsUploadSync.remaining(this, account, capabilities) > 0L)) return
+        when (GpsUploadSync.flush(this, account, firstPending || waitingForInternet, trip) { syncingUid == account }) {
+            GpsUploadSync.Result.COMPLETE -> { firstPending = false; waitingForInternet = false; retryAt = 0L }
+            GpsUploadSync.Result.WAIT -> { firstPending = false; waitingForInternet = false }
             GpsUploadSync.Result.MORE -> { waitingForInternet = true; retryAt = 0L }
             GpsUploadSync.Result.OFFLINE -> { waitingForInternet = true; retryAt = 0L; GpsUploadJob.schedule(this, account) }
             GpsUploadSync.Result.RETRY -> { waitingForInternet = true; retryAt = now + 30000L; GpsUploadJob.schedule(this, account) }
@@ -264,8 +287,7 @@ class TrackingService : Service(), LocationListener {
     }
 
     override fun onProviderDisabled(provider: String) {
-        if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER) && !manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) stopRecording()
-        else if (trip != null && !paused) beginSampling()
+        if (trip != null && !paused) beginSampling()
     }
     override fun onProviderEnabled(provider: String) { if (trip != null && !paused) beginSampling() }
     @Deprecated("Compatibility with older Android versions")
@@ -275,13 +297,15 @@ class TrackingService : Service(), LocationListener {
         val account = syncingUid
         syncingUid = null
         connectivity.unregisterNetworkCallback(networkCallback)
+        unregisterReceiver(powerChange)
         syncExecutor.shutdownNow()
-        if (account != null) GpsUploadJob.schedule(this, account)
         main.removeCallbacks(requestFallback)
+        stopGpsBurst()
         manager.removeUpdates(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         store.close()
         isRunning = false
+        if (account != null) GpsUploadJob.schedule(this, account)
         super.onDestroy()
     }
 

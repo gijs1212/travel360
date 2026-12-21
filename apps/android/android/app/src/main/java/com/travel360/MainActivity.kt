@@ -31,7 +31,7 @@ class MainActivity : ReactActivity() {
     val uid = state.getString("uid", null) ?: return
     runCatching {
       androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, TrackingService::class.java).setAction(TrackingService.START)
-        .putExtra("trip", trip).putExtra("uid", uid).putExtra("share", state.getBoolean("share", false))
+        .putExtra("restored", true).putExtra("trip", trip).putExtra("uid", uid).putExtra("share", state.getBoolean("share", false))
         .putExtra("deferred", state.getBoolean("deferred", false)).putExtra("paused", state.getBoolean("paused", false)))
     }
   }

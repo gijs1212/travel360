@@ -24,13 +24,13 @@ class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.
 
     data class Batch(val id: String, val trip: String, val share: Boolean, val ids: List<String>, val points: JSONArray)
 
-    fun nextBatch(uid: String): Batch? {
+    fun nextBatch(uid: String, preferredTrip: String? = null): Batch? {
         val db = writableDatabase
         db.beginTransaction()
         try {
             var trip = ""; var share = false; var batchId: String? = null
             val ids = mutableListOf<String>(); val points = JSONArray()
-            db.query("points", arrayOf("trip", "share", "batch"), "uid = ? AND retryAfter <= ?", arrayOf(uid, System.currentTimeMillis().toString()), null, null, "time ASC, id ASC", "1").use { cursor ->
+            db.rawQuery("SELECT trip, share, batch FROM points WHERE uid = ? AND retryAfter <= ? ORDER BY CASE WHEN trip = ? THEN 0 ELSE 1 END, time ASC, id ASC LIMIT 1", arrayOf(uid, System.currentTimeMillis().toString(), preferredTrip ?: "")).use { cursor ->
                 if (!cursor.moveToFirst()) return null
                 trip = cursor.getString(0); share = cursor.getInt(1) != 0; batchId = cursor.getString(2)
             }
