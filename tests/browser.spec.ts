@@ -1618,7 +1618,7 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.8\/Travel360-1\.4\.8\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.9\/Travel360-1\.4\.9\.apk$/u);
 });
 
 
@@ -1706,4 +1706,44 @@ test('eigen reis synchroniseert media en GPS, bewaart herhaalde offline edits en
   await expect(page.getByText('Bijgewerkt op tweede apparaat',{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Nieuwe offline dag',exact:true})).toBeVisible();
   await expect(page.getByAltText('Offline foto')).toHaveAttribute('src',/^blob:/);
+});
+
+
+test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zoekt op naam',async({page})=>{
+  const owner={id:'gps-owner',name:'Eigenaar',email:'gps-owner@example.test',verified:true};
+  const companion={uid:'gps-member',name:'Reisgenoot',role:'companion' as const};
+  const trip:Trip={id:'gps-select',ownerId:owner.id,title:'GPS met reisgenoten',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'active',startDate:'2026-01-01',endDate:'2099-12-31',gpsMode:'android',privacy:'public',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:owner.id,name:owner.name,role:'owner'},companion],days:[]};
+  let viewer=owner.id,selected=owner.id,invite='',gets=0;
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;const method=route.request().method();
+    if(path.endsWith('/account'))return viewer?route.fulfill({json:{...owner,id:viewer,name:viewer===owner.id?owner.name:companion.name}}):route.fulfill({status:401,json:{error:'Log in'}});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/mine'))return route.fulfill({json:viewer===owner.id?[trip]:[]});
+    if(path.endsWith('/trips/gps-select'))return route.fulfill({json:trip});
+    if(path.endsWith('/gps-recorder')){if(method==='PUT')selected=route.request().postDataJSON().uid;else gets++;return route.fulfill({json:{uid:selected,lastUploadAt:Date.now(),nextUploadAt:Date.now()+300000}});}
+    if(path.endsWith('/live-map'))return route.fulfill({json:{positions:[],routes:[],journey:[]}});
+    if(path.endsWith('/invitations')){if(method==='POST'){invite=route.request().postDataJSON().targetUid;return route.fulfill({status:201,json:{code:'test-code'}});}return route.fulfill({json:[]});}
+    if(path.endsWith('/search'))return route.fulfill({json:{trips:[],people:[{uid:'new-traveler',name:'Nieuwe reiziger'}]}});
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/reis/gps-select');
+  const panel=page.getByRole('region',{name:'GPS-opname van de reis'});
+  await expect(panel.getByText('Volgende GPS-upload over')).toBeVisible();
+  await expect(panel.getByText(/0[45]:[0-5][0-9]/)).toBeVisible();
+  await chooseOption(panel.getByRole('combobox',{name:'GPS-reiziger'}),companion.uid);
+  await expect.poll(()=>selected).toBe(companion.uid);
+  await expect(panel.getByText('Reisgenoot stuurt de GPS-route via de Android-app.')).toBeVisible();
+  await page.getByRole('button',{name:'Medereiziger toevoegen'}).click();
+  await page.getByLabel('Zoek een medereiziger').fill('Nieuwe');
+  await page.locator('.invite-traveler').getByRole('button',{name:'Zoeken',exact:true}).click();
+  await page.locator('.invite-traveler').getByRole('button',{name:'Uitnodigen',exact:true}).click();
+  await expect.poll(()=>invite).toBe('new-traveler');
+  viewer=companion.uid;await page.reload();
+  await expect(panel.getByText('Volgende GPS-upload over')).toBeVisible();
+  await expect(panel.getByRole('combobox')).toHaveCount(0);
+  viewer='';await page.reload();
+  await expect(page.getByRole('heading',{name:trip.title})).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  const previous=gets;await page.waitForTimeout(500);expect(gets).toBe(previous);
 });

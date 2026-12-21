@@ -283,6 +283,12 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
             putString("trip", trip)
             putBoolean("paused", shared.getBoolean("paused", false))
             val network=GpsUploadSync.network(context)
+            val owner=shared.getString("uid", null)
+            if(trip!=null&&owner!=null&&network!=null&&!TrackingService.awaitingFirst){
+                putDouble("nextUploadAt", (System.currentTimeMillis()+GpsUploadSync.remaining(context,owner,network)).toDouble())
+                putDouble("lastUploadAt", GpsUploadSync.lastUpload(context,owner).toDouble())
+            }
+            putBoolean("awaitingFirst", TrackingService.awaitingFirst)
             putString("networkType", when {
                 network==null -> "none"
                 network.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"

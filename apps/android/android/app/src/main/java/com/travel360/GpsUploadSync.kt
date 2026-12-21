@@ -8,7 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object GpsUploadSync {
-    enum class Result { COMPLETE, MORE, OFFLINE, RETRY, AUTH, WAIT }
+    enum class Result { COMPLETE, MORE, OFFLINE, RETRY, AUTH, WAIT, UNASSIGNED }
 
     fun network(context: Context): NetworkCapabilities? {
         val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -18,8 +18,9 @@ object GpsUploadSync {
 
     private fun times(context: Context) = context.getSharedPreferences("gps_upload_times", Context.MODE_PRIVATE)
     fun lastUpload(context: Context, uid: String) = times(context).getLong(uid, 0L)
+    fun intervalMinutes(capabilities: NetworkCapabilities) = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 5 else 15
     fun remaining(context: Context, uid: String, capabilities: NetworkCapabilities): Long {
-        val interval = if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 300000L else 900000L
+        val interval = intervalMinutes(capabilities)*60000L
         return (interval - (System.currentTimeMillis() - lastUpload(context, uid)).coerceAtLeast(0L)).coerceAtLeast(0L)
     }
 
@@ -47,11 +48,11 @@ object GpsUploadSync {
                 } finally { identity.disconnect() }
                 repeat(20) {
                     if (!active() || Thread.currentThread().isInterrupted) return Result.RETRY
-                    if (network(context) == null) return Result.OFFLINE
+                    val currentNetwork = network(context) ?: return Result.OFFLINE
                     if (SessionVault(context).read() != token) return Result.AUTH
                     val batch = store.nextBatch(uid, preferredTrip) ?: return Result.COMPLETE
                     val data = JSONObject().put("batchId", batch.id).put("trackId", "android")
-                        .put("share", batch.share).put("points", batch.points)
+                        .put("share", batch.share).put("points", batch.points).put("intervalMinutes", intervalMinutes(currentNetwork))
                     val request = connection("/trips/${batch.trip}/gps", token)
                     try {
                         request.requestMethod = "POST"; request.doOutput = true
@@ -59,7 +60,11 @@ object GpsUploadSync {
                         request.outputStream.use { it.write(data.toString().toByteArray(Charsets.UTF_8)) }
                         when (request.responseCode) {
                             401 -> return Result.AUTH
-                            403, 404, 410 -> { store.deferTrip(uid, batch.trip); return@repeat }
+                            403, 404, 410 -> {
+                                store.deferTrip(uid, batch.trip)
+                                if (batch.trip == preferredTrip && request.responseCode == 403) return Result.UNASSIGNED
+                                return@repeat
+                            }
                             400, 422 -> { store.deferBatch(uid, batch.id); return@repeat }
                             200 -> Unit
                             else -> return Result.RETRY

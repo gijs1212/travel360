@@ -501,12 +501,28 @@ test('gezamenlijke GPS-route publiceert losse veilige trajecten zonder privacyzo
   },{
     id:draftId,date:'2026-07-05',title:'GPS-concept',description:'',published:false,revision:1,routes:[],activities:[],
   }]},owner);
-  const uploadGPS=async(user:StandIn,trackId:string,coordinates:number[][])=>
-    result(path+'/gps','POST',{batchId:trackId,trackId,mode:'walk',share:true,points:coordinates.map((coordinates,index)=>({
+  const recorderPath=path+'/gps-recorder';
+  const stranger=await register('gps-stranger');
+  await result(recorderPath,'GET',undefined,undefined,401);
+  await result(recorderPath,'GET',undefined,stranger,403);
+  equal((await result<{uid:string}>(recorderPath,'GET',undefined,companion)).uid,owner.id);
+  await result(recorderPath,'PUT',{uid:companion.id},companion,403);
+  await result(recorderPath,'PUT',{uid:stranger.id},owner,400);
+  const uploadGPS=async(user:StandIn,trackId:string,coordinates:number[][],status=200,intervalMinutes=5)=>
+    result(path+'/gps','POST',{batchId:trackId,trackId,mode:'walk',share:true,intervalMinutes,points:coordinates.map((coordinates,index)=>({
       id:'point-'+index,coordinates,time:new Date(Date.UTC(2026,6,4,10,0,index*30)).toISOString(),zone:'Europe/Amsterdam',
-    }))},user);
+    }))},user,status);
   await uploadGPS(owner,'main',[[-.003,0],[-.002,0],[.002,0],[.003,0]]);
-  await uploadGPS(companion,'excursion',[[-.003,.0001],[-.002,.0001],[.002,.003],[.003,.003]]);
+  const wifi=await result<{uid:string;lastUploadAt:number;nextUploadAt:number}>(recorderPath,'GET',undefined,companion);
+  equal(wifi.nextUploadAt-wifi.lastUploadAt,300000);
+  await uploadGPS(companion,'not-selected',[[1,1],[1.01,1]],403);
+  equal((await result<{uid:string}>(recorderPath,'PUT',{uid:companion.id},owner)).uid,companion.id);
+  await uploadGPS(owner,'no-longer-selected',[[1,1],[1.01,1]],403);
+  await uploadGPS(companion,'excursion',[[-.003,.0001],[-.002,.0001],[.002,.003],[.003,.003]],200,15);
+  const mobile=await result<{uid:string;lastUploadAt:number;nextUploadAt:number}>(recorderPath,'GET',undefined,owner);
+  equal(mobile.nextUploadAt-mobile.lastUploadAt,900000);
+  await result(recorderPath,'PUT',{uid:owner.id},owner);
+  await uploadGPS(companion,'not-selected-again',[[1,1],[1.01,1]],403);
   const settingsPath=path+'/gps/'+dayId;
   await result(settingsPath,'GET',undefined,undefined,401);
   await result(settingsPath,'GET',undefined,companion,403);

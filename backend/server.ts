@@ -24,7 +24,7 @@ import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,pr
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
 import {tripSlug} from '../packages/links.ts';
-import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,journeyRoutes,type Batch} from './gps.ts';
+import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,journeyRoutes,gpsRecorder,assignGPSRecorder,gpsUploadStatus,recordGPSUpload,type Batch} from './gps.ts';
 import {estimateDayRoute,searchPlaces} from './location-routing.ts';
 import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
@@ -858,8 +858,19 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     const signedIn=actor(account);
     const before=await loadTrip(tripId);
     need(await canSee(before,signedIn.id),404,'Deze reis is niet beschikbaar.');
+    if(action==='gps-recorder'&&!resource&&['GET','PUT'].includes(method??'')){
+      need(tripRole(before,signedIn.id),403,'Alleen reisleden kunnen de GPS-uploadstatus bekijken.');
+      if(method==='PUT'){
+        need(before.ownerId===signedIn.id,403,'Alleen de eigenaar kan de GPS-reiziger kiezen.');
+        const {uid}=await body(req,z.object({uid:id}));
+        need(tripRole(before,uid),400,'Kies een geaccepteerde reisgenoot.');
+        if(await gpsRecorder(before)!==uid)await assignGPSRecorder(before,uid);
+      }
+      return json(res,await gpsUploadStatus(before));
+    }
     if(action==='gps'&&!resource&&method==='POST'){
       need(tripRole(before,signedIn.id),403,'Je bent geen lid van deze reis.');
+      need(await gpsRecorder(before)===signedIn.id,403,'GPS-opname is aan een andere reiziger toegewezen.');
       const {batchId,...input}=await body(req,batchInput);
       input.points=input.points.filter(point=>{
         const date=[...batchDates(before,[point])][0];
@@ -902,6 +913,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
           catch(error){if(!(error instanceof HttpError)||error.status!==409||attempt>=2)throw error;}
         }
       }
+      await recordGPSUpload(before,signedIn.id,input.intervalMinutes);
       return json(res,{ok:true});
     }
     const host=canManage(before,signedIn.id);

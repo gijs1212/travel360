@@ -10,9 +10,28 @@ const gpsPoint=z.object({
   accuracy:z.number().min(0).optional(),altitude:z.number().optional(),speed:z.number().min(0).optional(),
 });
 export const batchInput=z.object({
-  batchId:id,trackId:id.optional(),mode:transport.optional(),share:z.boolean(),points:z.array(gpsPoint).min(1).max(100),
+  batchId:id,trackId:id.optional(),mode:transport.optional(),share:z.boolean(),intervalMinutes:z.union([z.literal(5),z.literal(15)]).optional(),points:z.array(gpsPoint).min(1).max(100),
 });
 export type Batch=Omit<z.infer<typeof batchInput>,'batchId'>;
+// The owner assigns one account to send new GPS batches. Historical tracks stay intact.
+const recorderKey=(tripId:string)=>keyFor(tripId,'gps-recorder');
+const uploadStatusKey=(tripId:string,uid:string)=>keyFor(tripId,uid,'gps-upload-status');
+export async function gpsRecorder(trip:Trip){
+  const saved=(await row<{uid:string}>('settings',recorderKey(trip.id)))?.value.uid;
+  return trip.members.some(member=>member.uid===saved)?saved!:trip.ownerId;
+}
+export async function assignGPSRecorder(trip:Trip,uid:string){
+  await put('settings',recorderKey(trip.id),{uid},{scope:trip.id,actor:trip.ownerId,state:'gps-recorder'});
+}
+export async function gpsUploadStatus(trip:Trip){
+  const uid=await gpsRecorder(trip);
+  const status=(await row<{lastUploadAt:number;nextUploadAt?:number}>('settings',uploadStatusKey(trip.id,uid)))?.value;
+  return {uid,...status};
+}
+export async function recordGPSUpload(trip:Trip,uid:string,intervalMinutes?:number){
+  const lastUploadAt=Date.now();
+  await put('settings',uploadStatusKey(trip.id,uid),{lastUploadAt,nextUploadAt:intervalMinutes?lastUploadAt+intervalMinutes*60000:undefined},{scope:trip.id,actor:uid,state:'gps-upload-status'});
+}
 export const gpsSettingsKey=(tripId:string,dayId:string)=>keyFor(tripId,dayId,'gps-settings');
 type SavedGPS=GPSSettings&{dayId?:string;nextAt?:string};
 const tripDateFormat=(trip:Trip)=>new Intl.DateTimeFormat('sv-SE',{

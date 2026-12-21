@@ -46,13 +46,13 @@ class TrackingService : Service(), LocationListener {
     private val requestFallback = object : Runnable {
         override fun run() {
             if (!balanced || paused || trip == null) return
-            val recent = last?.let { it.accuracy <= 25f && System.currentTimeMillis() - it.time in 0..90000L } == true
+            val recent = last?.let { it.accuracy <= 25f && System.currentTimeMillis() - it.time in 0..30000L } == true
             if (!recent && manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 runCatching { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10000L, 10f, gpsListener) }
                 main.removeCallbacks(stopBurst)
                 main.postDelayed(stopBurst, 45000L)
             }
-            main.postDelayed(this, 120000L)
+            main.postDelayed(this, 60000L)
         }
     }
     private fun stopGpsBurst() {
@@ -116,6 +116,7 @@ class TrackingService : Service(), LocationListener {
                     deferred = false
                     saveState()
                     firstPending = true
+                    awaitingFirst = true
                     retryAt = 0L
                     runCatching { syncExecutor.execute { runCatching { syncPending() } } }
                 }
@@ -149,6 +150,7 @@ class TrackingService : Service(), LocationListener {
                 uid = newUid
                 syncingUid = newUid
                 firstPending = fresh || GpsUploadSync.lastUpload(this, newUid) == 0L
+                awaitingFirst = firstPending
                 deferred = command.getBooleanExtra("deferred", false)
                 waitingForInternet = GpsUploadSync.network(this) == null
                 retryAt = 0L
@@ -183,11 +185,11 @@ class TrackingService : Service(), LocationListener {
                 .filter { manager.isProviderEnabled(it) }
             if (providers.isEmpty()) {
                 manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 30000L, 20f, this)
-                main.postDelayed(requestFallback, 120000L)
+                main.postDelayed(requestFallback, 60000L)
                 return
             }
             if (LocationManager.NETWORK_PROVIDER in providers)
-                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, if (balanced) 60000L else 30000L, if (balanced) 30f else 20f, this)
+                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 30000L, if (balanced) 0f else 20f, this)
             if (LocationManager.GPS_PROVIDER in providers && !balanced)
                 manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 15000L, 10f, this)
             if (balanced) {
@@ -253,7 +255,7 @@ class TrackingService : Service(), LocationListener {
             if (seconds <= 0) return
             val meters = previous.distanceTo(location).toDouble()
             val noise = maxOf(8.0, minOf(50.0, (previous.accuracy + location.accuracy) / 2.0))
-            if (seconds < (if (balanced) 120 else 40) && meters < noise) return
+            if (seconds < (if (balanced) 30 else 40) && meters < noise) return
             if (meters / seconds > 370) return
         }
         store.insert(activeUid, activeTrip, share, location)
@@ -277,11 +279,12 @@ class TrackingService : Service(), LocationListener {
         val now = SystemClock.elapsedRealtime()
         if (now < retryAt || (!firstPending && !waitingForInternet && GpsUploadSync.remaining(this, account, capabilities) > 0L)) return
         when (GpsUploadSync.flush(this, account, firstPending || waitingForInternet, trip) { syncingUid == account }) {
-            GpsUploadSync.Result.COMPLETE -> { firstPending = false; waitingForInternet = false; retryAt = 0L }
-            GpsUploadSync.Result.WAIT -> { firstPending = false; waitingForInternet = false }
+            GpsUploadSync.Result.COMPLETE -> { firstPending = false; awaitingFirst = false; waitingForInternet = false; retryAt = 0L }
+            GpsUploadSync.Result.WAIT -> { firstPending = false; awaitingFirst = false; waitingForInternet = false }
             GpsUploadSync.Result.MORE -> { waitingForInternet = true; retryAt = 0L }
             GpsUploadSync.Result.OFFLINE -> { waitingForInternet = true; retryAt = 0L; GpsUploadJob.schedule(this, account) }
             GpsUploadSync.Result.RETRY -> { waitingForInternet = true; retryAt = now + 30000L; GpsUploadJob.schedule(this, account) }
+            GpsUploadSync.Result.UNASSIGNED -> main.post { if (syncingUid == account) stopRecording() }
             GpsUploadSync.Result.AUTH -> { waitingForInternet = true; retryAt = now + 60000L }
         }
     }
@@ -305,11 +308,14 @@ class TrackingService : Service(), LocationListener {
         stopForeground(STOP_FOREGROUND_REMOVE)
         store.close()
         isRunning = false
+        awaitingFirst = false
         if (account != null) GpsUploadJob.schedule(this, account)
         super.onDestroy()
     }
 
     companion object {
+        @Volatile var awaitingFirst = false
+            private set
         @Volatile var isRunning = false
             private set
         const val MODE = "com.travel360.TRACKING_MODE"

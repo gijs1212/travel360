@@ -19,7 +19,8 @@ import {api,ApiError,assetURL,type Account as AccountData,type Feed} from './api
 import {Comments} from './Comments.tsx';
 import {Account} from './Account.tsx';
 import {Sessions} from './Sessions.tsx';
-import {Invitations} from './Invitations.tsx';
+import {Invitations,InviteTraveler} from './Invitations.tsx';
+import {GPSRecorder,type NativeTracking} from './GPSRecorder.tsx';
 import {UploadQueue} from './UploadQueue.tsx';
 import {ProfileSettings} from './ProfileSettings.tsx';
 import {ProfileView} from './ProfileView.tsx';
@@ -175,9 +176,9 @@ function App(){
   const offlinePreparing=offline||!online;
   const queueUID=account?.id??(offlinePreparing?draftOwner??undefined:undefined);
   const [active,setActive]=useState<Item>();
-  const [nativeTracking,setNativeTracking]=useState<{trip?:string;paused:boolean}>();
+  const [nativeTracking,setNativeTracking]=useState<NativeTracking>();
   useEffect(()=>{
-    const update=(event:Event)=>setNativeTracking((event as CustomEvent<{trip?:string;paused:boolean}>).detail);
+    const update=(event:Event)=>setNativeTracking((event as CustomEvent<NativeTracking>).detail);
     window.addEventListener('travel360-tracking',update);
     return ()=>window.removeEventListener('travel360-tracking',update);
   },[]);
@@ -1000,6 +1001,7 @@ function App(){
             <button className="button outline" aria-expanded={showTV} onClick={()=>{setShowTV(!showTV);setShowWatch(false);}}><Monitor size={17}/> Op tv bekijken</button>
             {(active.local?.origin==='draft'||((!active.local||active.local.origin==='sync')&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,queueUID,permission))))&&<button className="button outline" disabled={!active.local&&pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
             {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account){setShowWatch(!showWatch);setShowTV(false);}else setAuth(true);}}><Users size={17}/> Samen kijken</button>}
+            {!active.local&&permitted(active.trip,account?.id,'invite')&&<button className="button outline" onClick={()=>setMembers(!members)} aria-expanded={members}><Users size={17}/> Medereiziger toevoegen</button>}
             <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(!showMedia)}><Eye size={17}/> Mediaoverzicht</button>
             <ActionMenu label="Meer" trigger={<><MoreHorizontal size={20}/> Meer</>}>
                           {!!highlights.length&&<button onClick={()=>launch([active],highlights,0,true)}><Play size={17}/> Hoogtepunten afspelen</button>}
@@ -1044,6 +1046,7 @@ function App(){
               <button className="button flat small" onClick={()=>{if(window.confirm('Verwijder '+member.name+' uit deze reis?'))void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'DELETE').then(trip=>{setActive({...active,trip});return refreshCloud();}).catch(error=>setProblem(error.message));}}>Verwijderen</button>
               <button className="button flat small" onClick={()=>{if(window.confirm('Draag het eigendom van deze reis over aan '+member.name+'? Je wordt zelf host.'))void api<Trip>('/trips/'+active.trip.id+'/members/'+member.uid,'PUT',{role:'owner'}).then(trip=>{setActive({...active,trip});setNotice('Eigendom overgedragen.');return refreshCloud();}).catch(error=>setProblem(error.message));}}>Eigenaar maken</button></>}
           </div>)}
+            <InviteTraveler tripId={active.trip.id} memberIds={active.trip.members.map(member=>member.uid)} validHours={inviteHours} invited={()=>{refreshInvitations(version=>version+1);setNotice('Reisgenoot uitgenodigd.');}}/>
             <label>Uitnodiging geldig<Select value={inviteHours} onChange={event=>setInviteHours(Number(event.target.value))}><option value={1}>1 uur</option><option value={24}>24 uur</option><option value={168}>7 dagen</option></Select></label>
             <button className="button outline small" onClick={()=>void api<{code:string}>('/trips/'+active.trip.id+'/invitations','POST',{validHours:inviteHours}).then(value=>{setInvite(value.code);refreshInvitations(version=>version+1);setNotice('Uitnodigingslink gemaakt.');}).catch(error=>setProblem(error.message))}>Uitnodigingslink maken</button>
             <form className="inline" onSubmit={event=>{
@@ -1061,7 +1064,8 @@ function App(){
           </div></div>
           {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
-          {!active.local&&active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&dateInTrip(active.trip,localTripDate(active.trip.timeZone))&&active.trip.members.some(member=>member.uid===account?.id)&&nativeAvailable()&&<div className="inline">{nativeTracking?.trip===active.trip.id?<><strong role="status">{nativeTracking.paused?'GPS gepauzeerd':'GPS actief'}</strong><button className="button outline" onClick={()=>nativeAction(nativeTracking.paused?'gps-resume':'gps-pause')}>{nativeTracking.paused?'Hervatten':'Pauzeren'}</button><button className="button outline" onClick={()=>nativeAction('gps-stop')}>GPS stoppen</button></>:<><span role="status">GPS staat niet aan</span><button className="button primary" onClick={()=>nativeAction('gps-start',active.trip.id)}>GPS starten en locatie delen</button></>}</div>}
+          {active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&queueUID&&active.trip.members.some(member=>member.uid===queueUID)&&(!active.local||active.local.origin==='sync'||nativeTracking?.trip===active.trip.id)&&<GPSRecorder key={active.trip.id} trip={active.trip} uid={queueUID} online={!offlinePreparing&&!!account&&active.local?.origin!=='draft'} native={nativeAvailable()} tracking={nativeTracking} action={nativeAction} canStart={dateInTrip(active.trip,localTripDate(active.trip.timeZone))}/>}
+
           {active.local?.origin==='sync'&&!!active.local.journey?.length&&<section className="surface"><h2>Opgeslagen reisroute</h2><Suspense fallback={null}><TimelineMap routes={active.local.journey} online={false}/></Suspense></section>}
           {!active.local&&active.trip.gpsMode==='android'&&<Suspense fallback={<p>Kaart laden…</p>}><LiveTripMap key={active.trip.id} trip={active.trip} styleURL={feed.mapStyle}/></Suspense>}
           <div className="timeline">{active.trip.days.map((day,index)=>{

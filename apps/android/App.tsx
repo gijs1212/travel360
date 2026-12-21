@@ -22,7 +22,7 @@ function Website(){
   useEffect(()=>{
     if(!origin)return;
     let active=true;
-    const publish=()=>void device.trackingState().then((state:{trip?:string;paused:boolean;networkType?:string})=>{
+    const publish=()=>void device.trackingState().then((state:{trip?:string;paused:boolean;networkType?:string;nextUploadAt?:number;lastUploadAt?:number;awaitingFirst?:boolean})=>{
       if(active)web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("travel360-tracking",{detail:'+JSON.stringify(state)+'}));var networkType='+JSON.stringify(state.networkType??'unknown-native')+';if(window.travel360NetworkType!==networkType){window.travel360NetworkType=networkType;window.dispatchEvent(new Event("travel360-network"));}true;');
     }).catch(()=>{});
     publish();const timer=setInterval(publish,2500);
