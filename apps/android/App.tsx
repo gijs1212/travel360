@@ -12,7 +12,7 @@ function Website(){
   const readyTrips=useRef(new Set<string>());
   const source=useMemo(()=>({uri:origin+'/'}),[origin]);
   const insets=useSafeAreaInsets();
-  const insetScript='window.travel360NativeCast=true;document.documentElement.style.setProperty("--native-inset-bottom","'+insets.bottom+'px");true;';
+  const insetScript='window.travel360NativeCast=true;window.travel360NativeUpdater=true;document.documentElement.style.setProperty("--native-inset-bottom","'+insets.bottom+'px");true;';
   useEffect(()=>{web.current?.injectJavaScript(insetScript);},[insetScript]);
   useEffect(()=>{
     const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(offline){setOffline(false);return true;}if(canGoBack.current){web.current?.goBack();return true;}return false;});
@@ -41,6 +41,7 @@ function Website(){
         web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("travel360-cast",{detail:'+JSON.stringify({id:data.id,result,error})+'}));true;');
         return;
       }
+      if(data.type==='check-update'){device.checkUpdate();return;}
       if(data.type==='library'){setOffline(true);return;}
       if(data.type==='logout'){await device.controlTracking('stop');await device.storeSession(null);return;}
       if(data.type==='account'){void device.syncWebSession().then((uid:string)=>device.dayPush(uid,true,true)).catch(()=>{});return;}

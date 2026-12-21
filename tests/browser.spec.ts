@@ -1609,5 +1609,20 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.4\/Travel360-1\.4\.4\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.5\/Travel360-1\.4\.5\.apk$/u);
+});
+
+
+test('Android instellingen openen de ingebouwde updatecontrole',async({page})=>{
+  const messages:string[]=[];
+  await page.exposeFunction('nativeUpdateMessage',(raw:string)=>messages.push(JSON.parse(raw).type));
+  await page.addInitScript(()=>{
+    Object.defineProperty(window,'travel360NativeUpdater',{value:true});
+    Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:(raw:string)=>(window as unknown as {nativeUpdateMessage:(raw:string)=>void}).nativeUpdateMessage(raw)}});
+  });
+  await page.route('**/api/v1/feed',route=>route.fulfill({json:{trips:[],progress:{},configured:true}}));
+  await page.route('**/api/v1/account',route=>route.fulfill({status:401,json:{message:'Niet aangemeld'}}));
+  await page.goto('/instellingen');
+  await page.getByRole('button',{name:'Controleren op updates',exact:true}).click();
+  await expect.poll(()=>messages).toContain('check-update');
 });

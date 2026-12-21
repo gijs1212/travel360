@@ -63,6 +63,8 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         TravelCast.command(activity, action, value, promise)
     }
 
+    @ReactMethod fun checkUpdate() { context.currentActivity?.let { TravelUpdater.check(it, true) } }
+
     @ReactMethod fun apiBase(promise: Promise) = promise.resolve(BuildConfig.TRAVEL_API)
     @ReactMethod fun uuid(promise: Promise) = promise.resolve(UUID.randomUUID().toString())
     @ReactMethod fun session(promise: Promise) = execute(promise) { vault.read() }

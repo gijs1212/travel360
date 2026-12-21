@@ -1063,7 +1063,7 @@ function App(){
               </span>
             </header>
             <div className="settings-grid">
-            <section className="surface preferences"><h2><ArrowDownToLine aria-hidden="true"/> Travel360-app</h2><p>Installeer Travel360 op je Android-telefoon, tablet of Android TV. Eén APK voor alle apparaten.</p><a className="button primary" href={androidAppURL}>Download Android-app (APK)</a></section>
+            <section className="surface preferences"><h2><ArrowDownToLine aria-hidden="true"/> Travel360-app</h2><p>Installeer Travel360 op je Android-telefoon, tablet of Android TV. Eén APK voor alle apparaten.</p>{nativeAvailable()&&(window as Window&{travel360NativeUpdater?:boolean}).travel360NativeUpdater?<button className="button primary" onClick={()=>nativeAction('check-update')}>Controleren op updates</button>:<a className="button primary" href={androidAppURL}>Download Android-app (APK)</a>}</section>
             <section className="surface preferences"><h2><Monitor aria-hidden="true"/> Weergave</h2><label>Thema<Select variant="theme" value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></Select></label>
               <label className="switch"><input type="checkbox" checked={prefs.prefetch} onChange={event=>setPrefs({...prefs,prefetch:event.target.checked})}/> Foto’s in het verhaal vooruit laden</label>
             </section>
