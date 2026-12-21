@@ -78,3 +78,22 @@ export function controlCast(context:CastContext,action:'play'|'pause'|'seek',sec
     else media.pause(new commands.PauseRequest(),resolve,fail);
   });
 }
+
+export const androidCastBridge=()=>window as Window&{travel360NativeCast?:boolean;ReactNativeWebView?:{postMessage:(message:string)=>void}};
+export type CastPosition=NonNullable<ReturnType<typeof castPosition>>;
+export function nativeCast<T=void>(action:string,value=''):Promise<T>{
+  const bridge=androidCastBridge().ReactNativeWebView;
+  if(!bridge)return Promise.reject(new Error('Google Cast is niet beschikbaar.'));
+  return new Promise((resolve,reject)=>{
+    const id=crypto.randomUUID();
+    const timeout=setTimeout(()=>{window.removeEventListener('travel360-cast',receive);reject(new Error('De tv reageert niet.'));},action==='connect'?65000:15000);
+    function receive(event:Event){
+      const response=(event as CustomEvent<{id:string;result:T;error?:string}>).detail;
+      if(response.id!==id)return;
+      clearTimeout(timeout);window.removeEventListener('travel360-cast',receive);
+      if(response.error)reject(new Error(response.error));else resolve(response.result);
+    }
+    window.addEventListener('travel360-cast',receive);
+    bridge.postMessage(JSON.stringify({type:'cast',id,action,value}));
+  });
+}

@@ -4,12 +4,14 @@ import type {Trip} from '../../../packages/domain.ts';
 import type {WatchState} from '../../../packages/story.ts';
 import {api} from './api.ts';
 import {androidAppURL} from './app-download.ts';
-import {castPosition,connectCast,controlCast,loadCastMovie,loadCastSender,type CastContext} from './google-cast.ts';
+import {androidCastBridge,nativeCast,type CastPosition,castPosition,connectCast,controlCast,loadCastMovie,loadCastSender,type CastContext} from './google-cast.ts';
 
 let activeFilm:{token:string;tripId:string}|undefined;
 
 type Pairing={code:string;expiresAt:number;status:'waiting'|'paired'|'connected'|'expired'};
 export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;slideId?:string;join:(state:WatchState)=>void}){
+  const androidApp=!!androidCastBridge().ReactNativeWebView;
+  const native=androidApp&&!!androidCastBridge().travel360NativeCast;
   const [room,setRoom]=useState<WatchState>();
   const [pairing,setPairing]=useState<Pairing>();
   const [castContext,setCastContext]=useState<CastContext>();
@@ -21,19 +23,26 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
   const alive=useRef(true);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
+    if(native){setCastStatus('');return;}
+    if(androidApp){setCastStatus('Installeer de nieuwste Travel360-app voor Chromecast, of verbind direct met een TV-code.');return;}
     let active=true;
     void loadCastSender().then(context=>{
       if(active){setCastContext(context);setCastStatus('');}
     }).catch(error=>{if(active)setCastStatus((error as Error).message);});
     return()=>{active=false;};
-  },[]);
+  },[native,androidApp]);
   useEffect(()=>{
+    if(native){
+      let active=true;
+      const update=()=>{if(activeFilm)void nativeCast<CastPosition|null>('position').then(position=>{if(active)setFilmPosition(position??undefined);}).catch(()=>{});};
+      update();const timer=setInterval(update,1000);return()=>{active=false;clearInterval(timer);};
+    }
     if(!castContext)return;
     const update=()=>setFilmPosition(activeFilm&&castContext.getCurrentSession()?castPosition(castContext):undefined);
     update();
     const timer=setInterval(update,1000);
     return()=>clearInterval(timer);
-  },[castContext]);
+  },[castContext,native]);
   const path=room?'/watch/'+room.id+'/tv':undefined;
   useEffect(()=>{
     if(!path||!pairing||pairing.status==='connected'||pairing.status==='expired')return;
@@ -49,29 +58,34 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
     return()=>{active=false;clearInterval(timer);};
   },[path,pairing?.status]);
   async function cast(){
-    if(!castContext)return;
+    if(!castContext&&!native)return;
     setCasting(true);setError('');setCastStatus('');
     let token:string|undefined;
     try{
-      const session=await connectCast(castContext);
+      const session=native?(await nativeCast('connect'),undefined):await connectCast(castContext!);
       if(activeFilm){await api('/tv/movie/'+activeFilm.token,'DELETE');activeFilm=undefined;}
       setCastStatus('Reisfilm voorbereiden… Dit kan even duren.');
       const film=await api<{token:string;url:string}>('/tv/movie','POST',{tripId:trip.id});
       token=film.token;
-      await loadCastMovie(session,film.url);
+      if(native)await nativeCast('load',new URL(film.url,location.origin).href);
+      else await loadCastMovie(session!,film.url);
       activeFilm={token,tripId:trip.id};
-      if(alive.current){setCastStatus('Reisfilm wordt op de televisie afgespeeld.');setFilmPosition(castPosition(castContext));}
+      if(alive.current){setCastStatus('Reisfilm wordt op de televisie afgespeeld.');setFilmPosition(native?(await nativeCast<CastPosition|null>('position'))??undefined:castPosition(castContext!));}
     }catch(error){
       if(token)void api('/tv/movie/'+token,'DELETE').catch(()=>{});
       if(alive.current){setCastStatus('');setError(error instanceof Error?error.message:'Google Cast is geannuleerd of niet beschikbaar.');}
     }finally{if(alive.current)setCasting(false);}
   }
   async function stopCast(){
-    if(!castContext)return;
-    castContext.endCurrentSession(true);
+    if(!castContext&&!native)return;
+    try{if(native)await nativeCast('stop');else castContext!.endCurrentSession(true);}
+    catch(error){setError((error as Error).message);return;}
     const film=activeFilm;
     activeFilm=undefined;setFilmPosition(undefined);setCastStatus('');
     if(film)await api('/tv/movie/'+film.token,'DELETE').catch(()=>{});
+  }
+  function control(action:'play'|'pause'|'seek',seconds=0){
+    return (native?nativeCast(action,String(seconds)):controlCast(castContext!,action,seconds)).catch(error=>setError(error.message));
   }
   async function create(){
     setBusy(true);setError('');
@@ -97,13 +111,13 @@ export function TvPairing({trip,roomId,slideId,join}:{trip:Trip;roomId?:string;s
     <h3>1. Chromecast / Google Cast</h3>
     <p>Speel een reisfilm af op een Cast-apparaat. Pauzeren en doorspoelen werken. Foto’s en 360°-media worden als film weergegeven. Maximaal 12 minuten en 80 media-items.</p>
     <div className="inline">
-      <button type="button" className="button primary" disabled={busy||casting||!castContext} onClick={()=>void cast()}><Cast size={18}/> Cast reisfilm</button>
-      {activeFilm&&castContext&&<button type="button" className="button outline" onClick={()=>void stopCast()}>Cast stoppen</button>}
+      <button type="button" className="button primary" disabled={busy||casting||(!castContext&&!native)} onClick={()=>void cast()}><Cast size={18}/> Cast reisfilm</button>
+      {activeFilm&&(castContext||native)&&<button type="button" className="button outline" onClick={()=>void stopCast()}>Cast stoppen</button>}
     </div>
     {castStatus&&<p role="status">{castStatus}</p>}
-    {filmPosition&&castContext&&<div className="inline">
-      <button type="button" className="button outline" onClick={()=>void controlCast(castContext,filmPosition.paused?'play':'pause').catch(error=>setError(error.message))}>{filmPosition.paused?'Hervatten':'Pauzeren'}</button>
-      {filmPosition.duration>0&&<label>Filmpositie<input aria-label="Filmpositie" type="range" min={0} max={filmPosition.duration} value={Math.min(filmPosition.seconds,filmPosition.duration)} onChange={event=>void controlCast(castContext,'seek',Number(event.target.value)).catch(error=>setError(error.message))}/></label>}
+    {filmPosition&&(castContext||native)&&<div className="inline">
+      <button type="button" className="button outline" onClick={()=>void control(filmPosition.paused?'play':'pause')}>{filmPosition.paused?'Hervatten':'Pauzeren'}</button>
+      {filmPosition.duration>0&&<label>Filmpositie<input aria-label="Filmpositie" type="range" min={0} max={filmPosition.duration} value={Math.min(filmPosition.seconds,filmPosition.duration)} onChange={event=>void control('seek',Number(event.target.value))}/></label>}
     </div>}
     </div>
     <div className="tv-choice">

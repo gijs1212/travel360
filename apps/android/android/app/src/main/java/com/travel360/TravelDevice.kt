@@ -57,6 +57,12 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
         }
     }
 
+    @ReactMethod fun cast(action: String, value: String, promise: Promise) {
+        val activity = context.currentActivity as? androidx.fragment.app.FragmentActivity
+        if (activity == null) { promise.reject("CAST", "Open Travel360 opnieuw."); return }
+        TravelCast.command(activity, action, value, promise)
+    }
+
     @ReactMethod fun apiBase(promise: Promise) = promise.resolve(BuildConfig.TRAVEL_API)
     @ReactMethod fun uuid(promise: Promise) = promise.resolve(UUID.randomUUID().toString())
     @ReactMethod fun session(promise: Promise) = execute(promise) { vault.read() }

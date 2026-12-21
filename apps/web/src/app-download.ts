@@ -1,1 +1,1 @@
-export const androidAppURL='https://github.com/gijs1212/travel360/releases/download/v1.4.2/Travel360-1.4.2.apk';
+export const androidAppURL='https://github.com/gijs1212/travel360/releases/download/v1.4.3/Travel360-1.4.3.apk';

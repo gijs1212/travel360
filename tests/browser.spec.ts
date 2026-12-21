@@ -1566,8 +1566,45 @@ test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',asy
   expect(messages.find(message=>message.type==='gps-start-pending')?.trip).toMatch(/^[a-z0-9-]{36}$/u);
 });
 
+test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({page})=>{
+  const account={id:'cast-owner',name:'Reiziger',email:'cast@example.test',verified:true};
+  const trip:Trip={id:'cast-trip',ownerId:account.id,title:'Cast reis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[]};
+  const commands:string[]=[];
+  await page.exposeFunction('castMessage',(raw:string)=>{const message=JSON.parse(raw);if(message.type==='cast')commands.push(message.action);});
+  await page.addInitScript(()=>{
+    Object.defineProperty(window,'travel360NativeCast',{value:true});
+    Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:(raw:string)=>{
+      (window as unknown as {castMessage:(raw:string)=>void}).castMessage(raw);
+      const message=JSON.parse(raw);
+      if(message.type==='cast')window.dispatchEvent(new CustomEvent('travel360-cast',{detail:{id:message.id,result:message.action==='position'?{paused:false,seconds:2,duration:30}:null}}));
+    }}});
+  });
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/cast-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/tv/movie'))return route.fulfill({json:{token:'test-token',url:'/api/v1/tv/movie/test-token.mp4'}});
+    if(path.endsWith('/tv/movie/test-token'))return route.fulfill({json:{ok:true}});
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:/Cast reis/}).click();
+  await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
+  await page.getByRole('button',{name:'Cast reisfilm'}).click();
+  await expect(page.getByText('Reisfilm wordt op de televisie afgespeeld.')).toBeVisible();
+  await expect.poll(()=>commands).toContain('load');
+  expect(commands.slice(0,2)).toEqual(['connect','load']);
+  await page.getByRole('button',{name:'Pauzeren',exact:true}).click();
+  await expect.poll(()=>commands).toContain('pause');
+  await page.getByRole('button',{name:'Cast stoppen',exact:true}).click();
+  await expect.poll(()=>commands).toContain('stop');
+  await expect(page.getByRole('button',{name:'Tv-code maken'})).toBeEnabled();
+});
+
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.2\/Travel360-1\.4\.2\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.3\/Travel360-1\.4\.3\.apk$/u);
 });
