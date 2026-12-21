@@ -1,19 +1,21 @@
 import {useEffect,useRef,useState} from 'react';
 import {Map,Marker,NavigationControl,LngLatBounds,type GeoJSONSource} from 'maplibre-gl';
 import {defaultMapStyle} from '../../../packages/maps.ts';
-import {api} from './api.ts';
+import {api,ApiError} from './api.ts';
 import type {Trip} from '../../../packages/domain.ts';
 import 'maplibre-gl/dist/maplibre-gl.css';
+type LiveMap={positions:Position[];routes:[number,number][][]};
 type Position={uid:string;name:string;coordinates:[number,number];time:string};
 export function LiveTripMap({trip,styleURL}:{trip:Trip;styleURL?:string}){
   const [positions,setPositions]=useState<Position[]>([]),[loaded,setLoaded]=useState(false),[mapReady,setMapReady]=useState(false),[mapFailed,setMapFailed]=useState(false);
   const element=useRef<HTMLDivElement>(null),map=useRef<Map|null>(null),markers=useRef<Marker[]>([]),fitted=useRef(false);
-  const routes=trip.days.flatMap(day=>day.routes).map(route=>route.points);
+  const [snapshot,setSnapshot]=useState<LiveMap>();
+  const routes=snapshot?.routes??trip.days.flatMap(day=>day.routes).map(route=>route.points);
   const geometry={type:'FeatureCollection' as const,features:routes.map(points=>({type:'Feature' as const,properties:{},geometry:{type:'LineString' as const,coordinates:points}}))};
   useEffect(()=>{
     let active=true;
-    async function refresh(){try{const next=await api<Position[]>('/trips/'+trip.id+'/live-locations');if(active){setPositions(next);setLoaded(true);}}catch{if(active){setPositions([]);setLoaded(true);}}}
-    void refresh();const timer=setInterval(()=>{if(!document.hidden)void refresh();},60000);return()=>{active=false;clearInterval(timer);};
+    async function refresh(){if(!navigator.onLine)return;try{const next=await api<LiveMap>('/trips/'+trip.id+'/live-map');if(active){setSnapshot(next);setPositions(next.positions);setLoaded(true);}}catch(error){if(active){setLoaded(true);if(error instanceof ApiError&&[401,403,404].includes(error.status)){setSnapshot({routes:[],positions:[]});setPositions([]);}}}}
+    void refresh();const timer=setInterval(()=>{if(!document.hidden)void refresh();},15000);window.addEventListener('online',refresh);return()=>{active=false;clearInterval(timer);window.removeEventListener('online',refresh);};
   },[trip.id]);
   useEffect(()=>{
     if(!element.current)return;
@@ -24,7 +26,7 @@ export function LiveTripMap({trip,styleURL}:{trip:Trip;styleURL?:string}){
     return()=>{instance.remove();map.current=null;fitted.current=false;};
   },[trip.id,styleURL]);
   useEffect(()=>{
-    const instance=map.current;if(!instance||!instance.isStyleLoaded())return;
+    const instance=map.current;if(!instance||!instance.getSource('journey'))return;
     (instance.getSource('journey') as GeoJSONSource|undefined)?.setData(geometry);
     markers.current.forEach(marker=>marker.remove());markers.current=positions.map(position=>{
       const marker=document.createElement('span');marker.className='live-map-marker';marker.textContent=position.name.slice(0,1).toUpperCase();marker.title=position.name+' · '+new Date(position.time).toLocaleString('nl-NL');
@@ -32,6 +34,6 @@ export function LiveTripMap({trip,styleURL}:{trip:Trip;styleURL?:string}){
     });
     const coordinates=[...routes.flat(),...positions.map(position=>position.coordinates)];
     if(!fitted.current&&coordinates.length){const bounds=new LngLatBounds();coordinates.forEach(point=>bounds.extend(point));instance.fitBounds(bounds,{padding:48,maxZoom:12,duration:0});fitted.current=true;}
-  },[mapReady,loaded,positions,trip.days]);
-  return <section className="surface live-trip-map"><h2>Waar zijn de reizigers?</h2>{mapFailed?<p>Kaart niet beschikbaar op dit apparaat.</p>:<div ref={element} className="live-map"/>}{positions.length?<div className="inline">{positions.map(position=><button type="button" className="button outline small" key={position.uid} onClick={()=>map.current?.flyTo({center:position.coordinates,zoom:12})}>{position.name} · {new Date(position.time).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'})}</button>)}</div>:<p className="muted">Er zijn nog geen gedeelde locaties.</p>}</section>;
+  },[mapReady,loaded,positions,trip.days,snapshot]);
+  return <section className="surface live-trip-map"><h2>Route en laatste locaties</h2>{mapFailed?<p>Kaart niet beschikbaar op dit apparaat.</p>:<div ref={element} className="live-map"/>}{positions.length?<div className="inline">{positions.map(position=><button type="button" className="button outline small" key={position.uid} onClick={()=>map.current?.flyTo({center:position.coordinates,zoom:12})}>{position.name} · {new Date(position.time).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'})}</button>)}</div>:<p className="muted">Er zijn nog geen gedeelde locaties.</p>}</section>;
 }

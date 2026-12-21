@@ -24,7 +24,7 @@ export function batchDates(trip:Trip,points:Batch['points']){
 }
 
 export const tripBatches=(tripId:string)=>listAll<Batch>('gps',{scope:tripId,state:'raw'});
-export async function dayTracks(trip:Trip,day:Day,batches?:Awaited<ReturnType<typeof tripBatches>>){
+export async function dayTracks(trip:Trip,day:Pick<Day,'date'>,batches?:Awaited<ReturnType<typeof tripBatches>>){
   const rows=batches??await tripBatches(trip.id);
   const format=tripDateFormat(trip);
   const memberIds=new Set(trip.members.map(member=>member.uid));
@@ -133,4 +133,13 @@ export async function livePositions(trip:Trip,visibleDays:Set<string>,viewer?:st
     positions.push({uid:member.uid,name:member.name,coordinates:point.coordinates,time:point.time});
   }
   return positions;
+}
+
+export async function unlinkedOwnRoutes(trip:Trip,viewer:string|undefined){
+  if(!viewer||!trip.members.some(member=>member.uid===viewer))return [];
+  const batches=(await tripBatches(trip.id)).filter(batch=>batch.actor===viewer&&batch.value.share);
+  const dates=new Set(batches.flatMap(batch=>[...batchDates(trip,batch.value.points)]));
+  const existing=new Set(trip.days.map(day=>day.date));
+  const segments=await Promise.all([...dates].filter(date=>!existing.has(date)).sort().map(async date=>sharedSegments(await dayTracks(trip,{date},batches),undefined,[]).map(segment=>segment.points)));
+  return segments.flat();
 }

@@ -1339,6 +1339,7 @@ test('samen kijken en tv-stream met zescijferige code, privémedia en bediening'
     if(!await page.getByRole('button',{name:'Cast reisfilm'}).isVisible())
       await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
     await page.getByRole('button',{name:'Cast reisfilm'}).click();
+    await page.getByRole('button',{name:'Stream film starten'}).click({timeout:120000});
     await expect(page.getByText('Reisfilm wordt op de televisie afgespeeld.')).toBeVisible({timeout:60000});
     expect(streamedUrl).toContain('/api/v1/tv/movie/');
     const movieHead=await tvContext.request.head(streamedUrl);
@@ -1572,7 +1573,8 @@ test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',asy
 test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({page})=>{
   const account={id:'cast-owner',name:'Reiziger',email:'cast@example.test',verified:true};
   const trip:Trip={id:'cast-trip',ownerId:account.id,title:'Cast reis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[]};
-  const commands:string[]=[];
+  const commands:string[]=[];let polls=0;
+  await page.setViewportSize({width:320,height:740});
   await page.exposeFunction('castMessage',(raw:string)=>{const message=JSON.parse(raw);if(message.type==='cast')commands.push(message.action);});
   await page.addInitScript(()=>{
     Object.defineProperty(window,'travel360NativeCast',{value:true});
@@ -1587,7 +1589,8 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
     if(path.endsWith('/account'))return route.fulfill({json:account});
     if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
     if(path.endsWith('/trips/cast-trip'))return route.fulfill({json:trip});
-    if(path.endsWith('/tv/movie'))return route.fulfill({json:{token:'test-token',url:'/api/v1/tv/movie/test-token.mp4'}});
+    if(path.endsWith('/tv/movie-jobs'))return route.fulfill({json:{id:'test-job'}});
+    if(path.endsWith('/tv/movie-jobs/test-job'))return route.fulfill({json:++polls<2?{state:'preparing',completed:1,total:3,phase:'rendering'}:{state:'ready',completed:3,total:3,phase:'finalizing',film:{token:'test-token',url:'/api/v1/tv/movie/test-token.mp4'}}});
     if(path.endsWith('/tv/movie/test-token'))return route.fulfill({json:{ok:true}});
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
@@ -1596,6 +1599,12 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
   await page.getByRole('button',{name:/Cast reis/}).click();
   await page.getByRole('button',{name:'Op tv bekijken',exact:true}).click();
   await page.getByRole('button',{name:'Cast reisfilm'}).click();
+  await expect(page.getByText(/1 van 3 media-items/)).toBeVisible();
+  expect(commands).toEqual([]);
+  await expect(page.getByRole('button',{name:'Stream film starten'})).toBeVisible();
+  expect(commands).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByRole('button',{name:'Stream film starten'}).click();
   await expect(page.getByText('Reisfilm wordt op de televisie afgespeeld.')).toBeVisible();
   await expect.poll(()=>commands).toContain('load');
   expect(commands.slice(0,2)).toEqual(['connect','load']);

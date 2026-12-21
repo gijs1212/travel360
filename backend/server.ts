@@ -19,12 +19,12 @@ import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile
 import {bytes,originalBucket,playbackBucket,receive,serve,serveLogical} from './media.ts';
 import {exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
 import {adminAudit,adminUploads,adminUsers,adminSummary,changeUserStatus,retryUpload} from './admin.ts';
-import {exportMovie,prepareCastMovie,stopCastMovie,streamCastMovie} from './movie.ts';
+import {exportMovie,prepareCastMovie,stopCastMovie,streamCastMovie,startMovieJob,movieJobStatus,cancelMovieJob} from './movie.ts';
 import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,privacyRequest,purgeAccount,relations,saveProfile} from './profiles.ts';
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
 import {tripSlug} from '../packages/links.ts';
-import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,type Batch} from './gps.ts';
+import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,unlinkedOwnRoutes,type Batch} from './gps.ts';
 import {estimateDayRoute,searchPlaces} from './location-routing.ts';
 import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
@@ -487,6 +487,12 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
   }
   if(group==='tv'){
+    if(second==='movie-jobs'&&!action&&method==='POST'){
+      const signedIn=actor(account);const {tripId}=await body(req,z.object({tripId:id}));
+      return json(res,startMovieJob(await loadTrip(tripId),signedIn),202);
+    }
+    if(second==='movie-jobs'&&action&&method==='GET')return json(res,await movieJobStatus(action,actor(account)));
+    if(second==='movie-jobs'&&action&&method==='DELETE'){await cancelMovieJob(action,actor(account));return json(res,{ok:true});}
     if(second==='movie'&&method==='POST'){
       const signedIn=actor(account);
       const {tripId}=await body(req,z.object({tripId:id}));
@@ -718,12 +724,13 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       }
       return json(res,current);
     }
-    if(action==='live-locations'&&method==='GET'){
+    if((action==='live-locations'||action==='live-map')&&method==='GET'){
       const visible=await readable(tripId,account?.id);
       const full=await loadTrip(tripId);
       const positions=await livePositions(full,new Set(visible.days.map(day=>day.id)),account?.id);
       const allowed=[];
       for(const position of positions)if(!account||position.uid===account.id||!await blocked(account.id,position.uid))allowed.push(position);
+      if(action==='live-map')return json(res,{positions:allowed,routes:[...visible.days.flatMap(day=>day.routes.map(route=>route.points)),...await unlinkedOwnRoutes(full,account?.id)]});
       return json(res,allowed);
     }
     if(action==='assets'&&resource&&method==='GET'){
