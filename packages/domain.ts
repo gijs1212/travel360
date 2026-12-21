@@ -109,6 +109,7 @@ export function changeGPSMode(trip:Trip,mode:Trip['gpsMode']):Trip{
 
 
 export function recordsGPSOnDate(trip:Trip,date:string){
+  if(trip.gpsMode==='android')return true;
   const days=trip.days.filter(day=>day.date===date);
   return days.length?days.some(day=>dayGPSMode(trip,day)==='android'):dayGPSMode(trip,{})==='android';
 }

@@ -43,6 +43,8 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   const base={tripId:trip.id,dayId:day.id};
   const items=day.activities.flatMap(activity=>activity.media);
   const slides:Slide[]=[{...base,id:day.id+':cover',kind:'cover',title:'Dag '+dayNumber,subtitle:[day.title,day.location].filter(Boolean).join(' · '),...cover(items,day.coverId)}];
+  const description=day.description;
+  paginate(description,budget).forEach((text,index)=>slides.push({...base,id:day.id+':text:'+index,kind:'text',title:day.title,text}));
   const waypoints=manualWaypoints(day);
   if(day.routes.length||waypoints?.length) slides.push({...base,id:day.id+':route',kind:'route',title:day.title,routes:day.routes,waypoints});
   if(dayGPSMode(trip,day)==='photos'){
@@ -52,7 +54,6 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   function addText(key:string,title:string,text:string,activityId?:string){
     paginate(text,budget).forEach((page,index)=>slides.push({...base,id:key+':text:'+index,kind:'text',title,text:page,activityId}));
   }
-  addText(day.id,day.title,day.description);
   for(const activity of day.activities){
     if(!activity.dayMedia)addText(activity.id,activity.title,[activity.location?.name?'Locatie: '+activity.location.name:'',activity.description].filter(Boolean).join(' — '),activity.id);
     for(const asset of activity.media.filter(item=>item.status==='ready')){
@@ -61,7 +62,7 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   }
   return slides;
 }
-export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:Progress):Slide[] {
+export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:Progress,journey?:Route[]):Slide[] {
   const days=trip.days.flatMap((day,index)=>{
     if(selectedDays && !selectedDays.has(day.id)) return [];
     const slides=daySlides(trip,day,index+1,budget);
@@ -73,7 +74,13 @@ export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:P
   if(selectedDays && !days.length) return [];
   const coverDays=selectedDays?trip.days.filter(day=>selectedDays.has(day.id)):trip.days;
   const assets=[...(trip.coverAsset?[trip.coverAsset]:[]),...coverDays.flatMap(day=>day.activities.flatMap(activity=>activity.media))];
-  return [{id:trip.id+':cover',tripId:trip.id,kind:'cover',title:trip.title,subtitle:trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · '),...cover(assets,trip.coverAsset?.id??trip.coverId)},...days];
+  const intro:Slide[]=[{id:trip.id+':cover',tripId:trip.id,kind:'cover',title:trip.title,subtitle:trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · '),...cover(assets,trip.coverAsset?.id??trip.coverId)}];
+  if(!selectedDays){
+    paginate(trip.description,budget).forEach((text,index)=>intro.push({id:trip.id+':text:'+index,tripId:trip.id,kind:'text',title:trip.title,text}));
+    const routes=journey??trip.days.flatMap(day=>day.routes);
+    if(routes.length)intro.push({id:trip.id+':journey-route',tripId:trip.id,kind:'route',title:'De hele reis',routes});
+  }
+  return [...intro,...days];
 }
 export function unseenStory(trips:Trip[],progress:Progress,budget=430):Slide[] {
   return [...trips].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id)).flatMap(trip=>{

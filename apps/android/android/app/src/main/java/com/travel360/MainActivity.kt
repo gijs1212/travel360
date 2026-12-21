@@ -23,6 +23,19 @@ class MainActivity : ReactActivity() {
   }
 
 
+  override fun onResume() {
+    super.onResume()
+    if (TrackingService.isRunning || checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+    val state = getSharedPreferences(TrackingService.PREFS, MODE_PRIVATE)
+    val trip = state.getString("trip", null) ?: return
+    val uid = state.getString("uid", null) ?: return
+    runCatching {
+      androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, TrackingService::class.java).setAction(TrackingService.START)
+        .putExtra("trip", trip).putExtra("uid", uid).putExtra("share", state.getBoolean("share", false))
+        .putExtra("deferred", state.getBoolean("deferred", false)).putExtra("paused", state.getBoolean("paused", false)))
+    }
+  }
+
   /**
    * Returns the name of the main component registered from JavaScript. This is used to schedule
    * rendering of the component.

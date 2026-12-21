@@ -1618,7 +1618,7 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.5\/Travel360-1\.4\.5\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.6\/Travel360-1\.4\.6\.apk$/u);
 });
 
 

@@ -112,34 +112,44 @@ export async function publishDelayedGPS(){
   }
 }
 
-export async function livePositions(trip:Trip,visibleDays:Set<string>,viewer?:string,now=Date.now()){
+export async function livePositions(trip:Trip,now=Date.now()){
   const batches=await tripBatches(trip.id);
   const format=tripDateFormat(trip);
   const positions:{uid:string;name:string;coordinates:[number,number];time:string}[]=[];
   for(const member of trip.members){
     const samples=batches.filter(batch=>batch.actor===member.uid).flatMap(batch=>batch.value.points.map(point=>({...point,share:batch.value.share}))).sort((a,b)=>Date.parse(b.time)-Date.parse(a.time));
     if(!samples[0]?.share)continue;
-    const day=trip.days.find(day=>day.date===format.format(new Date(samples[0].time)));
-    if(!day){
-      if(viewer===member.uid)positions.push({uid:member.uid,name:member.name,coordinates:samples[0].coordinates,time:samples[0].time});
-      continue;
-    }
-    if(!visibleDays.has(day.id))continue;
-    const settings=await dayGPSSettings(trip.id,day.id);
-    const zones=settings?.zones??[];
+    const date=format.format(new Date(samples[0].time));
+    const daySettings=await Promise.all(trip.days.filter(day=>day.date===date).map(day=>dayGPSSettings(trip.id,day.id)));
+    const zones=daySettings.flatMap(settings=>settings?.zones??[]);
+    const delay=Math.max(trip.gpsDelayMinutes??0,...daySettings.map(settings=>settings?.delayMinutes??0));
     if(privateLeg(samples[0].coordinates,samples[0].coordinates,zones,samples[0].accuracy??0))continue;
-    const point=samples.find(sample=>sample.share&&format.format(new Date(sample.time))===day.date&&Date.parse(sample.time)<=now-Math.max(trip.gpsDelayMinutes??0,settings?.delayMinutes??0)*60000);
+    const point=samples.find(sample=>sample.share&&format.format(new Date(sample.time))===date&&Date.parse(sample.time)<=now-delay*60000);
     if(!point||privateLeg(point.coordinates,point.coordinates,zones,point.accuracy??0))continue;
     positions.push({uid:member.uid,name:member.name,coordinates:point.coordinates,time:point.time});
   }
   return positions;
 }
 
-export async function unlinkedOwnRoutes(trip:Trip,viewer:string|undefined){
-  if(!viewer||!trip.members.some(member=>member.uid===viewer))return [];
-  const batches=(await tripBatches(trip.id)).filter(batch=>batch.actor===viewer&&batch.value.share);
-  const dates=new Set(batches.flatMap(batch=>[...batchDates(trip,batch.value.points)]));
-  const existing=new Set(trip.days.map(day=>day.date));
-  const segments=await Promise.all([...dates].filter(date=>!existing.has(date)).sort().map(async date=>sharedSegments(await dayTracks(trip,{date},batches),undefined,[]).map(segment=>segment.points)));
-  return segments.flat();
+// The trip route is independent of the existence or publication of journal days.
+// Share only authorised participant tracks and apply all date-specific privacy restrictions.
+export async function journeyRoutes(trip:Trip,visible:Trip,allowed?:Set<string>,now=Date.now()):Promise<Day['routes']>{
+  const allBatches=(await tripBatches(trip.id)).filter(batch=>batch.value.share);
+  const batches=allBatches.filter(batch=>!allowed||allowed.has(batch.actor));
+  const dates=new Set([...visible.days.map(day=>day.date),...batches.flatMap(batch=>[...batchDates(trip,batch.value.points)])]);
+  const result:Day['routes']=[];
+  const match=await getRoadNetwork();
+  for(const date of [...dates].sort()){
+    const settings=await Promise.all(trip.days.filter(day=>day.date===date).map(day=>dayGPSSettings(trip.id,day.id)));
+    const zones=settings.flatMap(value=>value?.zones??[]);
+    const delay=Math.max(trip.gpsDelayMinutes??0,...settings.map(value=>value?.delayMinutes??0));
+    const tracks=await dayTracks(trip,{date},batches);
+    const due=dueGPS(tracks,delay,now);
+    const segments=sharedSegments(due.tracks,undefined,zones);
+    const existing=visible.days.filter(day=>day.date===date).flatMap(day=>day.routes);
+    if(!tracks.length){result.push(...existing.filter(value=>!isGPSRoute(value)||!allBatches.some(batch=>batchDates(trip,batch.value.points).has(date))));continue;}
+    result.push(...existing.filter(value=>!isGPSRoute(value)));
+    for(const [index,segment] of segments.entries()){const geometry=match?.(segment.points,segment.mode,(a,b)=>!privateLeg(a,b,zones))??{points:segment.points};result.push(route.parse({id:'gps-'+keyFor(trip.id,date,String(index)).slice(0,30),mode:segment.mode,...geometry,excursion:segment.excursion,source:'recorded'}));}
+  }
+  return result;
 }

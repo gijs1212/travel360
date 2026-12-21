@@ -41,8 +41,8 @@ test('reismatrix beschermt privé, vrienden en concepten',()=>{
   equal(forViewer(base,'companion').days.length,2);
 });
 test('verhaalvolgorde behoudt ieder media-item en slaat lege dia’s over',()=>{
-  const queue=story(journey());
-  deepEqual(queue.map(slide=>slide.kind),['cover','cover','route','text','text','asset','asset','asset','asset','cover']);
+  const queue=story({...journey(),description:'De volledige reis'});
+  deepEqual(queue.map(slide=>slide.kind),['cover','text','route','cover','text','route','text','asset','asset','asset','asset','cover']);
   deepEqual(queue.filter(slide=>slide.kind==='asset').map(slide=>slide.asset.type),['photo','video','photo360','video360']);
   equal(new Set(queue.map(slide=>slide.id)).size,queue.length);
 });
@@ -52,8 +52,8 @@ test('handmatig gekozen locaties springen in volgorde, ook als de geschatte rout
   const coordinates:[number,number][]=[[-21.9,64],[-21.8,64.1],[-21.7,64.2]];
   const manual={places:['Haven','Centrum','Hotel'],coordinates,mode:'car' as const};
   const item={...day,manualRoute:manual,routes:[{...day.routes[0],source:'estimated' as const,points:[coordinates[0],[-21.85,64.05] as [number,number],...coordinates.slice(1)]}]};
-  const slide=story({...base,days:[item]}).find(slide=>slide.kind==='route');
-  ok(slide);
+  const slide=story({...base,days:[item]}).find(slide=>slide.kind==='route'&&slide.dayId===day.id);
+  ok(slide?.kind==='route');
   deepEqual(slide.waypoints?.map(stop=>stop.point),coordinates);
   deepEqual([0,.2,.34,.65,.67,1].map(progress=>waypointIndex(3,progress)),[0,0,1,1,2,2]);
   const single=story({...base,days:[{...item,routes:[],manualRoute:{...manual,places:['Haven'],coordinates:[coordinates[0]]}}]}).find(slide=>slide.kind==='route');

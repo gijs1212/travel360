@@ -576,20 +576,19 @@ function App(){
     if(!slides.length)return;
     setPlaying({slides,lookup:new Map(lookup.map(item=>[item.trip.id,item])),start,local:lookup.every(item=>!!item.local),preview,tv});
   }
-  function playTrip(item:Item,dayId?:string,tv=false){
+  async function playTrip(item:Item,dayId?:string,tv=false){
     const budget=tv?430:window.innerWidth<500?220:430;
-    const queue=story(item.trip,budget,dayId?new Set([dayId]):undefined);
-    const progress=item.local?localProgress:feed.progress;
-    let resume=0;
-    for(const day of item.trip.days){
-      const value=progress[progressKey(item.trip.id,day.id)];
-      const target=queue.findIndex(slide=>slide.dayId===day.id&&slide.id===value?.last&&!value.completed.includes(slide.id));
-      if(target>=0){resume=target;break;}
+    let journey:Trip['days'][number]['routes']|undefined;
+    if(!dayId&&!item.local&&item.trip.gpsMode==='android'&&navigator.onLine){
+      try{journey=(await api<{journey:Trip['days'][number]['routes']}>('/trips/'+item.trip.id+'/live-map')).journey;}catch{}
     }
-    launch([item],queue,dayId?0:resume,false,tv);
+    const queue=story(item.trip,budget,dayId?new Set([dayId]):undefined,undefined,journey);
+    launch([item],queue,0,false,tv);
   }
-  function joinWatch(item:Item,state:WatchState,receiver=false){
-    const slides=story(forViewer(item.trip),togetherTextBudget);
+  async function joinWatch(item:Item,state:WatchState,receiver=false){
+    let journey:Trip['days'][number]['routes']|undefined;
+    if(item.trip.gpsMode==='android')try{journey=(await api<{journey:Trip['days'][number]['routes']}>('/trips/'+item.trip.id+'/live-map?preview=visitor')).journey;}catch{}
+    const slides=story(forViewer(item.trip),togetherTextBudget,undefined,undefined,journey);
     const index=slides.findIndex(slide=>slide.id===state.slideId);
     setPlaying({slides,lookup:new Map([[item.trip.id,item]]),start:Math.max(0,index),local:false,tv:receiver,watch:{id:state.id,leader:!receiver&&account?.id===state.leader,paused:state.paused}});
   }

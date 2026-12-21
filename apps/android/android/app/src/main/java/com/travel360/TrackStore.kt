@@ -11,14 +11,15 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
 
-class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.db", null, 2) {
+class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE points (id TEXT PRIMARY KEY, uid TEXT NOT NULL, trip TEXT NOT NULL, share INTEGER NOT NULL, time INTEGER NOT NULL, payload TEXT NOT NULL, batch TEXT)")
+        db.execSQL("CREATE TABLE points (id TEXT PRIMARY KEY, uid TEXT NOT NULL, trip TEXT NOT NULL, share INTEGER NOT NULL, time INTEGER NOT NULL, payload TEXT NOT NULL, batch TEXT, retryAfter INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX points_account_time ON points(uid, time)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE points ADD COLUMN batch TEXT")
+        if (oldVersion < 3) db.execSQL("ALTER TABLE points ADD COLUMN retryAfter INTEGER NOT NULL DEFAULT 0")
     }
 
     data class Batch(val id: String, val trip: String, val share: Boolean, val ids: List<String>, val points: JSONArray)
@@ -29,13 +30,13 @@ class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.
         try {
             var trip = ""; var share = false; var batchId: String? = null
             val ids = mutableListOf<String>(); val points = JSONArray()
-            db.query("points", arrayOf("trip", "share", "batch"), "uid = ?", arrayOf(uid), null, null, "time ASC, id ASC", "1").use { cursor ->
+            db.query("points", arrayOf("trip", "share", "batch"), "uid = ? AND retryAfter <= ?", arrayOf(uid, System.currentTimeMillis().toString()), null, null, "time ASC, id ASC", "1").use { cursor ->
                 if (!cursor.moveToFirst()) return null
                 trip = cursor.getString(0); share = cursor.getInt(1) != 0; batchId = cursor.getString(2)
             }
             val existing = batchId
-            val where = if (existing == null) "uid = ? AND trip = ? AND share = ? AND batch IS NULL" else "uid = ? AND batch = ?"
-            val args = if (existing == null) arrayOf(uid, trip, if (share) "1" else "0") else arrayOf(uid, existing)
+            val where = if (existing == null) "uid = ? AND trip = ? AND share = ? AND batch IS NULL AND retryAfter <= ?" else "uid = ? AND batch = ?"
+            val args = if (existing == null) arrayOf(uid, trip, if (share) "1" else "0", System.currentTimeMillis().toString()) else arrayOf(uid, existing)
             db.query("points", arrayOf("id", "payload"), where, args, null, null, "time ASC, id ASC", "100").use { cursor ->
                 while (cursor.moveToNext()) { ids.add(cursor.getString(0)); points.put(JSONObject(cursor.getString(1))) }
             }
@@ -50,8 +51,16 @@ class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.
         } finally { db.endTransaction() }
     }
 
-    fun hasPending(uid: String): Boolean = readableDatabase.query("points", arrayOf("id"), "uid = ?", arrayOf(uid), null, null, null, "1").use { it.moveToFirst() }
+    fun hasPending(uid: String): Boolean = readableDatabase.query("points", arrayOf("id"), "uid = ? AND retryAfter <= ?", arrayOf(uid, System.currentTimeMillis().toString()), null, null, null, "1").use { it.moveToFirst() }
 
+
+    fun deferTrip(uid: String, trip: String) {
+        writableDatabase.update("points", ContentValues().apply { put("retryAfter", System.currentTimeMillis() + 3600000L) }, "uid = ? AND trip = ?", arrayOf(uid, trip))
+    }
+
+    fun deferBatch(uid: String, batch: String) {
+        writableDatabase.update("points", ContentValues().apply { put("retryAfter", System.currentTimeMillis() + 3600000L) }, "uid = ? AND batch = ?", arrayOf(uid, batch))
+    }
 
     fun insert(uid: String, trip: String, share: Boolean, location: Location) {
         val id = UUID.randomUUID().toString()

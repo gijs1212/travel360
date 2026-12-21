@@ -24,7 +24,7 @@ import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,pr
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
 import {tripSlug} from '../packages/links.ts';
-import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,unlinkedOwnRoutes,type Batch} from './gps.ts';
+import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,journeyRoutes,type Batch} from './gps.ts';
 import {estimateDayRoute,searchPlaces} from './location-routing.ts';
 import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
@@ -522,7 +522,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       if(second==='watch')return json(res,connection.watch);
       const trip=forViewer(await decorate(connection.trip));
       const mapStyle=process.env.MAP_STYLE_URL;
-      return json(res,{status:'connected',watch:connection.watch,trip,mapStyle:mapStyle?.startsWith('https://')?mapStyle:defaultMapStyle});
+      return json(res,{status:'connected',watch:connection.watch,trip,journey:await journeyRoutes(connection.trip,trip),mapStyle:mapStyle?.startsWith('https://')?mapStyle:defaultMapStyle});
     }
   }
   if(group==='watch'){
@@ -533,7 +533,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const {tripId,slideId}=await body(req,z.object({tripId:id,slideId:z.string().max(100).optional()}));
       const trip=await readable(tripId,viewer.id);
       need(canManage(trip,viewer.id)&&trip.published,403,'Een host kan voor een gepubliceerde reis een kijksessie starten.');
-      const slides=visibleStory(trip);
+      const slides=story(forViewer(trip),togetherTextBudget,undefined,undefined,await journeyRoutes(trip,forViewer(trip)));
       need(slides.some(slide=>slide.dayId),409,'Publiceer minstens één reisdag voordat je samen kijkt.');
       const roomId='w'+randomBytes(18).toString('base64url');
       const value={id:roomId,tripId,leader:viewer.id,slideId:slides.find(slide=>slide.id===slideId)?.id??slides[0].id,paused:true,seconds:0,fraction:0,durationMs:null,updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString()};
@@ -560,7 +560,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         return json(res,{ok:true});
       }
       const input=await body(req,z.object({slideId:z.string().max(100),paused:z.boolean(),seconds:z.number().min(0).max(10800),fraction:z.number().min(0).max(1).optional(),durationMs:z.number().min(1).max(600000).nullable().optional(),camera:z.object({yaw:z.number().min(-2*Math.PI).max(2*Math.PI),pitch:z.number().min(-1.48).max(1.48)}).nullable().optional()}));
-      need(visibleStory(trip).some(slide=>slide.id===input.slideId),404,'Deze dia is niet meer beschikbaar.');
+      need(visibleStory(trip).some(slide=>slide.id===input.slideId)||(input.slideId===trip.id+':journey-route'&&(await journeyRoutes(trip,forViewer(trip))).length>0),404,'Deze dia is niet meer beschikbaar.');
       const updated={...entry.value,...input,updatedAt:new Date().toISOString()};
       await update('settings',entry.$id,updated,{scope:trip.id,actor:viewer.id,state:'watch'});
       return json(res,updated);
@@ -727,10 +727,14 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     if((action==='live-locations'||action==='live-map')&&method==='GET'){
       const visible=await readable(tripId,account?.id);
       const full=await loadTrip(tripId);
-      const positions=await livePositions(full,new Set(visible.days.map(day=>day.id)),account?.id);
+      const positions=await livePositions(full);
       const allowed=[];
       for(const position of positions)if(!account||position.uid===account.id||!await blocked(account.id,position.uid))allowed.push(position);
-      if(action==='live-map')return json(res,{positions:allowed,routes:[...visible.days.flatMap(day=>day.routes.map(route=>route.points)),...await unlinkedOwnRoutes(full,account?.id)]});
+      if(action==='live-map'){
+        const members=new Set<string>();for(const member of full.members)if(!account||member.uid===account.id||!await blocked(account.id,member.uid))members.add(member.uid);
+        const journey=await journeyRoutes(full,url.searchParams.get('preview')==='visitor'?forViewer(full):visible,members);
+        return json(res,{positions:allowed,routes:journey.map(route=>route.points),journey});
+      }
       return json(res,allowed);
     }
     if(action==='assets'&&resource&&method==='GET'){

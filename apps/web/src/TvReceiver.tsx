@@ -5,7 +5,7 @@ import {defaults,story,togetherTextBudget,type WatchState} from '../../../packag
 import type {Trip} from '../../../packages/domain.ts';
 
 const Story=lazy(()=>import('./Story.tsx').then(module=>({default:module.Story})));
-type State={status:'unpaired'|'paired'}|{status:'connected';watch:WatchState;trip:Trip;mapStyle?:string};
+type State={status:'unpaired'|'paired'}|{status:'connected';watch:WatchState;trip:Trip;journey?:Trip['days'][number]['routes'];mapStyle?:string};
 const nothing=()=>{};
 const source=async(tripId:string,assetId:string)=>'/api/v1/tv/trips/'+tripId+'/assets/'+assetId;
 export function TvReceiver(){
@@ -41,7 +41,7 @@ export function TvReceiver(){
     finally{setBusy(false);}
   }
   if(state.status==='connected'){
-    const slides=story(state.trip,togetherTextBudget);
+    const slides=story(state.trip,togetherTextBudget,undefined,undefined,state.journey);
     const start=Math.max(0,slides.findIndex(slide=>slide.id===state.watch.slideId));
     return <div className="tv-receiver"><Suspense fallback={<p>Reis laden…</p>}><Story slides={slides} source={source} mapStyle={state.mapStyle} online settings={settings} change={setSettings} close={disconnect} complete={nothing} position={nothing} start={start} tv watch={{id:state.watch.id,leader:false,paused:state.watch.paused,receiver:true}}/></Suspense></div>;
   }

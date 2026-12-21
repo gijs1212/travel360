@@ -49,8 +49,13 @@ object GpsUploadSync {
                         request.requestMethod = "POST"; request.doOutput = true
                         request.setRequestProperty("Content-Type", "application/json")
                         request.outputStream.use { it.write(data.toString().toByteArray(Charsets.UTF_8)) }
-                        if (request.responseCode == 401 || request.responseCode == 403) return Result.AUTH
-                        if (request.responseCode != 200) return Result.RETRY
+                        when (request.responseCode) {
+                            401 -> return Result.AUTH
+                            403, 404, 410 -> { store.deferTrip(uid, batch.trip); return@repeat }
+                            400, 422 -> { store.deferBatch(uid, batch.id); return@repeat }
+                            200 -> Unit
+                            else -> return Result.RETRY
+                        }
                         store.confirm(uid, batch.ids)
                     } finally { request.disconnect() }
                 }

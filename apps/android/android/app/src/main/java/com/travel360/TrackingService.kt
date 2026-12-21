@@ -64,6 +64,7 @@ class TrackingService : Service(), LocationListener {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         manager = getSystemService(LocationManager::class.java)
         store = TrackStore(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
@@ -280,10 +281,13 @@ class TrackingService : Service(), LocationListener {
         manager.removeUpdates(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         store.close()
+        isRunning = false
         super.onDestroy()
     }
 
     companion object {
+        @Volatile var isRunning = false
+            private set
         const val MODE = "com.travel360.TRACKING_MODE"
         const val START = "com.travel360.START_TRACKING"
         const val PAUSE = "com.travel360.PAUSE_TRACKING"
