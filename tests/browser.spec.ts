@@ -199,12 +199,16 @@ test('het voorblad opent beide eigen volglijsten en een toegankelijk profiel',as
   });
   await page.goto('/');
   await page.getByRole('button',{name:'1 Volgend',exact:true}).click();
-  const following=page.getByRole('dialog',{name:'Volgend'});
+  const following=page.getByRole('region',{name:'Volgend'});
   await expect(following.getByText('Afgeschermd profiel')).toBeVisible();
   await expect(following.getByRole('button',{name:'Afgeschermd profiel'})).toHaveCount(0);
-  await following.getByRole('button',{name:'Lijst sluiten'}).click();
+  await page.getByRole('button',{name:'1 Volgend',exact:true}).click();
+  await expect(following).toHaveCount(0);
+  const inbox=page.getByRole('button',{name:'Meldingen',exact:true});
+  await inbox.click();await expect(page.getByRole('region',{name:'Meldingen'})).toBeVisible();
+  await inbox.click();await expect(page.getByRole('region',{name:'Meldingen'})).toHaveCount(0);
   await page.getByRole('button',{name:'1 Volgers',exact:true}).click();
-  await page.getByRole('dialog',{name:'Volgers'}).getByRole('button',{name:'Travel360 Testteam'}).click();
+  await page.getByRole('region',{name:'Volgers'}).getByRole('button',{name:'Travel360 Testteam'}).click();
   await expect(page).toHaveURL(/\/profiel\/team-demo$/);
   await expect(page.getByRole('heading',{name:'Travel360 Testteam'})).toBeVisible();
   await page.reload();
@@ -351,6 +355,10 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByLabel('Reisnaam').fill('Reis langs de Wadden');
   await page.getByLabel('Bestemming').fill('Texel');
   await page.getByLabel('Bestemming').press('Enter');
+  await expect(page.getByRole('button',{name:'Texel',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Locatie zoeken'}).click();
+  await expect(page.getByRole('button',{name:'Texel',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Locatie zoeken'}).click();
   await page.getByRole('button',{name:'Texel',exact:true}).click();
   const type=page.getByRole('combobox',{name:'Soort reis',exact:true});
   const date=page.getByLabel('Startdatum',{exact:true});
@@ -442,7 +450,16 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByRole('button',{name:'Verhaal afspelen'}).click();
   await expect(page.getByRole('dialog',{name:'Verhaalspeler'})).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('heading',{name:'Reis langs de Wadden'})).toBeVisible();
-  await page.getByRole('button',{name:'Timer',exact:true}).click();
+  await page.setViewportSize({width:390,height:667});
+  const next=page.getByRole('button',{name:'Volgende dia',exact:true});
+  const original=await next.boundingBox();
+  await page.evaluate(()=>document.documentElement.style.setProperty('--native-inset-bottom','24px'));
+  await expect.poll(async()=>{const rect=await next.boundingBox();return original!.y-rect!.y;}).toBeGreaterThanOrEqual(28);
+  await expect.poll(async()=>{const rect=await next.boundingBox();return 667-rect!.y-rect!.height;}).toBeGreaterThanOrEqual(50);
+  const timer=page.getByRole('button',{name:'Timer',exact:true});
+  await timer.click();await expect(timer).toHaveAttribute('aria-expanded','true');
+  await timer.click();await expect(timer).toHaveAttribute('aria-expanded','false');
+  await timer.click();
   await page.getByLabel('Automatisch afspelen').uncheck();
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Volgende dia',exact:true}).click();
@@ -1186,6 +1203,8 @@ test('Texel-demo toont drie dagen, ronde foto’s en tekst, en een veilige GPS-p
   const split=gps.getByRole('button',{name:'GPS-segment splitsen'}).first();
   await split.click();
   await chooseOption(gps.getByLabel('Vervoer na splitsing'),'bike');
+  await gps.getByRole('button',{name:'GPS-preview sluiten'}).click();
+  await expect(gps.getByRole('heading',{name:'GPS-route voor bezoekers'})).toHaveCount(0);
   await gps.getByRole('button',{name:'GPS-preview openen'}).click();
   await expect(gps.getByText(/Privacyzones schermen/)).toBeVisible();
   await expect(gps.getByText(/Open de preview opnieuw/)).toBeHidden();
@@ -1618,7 +1637,7 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.9\/Travel360-1\.4\.9\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.10\/Travel360-1\.4\.10\.apk$/u);
 });
 
 
@@ -1730,14 +1749,27 @@ test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zo
   await page.goto('/reis/gps-select');
   const panel=page.getByRole('region',{name:'GPS-opname van de reis'});
   await expect(panel.getByText('Volgende GPS-upload over')).toBeVisible();
+  for(const trigger of [page.getByRole('button',{name:'Meer',exact:true}),page.getByRole('button',{name:'Mijn account',exact:true}),panel.getByRole('combobox',{name:'GPS-reiziger'})]){
+    await trigger.click();await expect(trigger).toHaveAttribute('aria-expanded','true');
+    await trigger.click();await expect(trigger).toHaveAttribute('aria-expanded','false');
+    await expect.poll(()=>page.locator(':popover-open').count()).toBe(0);
+  }
   await expect(panel.getByText(/0[45]:[0-5][0-9]/)).toBeVisible();
   await chooseOption(panel.getByRole('combobox',{name:'GPS-reiziger'}),companion.uid);
   await expect.poll(()=>selected).toBe(companion.uid);
   await expect(panel.getByText('Reisgenoot stuurt de GPS-route via de Android-app.')).toBeVisible();
+  for(const [name,selector] of [['Samen kijken','[aria-label="Samen kijken"]'],['Op tv bekijken','.tv-options'],['Mediaoverzicht','.trip-media'],['Medereiziger toevoegen','.members-panel']]){
+    const trigger=page.getByRole('button',{name,exact:true});
+    const section=page.locator(selector).filter({visible:true});
+    await trigger.click();await expect(trigger).toHaveAttribute('aria-expanded','true');await expect(section).toBeVisible();
+    await trigger.click();await expect(trigger).toHaveAttribute('aria-expanded','false');await expect(section).toHaveCount(0);
+  }
   await page.getByRole('button',{name:'Medereiziger toevoegen'}).click();
   await page.getByLabel('E-mailadres medereiziger').fill('onbekend@example.test');
   await page.locator('.invite-traveler').getByRole('button',{name:'Zoeken',exact:true}).click();
   await expect(page.getByText('Geen beschikbare medereiziger gevonden.')).toBeVisible();
+  await page.locator('.invite-traveler').getByRole('button',{name:'Zoeken',exact:true}).click();
+  await expect(page.getByText('Geen beschikbare medereiziger gevonden.')).toHaveCount(0);
   await page.getByLabel('E-mailadres medereiziger').fill('Nieuwe@example.test');
   await page.locator('.invite-traveler').getByRole('button',{name:'Zoeken',exact:true}).click();
   await page.locator('.invite-traveler').getByRole('button',{name:'Uitnodigen',exact:true}).click();

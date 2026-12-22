@@ -50,7 +50,7 @@ export function AdminOperations({tab}:{tab:'users'|'tasks'|'audit'}){
       <form className="inline" onSubmit={event=>{event.preventDefault();void load();}}><label>Gebruiker zoeken<input value={query} onChange={event=>setQuery(event.target.value)} maxLength={128}/></label><button className="button outline" disabled={busy}>Zoeken</button></form>
       {!canManage&&!busy&&<p>Voor het wijzigen van accounts moet de beheerverbinding met Appwrite zijn ingesteld.</p>}
       {users.map(user=><div className="person" key={user.id}><span>{user.name}{canManage&&' · '+(user.admin?'Beheerder':user.enabled?'Actief':'Uitgeschakeld')+' · '+(user.verified?'Geverifieerd':'Verificatie open')}</span>
-        {canManage&&!user.admin&&<button className="button outline small" onClick={()=>setPending(user)} disabled={busy}>{user.enabled?'Uitschakelen':'Activeren'}</button>}</div>)}
+        {canManage&&!user.admin&&<button className="button outline small" aria-expanded={pending?.id===user.id} onClick={()=>setPending(current=>current?.id===user.id?undefined:user)} disabled={busy}>{user.enabled?'Uitschakelen':'Activeren'}</button>}</div>)}
       {pending&&<form className="surface" onSubmit={event=>{
         event.preventDefault();const reason=new FormData(event.currentTarget).get('reason');
         void request<User>('/admin/users/'+pending.id,'PATCH',{reason,enabled:!pending.enabled}).then(user=>{if(user){setUsers(current=>current.map(item=>item.id===user.id?user:item));setPending(undefined);}});

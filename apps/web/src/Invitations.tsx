@@ -35,6 +35,7 @@ export function InviteTraveler({tripId,memberIds,validHours,invited}:{tripId:str
   const [busy,setBusy]=useState(false);
   async function search(){
     if(!query.trim())return;
+    if(searched){setPeople([]);setSearched(false);return;}
     setBusy(true);setError('');setPeople([]);setSearched(false);
     try{const result=await api<{people:typeof people}>('/trips/'+tripId+'/invitations/lookup','POST',{email:query.trim()});setPeople(result.people.filter(person=>!person.blocked&&!memberIds.includes(person.uid)));setSearched(true);}
     catch(error){setError((error as Error).message);}
@@ -46,5 +47,5 @@ export function InviteTraveler({tripId,memberIds,validHours,invited}:{tripId:str
     catch(error){setError((error as Error).message);}
     finally{setBusy(false);}
   }
-  return <div className="invite-traveler"><form className="inline" onSubmit={event=>{event.preventDefault();void search();}}><label>E-mailadres medereiziger<input type="email" autoComplete="off" required disabled={busy} value={query} onChange={event=>{setQuery(event.target.value);setPeople([]);setSearched(false);setError('');}} placeholder="naam@voorbeeld.nl"/></label><button className="button outline small" disabled={busy||!query.trim()}>Zoeken</button></form>{people.map(person=><div className="person" key={person.uid}><strong>{person.name}</strong><button className="button outline small" disabled={busy} onClick={()=>void invite(person.uid)}>Uitnodigen</button></div>)}{searched&&!people.length&&<p role="status">Geen beschikbare medereiziger gevonden.</p>}{error&&<p className="error" role="alert">{error}</p>}</div>;
+  return <div className="invite-traveler"><form className="inline" onSubmit={event=>{event.preventDefault();void search();}}><label>E-mailadres medereiziger<input type="email" autoComplete="off" required disabled={busy} value={query} onChange={event=>{setQuery(event.target.value);setPeople([]);setSearched(false);setError('');}} placeholder="naam@voorbeeld.nl"/></label><button className="button outline small" aria-expanded={searched} disabled={busy||!query.trim()}>Zoeken</button></form>{people.map(person=><div className="person" key={person.uid}><strong>{person.name}</strong><button className="button outline small" disabled={busy} onClick={()=>void invite(person.uid)}>Uitnodigen</button></div>)}{searched&&!people.length&&<p role="status">Geen beschikbare medereiziger gevonden.</p>}{error&&<p className="error" role="alert">{error}</p>}</div>;
 }

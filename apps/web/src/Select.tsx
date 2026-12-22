@@ -53,7 +53,7 @@ export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLS
   function show(){
     const field=select.current,menu=popup.current;
     if(!field||!menu||!menu.showPopover||field.matches(':disabled')||field.multiple)return false;
-    if(open){close();return true;}
+    if(menu.matches(':popover-open')){close();return true;}
     const options=Array.from(field.options, (option,index)=>({index,value:option.value,label:option.label,disabled:option.disabled||!!option.closest('optgroup:disabled')}));
     if(!options.length)return false;
     setChoices(options);setSelected(field.selectedIndex);setCursor(field.selectedIndex>=0?field.selectedIndex:options.findIndex(option=>!option.disabled));
@@ -110,7 +110,7 @@ export function Select({children,className, ...props}:SelectHTMLAttributes<HTMLS
   return <span className="select-shell" data-open={open}>
     <select {...selectProps} className={className} ref={select} hidden={custom} aria-hidden={custom||undefined} tabIndex={custom?-1:selectProps.tabIndex}
       onChange={event=>{readField();selectProps.onChange?.(event);}}>{children}</select>
-    {custom?<button type="button" ref={trigger} className="select-trigger" role="combobox" aria-label={label} aria-describedby={selectProps['aria-describedby']} aria-expanded={open} aria-haspopup="listbox" aria-controls={open?id:undefined} disabled={selectProps.disabled} data-value={value}
+    {custom?<button type="button" ref={trigger} className="select-trigger" role="combobox" aria-label={label} aria-describedby={selectProps['aria-describedby']} aria-expanded={open} aria-haspopup="listbox" aria-controls={open?id:undefined} popoverTarget={id} disabled={selectProps.disabled} data-value={value}
       onClick={event=>{event.preventDefault();event.stopPropagation();show();}}
       onKeyDown={event=>{if(['Enter',' ','ArrowDown','ArrowUp'].includes(event.key)&&show()){event.preventDefault();event.stopPropagation();}}}>
       <span>{display}</span><ChevronDown className="select-chevron" size={17} aria-hidden="true"/>

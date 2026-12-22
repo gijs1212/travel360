@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {AccessibilityInfo,AppState,Image,Modal,Pressable,requireNativeComponent,StyleSheet,Text,View,type ViewProps} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Camera,GeoJSONSource,Layer,Map as MapView} from '@maplibre/maplibre-react-native';
 import {defaultRotationSpeed,duration,rotationSpeeds,type Settings,type Slide} from '../../packages/story';
 import {defaultMapStyle} from '../../packages/maps';
@@ -49,6 +50,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
   slides:Slide[];resolve:(tripId:string,id:string)=>string|undefined;token?:string;mapStyle?:string;settings:Settings;change:(next:Settings)=>void;
   close:()=>void;progress:(slide:Slide,done:boolean)=>void;initial?:number;
 }){
+  const insets=useSafeAreaInsets();
   const [index,setIndex]=useState(initial);
   const [ready,setReady]=useState(false);
   const [videoEnded,setVideoEnded]=useState(false);
@@ -112,7 +114,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
 
   return <Modal visible animationType="fade" onRequestClose={close} statusBarTranslucent={false}><View style={styles.shell}>
     <View style={styles.toolbar}><Key label="Sluiten" value="×" onPress={close}/><View accessibilityRole="progressbar" accessibilityLabel="Verhaalvoortgang" style={styles.progress}><View style={[styles.fill,{width:`${Math.min(100,(index+1)/slides.length*100)}%`}]}/></View>
-      <Key label="Hoofdstukken" value="☷" onPress={()=>{setChapters(!chapters);setMenu(false);}}/><Key label="Timer" value="◷" onPress={()=>{setMenu(!menu);setChapters(false);}}/></View>
+      <Key label="Hoofdstukken" value="☷" onPress={()=>{setChapters(value=>!value);setMenu(false);}}/><Key label="Timer" value="◷" onPress={()=>{setMenu(value=>!value);setChapters(false);}}/></View>
     {menu&&<View style={styles.options}><Option label={'Automatisch afspelen: '+(settings.autoplay?'aan':'uit')} onPress={()=>change({...settings,autoplay:!settings.autoplay})}/>
       <View style={styles.toolbar}><Key label="Kortere fotoduur" value="−" onPress={()=>change({...settings,photoSeconds:Math.max(2,settings.photoSeconds-1)})}/><Text style={styles.text}>{settings.photoSeconds} seconden</Text><Key label="Langere fotoduur" value="+" onPress={()=>change({...settings,photoSeconds:Math.min(60,settings.photoSeconds+1)})}/></View>
       <Text style={styles.text}>Draaisnelheid 360°-foto’s</Text>
@@ -142,7 +144,7 @@ export function NativePlayer({slides,resolve,token,mapStyle,settings,change,clos
           {!error&&!ready&&<Text accessibilityLabel="Laden" style={styles.loading}>•</Text>}
         </>}
     </View>
-    {!finished&&<View style={styles.controls}>
+    {!finished&&<View style={[styles.controls,{paddingBottom:Math.max(28,insets.bottom+18)}]}>
       <Key label="Vorige dia" value="‹" onPress={()=>index>0&&go(index-1)}/>
       <Key label={paused?'Hervatten':'Pauzeren'} value={paused?'▶':'Ⅱ'} onPress={()=>setPaused(!paused)}/>
       <Key label="Volgende dia" value="›" onPress={()=>go(index+1,true)}/>

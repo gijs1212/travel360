@@ -65,7 +65,7 @@ export function GPSSettings({tripId,dayId,saved}:{tripId:string;dayId:string;sav
       <p>Bij 0 minuten verschijnt het GPS-spoor direct. Met vertraging wordt ieder punt pas na die tijd zichtbaar.</p>
       <div className="inline">
         <button type="button" className="button outline small" disabled={settings.zones.length>=10} onClick={()=>setSettings({...settings,zones:[...settings.zones,{center:[NaN,NaN],radius:150}]})}>Zone toevoegen</button>
-        <button type="button" className="button outline small" onClick={()=>void submit('preview')}>GPS-preview openen</button>
+        <button type="button" className="button outline small" aria-expanded={!!preview} onClick={()=>{if(preview)setPreview(undefined);else void submit('preview');}}>{preview?'GPS-preview sluiten':'GPS-preview openen'}</button>
         <button type="button" className="button primary small" onClick={()=>void submit('save')}>Instellingen opslaan</button>
       </div>
       {busy&&<p role="status">GPS-route berekenen…</p>}

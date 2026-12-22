@@ -7,7 +7,7 @@ export function ActionMenu({label,trigger,children,className='button outline'}:{
   const [open,setOpen]=useState(false);
   const id=useId();
   function hide(restore=false){
-    menu.current?.hidePopover?.();
+    if(menu.current?.hidePopover&&menu.current.matches(':popover-open'))menu.current.hidePopover();
     setOpen(false);
     if(restore)button.current?.focus({preventScroll:true});
   }
@@ -22,7 +22,7 @@ export function ActionMenu({label,trigger,children,className='button outline'}:{
   function toggle(){
     const anchor=button.current, panel=menu.current;
     if(!anchor||!panel)return;
-    if(open){hide();return;}
+    if(typeof panel.showPopover==='function'?panel.matches(':popover-open'):open){hide();return;}
     const rect=anchor.getBoundingClientRect();
     const width=Math.min(320,window.innerWidth-24);
     const below=window.innerHeight-rect.bottom-12,above=rect.top-12;
@@ -33,7 +33,7 @@ export function ActionMenu({label,trigger,children,className='button outline'}:{
     requestAnimationFrame(()=>panel.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true}));
   }
   return <div className="action-menu" data-open={open}>
-    <button ref={button} className={className} aria-label={label} aria-expanded={open} aria-controls={id} onClick={toggle}>{trigger}{className!=='avatar'&&<ChevronDown size={15} className="action-chevron"/>}</button>
+    <button ref={button} className={className} aria-label={label} aria-expanded={open} aria-controls={id} popoverTarget={id} onClick={event=>{event.preventDefault();toggle();}}>{trigger}{className!=='avatar'&&<ChevronDown size={15} className="action-chevron"/>}</button>
     <div ref={menu} id={id} className="action-panel" popover="auto" aria-label={label} onToggle={event=>setOpen((event.nativeEvent as ToggleEvent).newState==='open')}
       onClick={event=>{if((event.target as HTMLElement).closest('button')){hide(true);}}}
       onKeyDown={event=>{

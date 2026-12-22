@@ -446,7 +446,7 @@ function App(){
   const filtered=myTrips.filter(item=>(filter==='all'||item.trip.status===filter));
   const resetDetail=useCallback(()=>{
     setActive(undefined);setThread(undefined);setShowMedia(false);setShowWatch(false);setShowTV(false);setTVReceiver(false);setMembers(false);setRouteDay('');setGPSDay('');setCloudExport(undefined);
-    setInvite('');setProblem('');setHistoryOpen(false);setConnectionKind(undefined);setProfileUID(undefined);setProfileEditing(false);
+    setInvite('');setProblem('');setHistoryOpen(false);setInboxOpen(false);setConnectionKind(undefined);setProfileUID(undefined);setProfileEditing(false);
   },[]);
   const navigate=useCallback((next:Page,replace=false)=>{
     navigation.current++;
@@ -966,7 +966,7 @@ function App(){
         <div className="inline top-actions">
           <button className="icon-btn desktop-action" onClick={()=>navigate('search')} aria-label="Zoeken" title="Zoeken"><Search size={19}/></button>
           <button className="icon-btn desktop-action" onClick={()=>navigate('settings')} aria-label="Instellingen" title="Instellingen"><Settings size={18}/></button>
-          {account&&<button className="icon-btn inbox-trigger" onClick={()=>setInboxOpen(true)} aria-label="Meldingen" title="Meldingen"><Bell size={18}/>{unread>0&&!quiet&&<span className="unread-badge">{unread}</span>}</button>}
+          {account&&<button className="icon-btn inbox-trigger" onClick={()=>setInboxOpen(value=>!value)} aria-expanded={inboxOpen} aria-label="Meldingen" title="Meldingen"><Bell size={18}/>{unread>0&&!quiet&&<span className="unread-badge">{unread}</span>}</button>}
           {account?<ActionMenu label="Mijn account" className="avatar" trigger={account.name.slice(0,1).toUpperCase()}>
             <div className="account-menu-name"><strong>{account.name}</strong></div>
             <button type="button" onClick={()=>openProfile(account.id)}><UserRound size={17}/> Mijn profiel</button>
@@ -982,6 +982,15 @@ function App(){
         {problem&&<div className="banner error" role="alert">{problem}<button className="icon-btn" onClick={()=>setProblem('')} aria-label="Melding sluiten"><X size={15}/></button></div>}
         {busy&&<div className="banner"><span role="status">{busy}</span>{archiveImport&&
           <button className="button outline small" onClick={()=>archiveImport.abort()}>Import annuleren</button>}</div>}
+        {inboxOpen&&account&&<section className="surface inbox" aria-label="Meldingen"><div className="account-form">
+          <header className="dialog-heading"><h2>Meldingen</h2><button className="icon-btn" onClick={()=>setInboxOpen(false)} aria-label="Meldingen sluiten"><X/></button></header>
+          {inboxProblem?<p className="error" role="alert">{inboxProblem}</p>:inbox.length===0?<p>Je hebt nog geen meldingen.</p>:
+            <ul>{inbox.map(item=><li key={item.id}><button className={item.unread?'unread':''} onClick={()=>void (async()=>{
+              try{if(item.unread){await api('/notifications/'+item.id,'PATCH',{});setInbox(current=>current.map(notice=>notice.id===item.id?{...notice,unread:false}:notice));}
+                if(item.tripId){const trip=await api<Trip>('/trips/'+item.tripId);open({key:trip.id,trip});setInboxOpen(false);}
+              }catch(error){setInboxProblem((error as Error).message);}
+            })()}><span>{item.message}</span><time dateTime={item.time}>{new Date(item.time).toLocaleDateString('nl-NL',{day:'numeric',month:'short'})}</time></button></li>)}</ul>}
+        </div></section>}
         {profileUID?<><button className="button flat small back" onClick={backToPage}><ArrowLeft size={17}/> Terug</button>
           {profileEditing&&account?.id===profileUID?<><button className="button outline small" onClick={()=>openProfile(profileUID)}>Profiel bekijken</button><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/></>:<ProfileView key={profileUID} uid={profileUID} viewer={account?.id} edit={account?.id===profileUID?()=>openProfile(profileUID,true):undefined} styleURL={feed.mapStyle} open={trip=>open({key:trip.id,trip})} renderTrip={trip=><TripCard key={trip.id} item={{key:trip.id,trip}} unseen={unseenCount(trip.id)} open={()=>open({key:trip.id,trip})}/>}/>}
         </>:active?<section>
@@ -998,15 +1007,15 @@ function App(){
           <div className="inline detail-actions">
             {(active.local?.origin==='draft'||!active.trip.published&&(!active.local||active.local.origin==='sync'))&&canManage(active.trip,queueUID)&&<div className="publication-actions"><button disabled={pendingJobs.some(job=>job.trip.id===active.trip.id)} className="button primary" onClick={()=>void publishTrip(active)}>Direct online zetten</button><label>Publicatiedatum en tijd ({active.trip.timeZone})<input type="datetime-local" value={publicationTime} onChange={event=>setPublicationTime(event.target.value)}/></label><button className="button outline" disabled={!publicationTime||pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>void publishTrip(active,publicationTime)}>Publicatie plannen</button>{active.trip.scheduledAt&&<small>Gepland: {new Date(active.trip.scheduledAt).toLocaleString('nl-NL',{timeZone:active.trip.timeZone})}</small>}</div>}
             <button className="button primary play-trip-action" onClick={()=>active&&playTrip(active)}><Play size={16}/> Verhaal afspelen</button>
-            <button className="button outline" aria-expanded={showTV} onClick={()=>{setShowTV(!showTV);setShowWatch(false);}}><Monitor size={17}/> Op tv bekijken</button>
+            <button className="button outline" aria-expanded={showTV} onClick={()=>{setShowTV(value=>!value);setShowWatch(false);}}><Monitor size={17}/> Op tv bekijken</button>
             {(active.local?.origin==='draft'||((!active.local||active.local.origin==='sync')&&(['contribute','editOthers','publish','route'] as const).some(permission=>permitted(active.trip,queueUID,permission))))&&<button className="button outline" disabled={!active.local&&pendingJobs.some(job=>job.trip.id===active.trip.id)} onClick={()=>setEditing({trip:active.trip,item:active,local:!!active.local})}>{active.trip.members.some(member=>member.uid===account?.id&&member.role==='companion')?'Bijdrage bijwerken':'Reis bewerken'}</button>}
-            {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account){setShowWatch(!showWatch);setShowTV(false);}else setAuth(true);}}><Users size={17}/> Samen kijken</button>}
-            {!active.local&&permitted(active.trip,account?.id,'invite')&&<button className="button outline" onClick={()=>setMembers(!members)} aria-expanded={members}><Users size={17}/> Medereiziger toevoegen</button>}
-            <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(!showMedia)}><Eye size={17}/> Mediaoverzicht</button>
+            {!active.local&&active.trip.published&&<button className="button outline" aria-expanded={showWatch} onClick={()=>{if(account){setShowWatch(value=>!value);setShowTV(false);}else setAuth(true);}}><Users size={17}/> Samen kijken</button>}
+            {!active.local&&permitted(active.trip,account?.id,'invite')&&<button className="button outline" onClick={()=>setMembers(value=>!value)} aria-expanded={members}><Users size={17}/> Medereiziger toevoegen</button>}
+            <button className="button outline" aria-expanded={showMedia} onClick={()=>setShowMedia(value=>!value)}><Eye size={17}/> Mediaoverzicht</button>
             <ActionMenu label="Meer" trigger={<><MoreHorizontal size={20}/> Meer</>}>
                           {!!highlights.length&&<button onClick={()=>launch([active],highlights,0,true)}><Play size={17}/> Hoogtepunten afspelen</button>}
             {!active.local&&account&&<button aria-pressed={!!isFavorite} disabled={savingFavorite} onClick={()=>void toggleFavorite(active.trip)}><Bookmark size={17}/>{isFavorite?'Favoriet opgeslagen':'Opslaan als favoriet'}</button>}
-            {!active.local&&<button onClick={()=>setThread(thread&&!thread.target?undefined:{title:'Reacties'})} aria-expanded={!!thread&&!thread.target}><MessageCircle size={17}/> Reacties</button>}
+            {!active.local&&<button onClick={()=>setThread(current=>current&&!current.target?undefined:{title:'Reacties'})} aria-expanded={!!thread&&!thread.target}><MessageCircle size={17}/> Reacties</button>}
 
               <div className="menu-group"/>
 
@@ -1018,11 +1027,11 @@ function App(){
               <div className="menu-group"/>
               {!active.local&&canManage(active.trip,account?.id)&&<>
                 <button onClick={()=>void api<Trip>('/trips/'+active.trip.id+'?preview=visitor').then(setPreview).catch(error=>setProblem(error.message))}><Eye size={17}/> Bezoekerspreview</button>
-                <button onClick={()=>setHistoryOpen(!historyOpen)}><HistoryIcon size={17}/> Geschiedenis en herstel</button>
+                <button onClick={()=>setHistoryOpen(value=>!value)} aria-expanded={historyOpen}><HistoryIcon size={17}/> Geschiedenis en herstel</button>
               </>}
               {!active.local&&<>
                 <button onClick={()=>void navigator.clipboard.writeText(location.origin+cloudTripPath(active.trip)).then(()=>setNotice('Reislink gekopieerd.')).catch(()=>setProblem('Kopiëren is niet beschikbaar.'))}><Share2 size={16}/> Deel reislink</button>
-                {permitted(active.trip,account?.id,'invite')&&<button onClick={()=>setMembers(!members)} aria-expanded={members}><UserRound size={17}/> Reisgenoten</button>}
+                {permitted(active.trip,account?.id,'invite')&&<button onClick={()=>setMembers(value=>!value)} aria-expanded={members}><UserRound size={17}/> Reisgenoten</button>}
               </>}
 
               {(active.local||active.trip.ownerId===account?.id)&&<div className="menu-group"/>}
@@ -1033,8 +1042,8 @@ function App(){
           {showTV&&<section className="surface tv-options" aria-label="Op tv bekijken">
             {!active.local&&active.trip.published&&account&&canManage(active.trip,account.id)?<TvPairing key={active.key+'-tv'} trip={active.trip} join={state=>joinWatch(active,state)}/>:<p>Een host kan een gepubliceerde reis op de tv afspelen. Open <strong>{location.host}/tv</strong> op het televisiescherm.</p>}
           </section>}
-          {showWatch&&!active.local&&(account?<WatchTogether key={active.key} trip={active.trip} canHost={canManage(active.trip,account.id)} receiver={tvReceiver} join={(state,receiver)=>joinWatch(active,state,receiver)}/>:<section className="surface" aria-label="Samen kijken"><h2>Samen kijken</h2><button className="button primary" onClick={()=>setAuth(true)}>Inloggen om mee te kijken</button></section>)}
-          {showMedia&&<TripMedia key={active.key} trip={active.trip} thumbnail={asset=><MediaThumbnail item={active} asset={asset}/>} show={asset=>{
+          {showWatch&&!active.local&&(account?<WatchTogether key={active.key+'-watch'} trip={active.trip} canHost={canManage(active.trip,account.id)} receiver={tvReceiver} join={(state,receiver)=>joinWatch(active,state,receiver)}/>:<section className="surface" aria-label="Samen kijken"><h2>Samen kijken</h2><button className="button primary" onClick={()=>setAuth(true)}>Inloggen om mee te kijken</button></section>)}
+          {showMedia&&<TripMedia key={active.key+'-media'} trip={active.trip} thumbnail={asset=><MediaThumbnail item={active} asset={asset}/>} show={asset=>{
             const slides=story(active.trip,window.innerWidth<500?220:430);
             const start=slides.findIndex(slide=>slide.kind==='asset'&&slide.asset.id===asset.id);
             if(start>=0)launch([active],slides,start);
@@ -1064,7 +1073,7 @@ function App(){
           </div></div>
           {pendingJobs.filter(job=>job.trip.id===active.trip.id).flatMap(job=>job.trip.days.filter(day=>job.dayIDs?.includes(day.id)&&!active.trip.days.some(saved=>saved.id===day.id)).map(day=><div className="surface pending-day" key={day.id}><strong>{day.title}</strong><p>{day.date} · {day.activities.reduce((total,activity)=>total+activity.media.length,0)} media · Lokaal opgeslagen</p><button className="button outline small" onClick={()=>navigate('settings')}>Uploadstatus bekijken</button></div>))}
           {!active.trip.days.length&&<p className="muted">Deze reis heeft nog geen dagen.</p>}
-          {active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&queueUID&&active.trip.members.some(member=>member.uid===queueUID)&&(!active.local||active.local.origin==='sync'||nativeTracking?.trip===active.trip.id)&&<GPSRecorder key={active.trip.id} trip={active.trip} uid={queueUID} online={!offlinePreparing&&!!account&&active.local?.origin!=='draft'} native={nativeAvailable()} tracking={nativeTracking} action={nativeAction} canStart={dateInTrip(active.trip,localTripDate(active.trip.timeZone))}/>}
+          {active.trip.gpsMode==='android'&&active.trip.status!=='complete'&&queueUID&&active.trip.members.some(member=>member.uid===queueUID)&&(!active.local||active.local.origin==='sync'||nativeTracking?.trip===active.trip.id)&&<GPSRecorder key={active.trip.id+'-gps-recorder'} trip={active.trip} uid={queueUID} online={!offlinePreparing&&!!account&&active.local?.origin!=='draft'} native={nativeAvailable()} tracking={nativeTracking} action={nativeAction} canStart={dateInTrip(active.trip,localTripDate(active.trip.timeZone))}/>}
 
           {active.local?.origin==='sync'&&!!active.local.journey?.length&&<section className="surface"><h2>Opgeslagen reisroute</h2><Suspense fallback={null}><TimelineMap routes={active.local.journey} online={false}/></Suspense></section>}
           {!active.local&&active.trip.gpsMode==='android'&&<Suspense fallback={<p>Kaart laden…</p>}><LiveTripMap key={active.trip.id} trip={active.trip} styleURL={feed.mapStyle}/></Suspense>}
@@ -1080,13 +1089,13 @@ function App(){
                 {day.activities.map(activity=><div className="day-activity" key={activity.id} id={'activiteit-'+activity.id} tabIndex={-1}><h4>{activity.title}</h4>{activity.coverId&&activity.media.find(asset=>asset.id===activity.coverId&&asset.type==='photo'&&asset.status==='ready')&&<DayPhoto item={active} photo={activity.media.find(asset=>asset.id===activity.coverId)!}/>}
                   <small>{[activity.time,activity.location?.name,'Door '+(active.trip.members.find(member=>member.uid===activity.authorId)?.name??'Voormalige reisgenoot')].filter(Boolean).join(' · ')}</small>
                   {activity.description&&<p>{activity.description}</p>}
-                  {!active.local&&<button className="button flat small" aria-expanded={thread?.target===activity.id} onClick={()=>setThread(thread?.target===activity.id?undefined:{title:activity.title,target:activity.id})}>Reacties op activiteit</button>}
+                  {!active.local&&<button className="button flat small" aria-expanded={thread?.target===activity.id} onClick={()=>setThread(current=>current?.target===activity.id?undefined:{title:activity.title,target:activity.id})}>Reacties op activiteit</button>}
                   {thread?.target===activity.id&&<Comments key={activity.id} tripId={active.trip.id} target={activity.id} uid={account?.id} moderate={canManage(active.trip,account?.id)} signIn={()=>setAuth(true)}/>}
                 </div>)}
                 <div className="inline"><button className="button flat small" onClick={()=>playTrip(active,day.id)}><Play size={14}/> Bekijk deze dag</button>
-                  {(day.routes.length>0||manualWaypoints(day)?.length)&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(routeDay===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
-                  {!active.local&&dayGPSMode(active.trip,day)==='android'&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(gpsDay===day.id?'':day.id)}>GPS beheren</button>}
-                  {!active.local&&<button className="button flat small" aria-expanded={thread?.target===day.id} onClick={()=>setThread(thread?.target===day.id?undefined:{title:day.title,target:day.id})}>Reacties op dag</button>}
+                  {(day.routes.length>0||manualWaypoints(day)?.length)&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(current=>current===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
+                  {!active.local&&dayGPSMode(active.trip,day)==='android'&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(current=>current===day.id?'':day.id)}>GPS beheren</button>}
+                  {!active.local&&<button className="button flat small" aria-expanded={thread?.target===day.id} onClick={()=>setThread(current=>current?.target===day.id?undefined:{title:day.title,target:day.id})}>Reacties op dag</button>}
                   {(active.local||account)&&<button className="button flat small" onClick={()=>void markDaySeen(active,day)}>Markeer als gezien</button>}
                   {day.routes.length>0&&(active.local||permitted(active.trip,account?.id,'export'))&&<button className="button flat small" onClick={()=>saveDownload(writeGPX(day.title,day.routes),downloadName(day.title)+'.gpx')}>GPX downloaden</button>}
                 </div>
@@ -1106,10 +1115,22 @@ function App(){
             <section className="welcome page-intro"><div><h1>Reisoverzicht</h1>{account&&<>
               <p>Welkom, {account.name.split(' ')[0]}.</p>
               <div className="home-connections" aria-label="Volgrelaties">{(['following','followers'] as const).map(kind=>
-                <button className="button outline small" key={kind} onClick={()=>setConnectionKind(kind)}>
+                <button className="button outline small" key={kind} aria-expanded={connectionKind===kind} onClick={()=>setConnectionKind(current=>current===kind?undefined:kind)}>
                   <strong>{connections?.uid===account.id?connections[kind].length:'–'}</strong> {connectionLabels[kind]}
                 </button>)}</div>
             </>}</div><button className="button flat local-action" onClick={chooseArchive}><FolderOpen size={18}/> Open reisbestand</button></section>
+            {connectionKind&&account&&page==='home'&&!active&&<section className="surface connection-panel" aria-label={connectionLabels[connectionKind]}>
+              <div className="account-form">
+                <header className="dialog-heading"><h2>{connectionLabels[connectionKind]}</h2><button className="icon-btn" onClick={()=>setConnectionKind(undefined)} aria-label="Lijst sluiten"><X/></button></header>
+                {connectionError&&<p className="error" role="alert">{connectionError}</p>}
+                {connections?.uid!==account.id?!connectionError&&<p role="status">Laden…</p>:
+                  connections[connectionKind].length?<ul className="connection-list">
+                    {[...connections[connectionKind]].sort((a,b)=>a.name.localeCompare(b.name,'nl')).map(person=>
+                      <li key={person.uid}><UserRound size={17} aria-hidden="true"/>{person.available===false?<span>{person.name}</span>:
+                        <button className="button flat" onClick={()=>openProfile(person.uid)}>{person.name}</button>}</li>)}
+                  </ul>:<p>{connectionKind==='followers'?'Je hebt nog geen volgers.':'Je volgt nog niemand.'}</p>}
+              </div>
+            </section>}
             <section className={'story-feature'+(freshDays===0?' no-new-days':'')} aria-labelledby="nieuw">
               <div className="feature-copy">
                 <div className="feature-heading"><span className="feature-icon"><Play size={18}/></span><div><h2 id="nieuw">Nieuwe reisdagen</h2>
@@ -1196,18 +1217,6 @@ function App(){
     {queueUID&&<div className={page==='settings'&&!active&&!profileUID?'queue-container':playing?'queue-hidden':'queue-floating'}><UploadQueue uid={queueUID} policy={prefs.uploadPolicy} completed={uploadCompleted} visible={page==='settings'&&!active&&!profileUID} openQueue={()=>navigate('settings')} edit={(job,files)=>setEditing({trip:job.trip,local:false,queued:job,files})} compare={compareDraft}/></div>}
     {notice&&<div className="toast" role="status"><Check size={18}/>{notice}<button className="icon-btn inverse" onClick={()=>setNotice('')} aria-label="Melding sluiten"><X size={16}/></button></div>}
     {editing&&<Modal close={()=>setEditing(undefined)} wide><Editor key={editing.trip.id+'-'+editing.trip.revision} initial={editing.trip} initialFiles={editing.files} loadMedia={editing.item?.local||editing.item?.cached?(id=>getBlob(editing.item!.key,id)):undefined} local={editing.local&&editing.item?.local?.origin!=='sync'} dayOnly={editing.dayOnly} dayEdit={editing.dayEdit} contributor={editing.trip.members.find(member=>member.uid===queueUID&&member.role==='companion')?.uid} close={()=>setEditing(undefined)} save={save}/></Modal>}
-    {connectionKind&&account&&page==='home'&&!active&&<Modal label={connectionLabels[connectionKind]} close={()=>setConnectionKind(undefined)}>
-      <div className="account-form">
-        <header className="dialog-heading"><h2>{connectionLabels[connectionKind]}</h2><button className="icon-btn" onClick={()=>setConnectionKind(undefined)} aria-label="Lijst sluiten"><X/></button></header>
-        {connectionError&&<p className="error" role="alert">{connectionError}</p>}
-        {connections?.uid!==account.id?!connectionError&&<p role="status">Laden…</p>:
-          connections[connectionKind].length?<ul className="connection-list">
-            {[...connections[connectionKind]].sort((a,b)=>a.name.localeCompare(b.name,'nl')).map(person=>
-              <li key={person.uid}><UserRound size={17} aria-hidden="true"/>{person.available===false?<span>{person.name}</span>:
-                <button className="button flat" onClick={()=>openProfile(person.uid)}>{person.name}</button>}</li>)}
-          </ul>:<p>{connectionKind==='followers'?'Je hebt nog geen volgers.':'Je volgt nog niemand.'}</p>}
-      </div>
-    </Modal>}
     {preview&&<Modal close={()=>setPreview(undefined)} wide><div className="account-form"><header className="dialog-heading"><h2>Bezoekerspreview</h2><button className="icon-btn" onClick={()=>setPreview(undefined)} aria-label="Preview sluiten"><X/></button></header>
       <p>{!preview.published?'Deze reis is nog een concept. Bezoekers zien hem pas na publicatie.':preview.privacy==='public'?'Zo ziet de openbare reis eruit.':'Zo ziet de reis eruit voor iemand met toegang.'}</p>
       {preview.published&&<><h3>{preview.title}</h3>{photosFor({key:preview.id,trip:preview}).length>0&&<TripCover item={{key:preview.id,trip:preview}}/>}
@@ -1227,15 +1236,6 @@ function App(){
       </fieldset>)}
       <button className="button primary" disabled={resolving||mergeTrip(conflict.base,conflict.mine,conflict.theirs,conflict.choices).conflicts.length>0}
         onClick={()=>void resolveConflict()}>{conflict.queued?'Samenvoegen en synchroniseren':'Samengevoegde versie bewerken'}</button>
-    </div></Modal>}
-    {inboxOpen&&account&&<Modal close={()=>setInboxOpen(false)}><div className="account-form inbox">
-      <header className="dialog-heading"><h2>Meldingen</h2><button className="icon-btn" onClick={()=>setInboxOpen(false)} aria-label="Meldingen sluiten"><X/></button></header>
-      {inboxProblem?<p className="error" role="alert">{inboxProblem}</p>:inbox.length===0?<p>Je hebt nog geen meldingen.</p>:
-        <ul>{inbox.map(item=><li key={item.id}><button className={item.unread?'unread':''} onClick={()=>void (async()=>{
-          try{if(item.unread){await api('/notifications/'+item.id,'PATCH',{});setInbox(current=>current.map(notice=>notice.id===item.id?{...notice,unread:false}:notice));}
-            if(item.tripId){const trip=await api<Trip>('/trips/'+item.tripId);open({key:trip.id,trip});setInboxOpen(false);}
-          }catch(error){setInboxProblem((error as Error).message);}
-        })()}><span>{item.message}</span><time dateTime={item.time}>{new Date(item.time).toLocaleDateString('nl-NL',{day:'numeric',month:'short'})}</time></button></li>)}</ul>}
     </div></Modal>}
     {auth&&<Modal close={()=>setAuth(false)}><Account close={()=>setAuth(false)} reset={args.get('action')==='reset'&&args.get('userId')&&args.get('secret')?{userId:args.get('userId')!,secret:args.get('secret')!}:undefined} loggedIn={user=>{setAccount(user);setAuth(false);void refreshCloud();if(!active&&readLocation().detail)window.dispatchEvent(new PopStateEvent('popstate'));if(args.get('invite'))void api('/invitations/'+encodeURIComponent(args.get('invite')!)+'/accept','POST',{}).then(()=>{setNotice('Uitnodiging geaccepteerd.');history.replaceState(history.state,'',location.pathname);return refreshCloud();}).catch(error=>setProblem(error.message));}}/></Modal>}
     {args.get('invite')&&!account&&!auth&&<div className="toast"><span>Je hebt een reisuitnodiging.</span><button className="button light small" onClick={()=>setAuth(true)}>Inloggen</button></div>}
