@@ -42,6 +42,11 @@ function Website(){
         return;
       }
       if(data.type==='check-update'){device.checkUpdate();return;}
+      if(data.type==='export-mp4'&&typeof data.trip==='string'){
+        try{await device.syncWebSession();const saved=await device.exportMovie(data.trip,typeof data.title==='string'?data.title:'Travel360',typeof data.yaw==='string'?data.yaw:'');if(saved)Alert.alert('MP4 opgeslagen','De reisfilm staat op de gekozen locatie.');}
+        catch(error){Alert.alert('MP4 exporteren',(error as Error).message);}
+        return;
+      }
       if(data.type==='library'){setOffline(true);return;}
       if(data.type==='logout'){await device.controlTracking('stop');await device.storeSession(null);return;}
       if(data.type==='account'){void device.syncWebSession().then((uid:string)=>device.dayPush(uid,true,true)).catch(()=>{});return;}

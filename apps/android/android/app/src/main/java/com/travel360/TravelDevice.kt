@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
 import android.webkit.CookieManager
 import org.json.JSONObject
 import androidx.core.content.ContextCompat
@@ -24,21 +25,28 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
     private val executor = Executors.newSingleThreadExecutor()
     private val library = LocalLibrary(context)
     private var picker: Promise? = null
+    private var movieTrip: String? = null
+    private var movieYaw = ""
     private val permittedId = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,35}")
 
     init {
         context.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
-                if (requestCode != OPEN_ARCHIVE && requestCode != OPEN_MEDIA) return
+                if (requestCode != OPEN_ARCHIVE && requestCode != OPEN_MEDIA && requestCode != SAVE_MOVIE) return
                 val result = picker ?: return
                 picker = null
+                val trip = movieTrip
+                val yaw = movieYaw
+                movieTrip = null
+                movieYaw = ""
                 val uri = data?.data
                 if (resultCode != Activity.RESULT_OK || uri == null) {
                     result.resolve(null)
                     return
                 }
                 execute(result) {
-                    if (requestCode == OPEN_MEDIA) mediaInfo(uri)
+                    if (requestCode == SAVE_MOVIE) saveMovie(uri, trip ?: throw IllegalStateException("Onbekende reis."), yaw)
+                    else if (requestCode == OPEN_MEDIA) mediaInfo(uri)
                     else {
                         val input = context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Bestand onleesbaar.")
                         input.use(library::open)
@@ -104,6 +112,47 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
 
     @ReactMethod fun openLocal(promise: Promise) = select(OPEN_ARCHIVE, promise)
     @ReactMethod fun selectMedia(promise: Promise) = select(OPEN_MEDIA, promise)
+    @ReactMethod fun exportMovie(trip: String, title: String, yaw: String, promise: Promise) {
+        if (!permittedId.matches(trip) || (yaw.isNotBlank() && (yaw.toDoubleOrNull() ?: 999.0) !in -180.0..180.0)) {
+            promise.reject("MOVIE", "Ongeldige reis of kijkrichting."); return
+        }
+        val activity = context.currentActivity
+        if (activity == null || picker != null) { promise.reject("UNAVAILABLE", "De bestandskiezer is niet beschikbaar."); return }
+        picker = promise
+        movieTrip = trip
+        movieYaw = yaw
+        try {
+            val name = title.replace(Regex("[^\\p{L}\\p{N} -]"), "").trim().take(80).ifBlank { "Reis" }
+            activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_TITLE, "$name.mp4")
+            }, SAVE_MOVIE)
+        } catch (_: Exception) {
+            picker = null; movieTrip = null
+            promise.reject("UNAVAILABLE", "De bestandskiezer kon niet worden geopend.")
+        }
+    }
+
+    private fun saveMovie(uri: Uri, trip: String, yaw: String): Boolean {
+        val token = vault.read() ?: throw IllegalStateException("Log eerst in.")
+        val endpoint = URL(BuildConfig.TRAVEL_API.trimEnd('/') + "/trips/$trip/export/movie" + if (yaw.isBlank()) "" else "?yaw=$yaw")
+        val response = endpoint.openConnection() as HttpURLConnection
+        try {
+            response.instanceFollowRedirects = false
+            response.connectTimeout = 15000
+            response.readTimeout = 660000
+            response.setRequestProperty("Authorization", "Bearer $token")
+            response.setRequestProperty("X-Travel360-Native", "1")
+            require(response.responseCode == 200) { "De reisfilm kon niet worden gemaakt. Controleer je exportrechten en probeer opnieuw." }
+            val output = context.contentResolver.openOutputStream(uri, "w") ?: throw IllegalStateException("Het gekozen bestand is niet schrijfbaar.")
+            output.use { response.inputStream.use { input -> input.copyTo(it) } }
+            return true
+        } catch (error: Exception) {
+            try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (_: Exception) { }
+            throw error
+        } finally { response.disconnect() }
+    }
 
     private fun select(requestCode: Int, promise: Promise) {
         val activity = context.currentActivity
@@ -313,6 +362,7 @@ class TravelDevice(private val context: ReactApplicationContext) : ReactContextB
     companion object {
         private const val OPEN_ARCHIVE = 3601
         private const val OPEN_MEDIA = 3602
+        private const val SAVE_MOVIE = 3603
     }
 }
 

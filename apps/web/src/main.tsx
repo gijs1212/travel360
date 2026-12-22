@@ -419,6 +419,7 @@ function App(){
   const cloudByID=new Map<string,Trip>();
   for(const trip of [...ownedTrips,...feed.trips])if((cloudByID.get(trip.id)?.revision??0)<=trip.revision)cloudByID.set(trip.id,trip);
   const cloudTrips=[...cloudByID.values()];
+  const offlineDownloadTrips=[...new Map([...synced.map(entry=>entry.trip),...cloudTrips].filter(trip=>trip.ownerId===account?.id).map(trip=>[trip.id,trip])).values()];
   const jobFor=(id:string)=>pendingJobs.find(job=>job.trip.id===id&&job.uid===queueUID);
   const localItem=(local:Entry):Item=>({key:local.key,local,trip:local.origin==='sync'?jobFor(local.trip.id)?.trip??local.trip:local.trip});
   const localPreferred=(id:string)=>synced.find(entry=>entry.trip.id===id&&(offlinePreparing||!!jobFor(id)));
@@ -1020,6 +1021,7 @@ function App(){
               <div className="menu-group"/>
 
               {(active.local||permitted(active.trip,account?.id,'export'))&&<button onClick={()=>void download(active)}><ArrowDownToLine size={17}/> Downloaden</button>}
+              {!active.local&&permitted(active.trip,account?.id,'export')&&<button onClick={()=>setCloudExport(active.trip)}><Play size={17}/> Reis als MP4 exporteren</button>}
               {(active.local||permitted(active.trip,account?.id,'export'))&&<>
                 <button disabled={!!busy} onClick={()=>void exportBook(active,'print')}><Printer size={17}/> Reisboek afdrukken of als PDF bewaren</button>
                 <button disabled={!!busy} onClick={()=>void exportBook(active,'html')}><Code2 size={17}/> Offline HTML-reisboek downloaden</button>
@@ -1184,6 +1186,10 @@ function App(){
             </header>
             <div className="settings-grid">
             <section className="surface preferences"><h2><ArrowDownToLine aria-hidden="true"/> Travel360-app</h2><p>Installeer Travel360 op je Android-telefoon, tablet of Android TV. Eén APK voor alle apparaten.</p>{nativeAvailable()&&(window as Window&{travel360NativeUpdater?:boolean}).travel360NativeUpdater?<button className="button primary" onClick={()=>nativeAction('check-update')}>Controleren op updates</button>:<a className="button primary" href={androidAppURL}>Download Android-app (APK)</a>}</section>
+            {nativeAvailable()&&account&&<section className="surface preferences"><h2><ArrowDownToLine aria-hidden="true"/> Offline reizen downloaden</h2>
+              {offlineDownloadTrips.length?offlineDownloadTrips.map(trip=>{const entry=library.find(item=>item.origin==='sync'&&item.uid===account.id&&item.trip.id===trip.id);const assets=tripAssets(trip).filter(asset=>asset.status==='ready');const done=assets.filter(asset=>entry?.cachedAssets?.includes(asset.id)).length;const percent=entry?.complete?100:assets.length?Math.round(done/assets.length*100):entry?100:0;return <div key={trip.id} className="upload-progress"><strong>{trip.title}</strong><span role="status">{entry?.complete?'Offline beschikbaar':`${percent}% opgeslagen · ${done} van ${assets.length} mediabestanden`}</span><progress aria-label={'Downloadvoortgang '+trip.title} value={percent} max={100}/></div>;}):<p>Je eigen reizen verschijnen hier zodra ze zijn geladen.</p>}
+              {syncStatus&&<p role="status">{syncStatus}</p>}
+            </section>}
             <section className="surface preferences"><h2><Monitor aria-hidden="true"/> Weergave</h2><label>Thema<Select variant="theme" value={prefs.theme} onChange={event=>setPrefs({...prefs,theme:event.target.value as Preferences['theme']})}><option value="system">Systeem</option><option value="light">Licht</option><option value="dark">Donker</option></Select></label>
               <label className="switch"><input type="checkbox" checked={prefs.prefetch} onChange={event=>setPrefs({...prefs,prefetch:event.target.checked})}/> Foto’s in het verhaal vooruit laden</label>
             </section>

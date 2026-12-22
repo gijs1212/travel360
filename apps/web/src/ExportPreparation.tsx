@@ -69,12 +69,14 @@ export function ExportPreparation({trip,offlineSaved}:{trip:Trip;offlineSaved?:(
       <button className="button primary" disabled={busy} onClick={()=>void change('POST')}>{status.state==='idle'?'Archief voorbereiden':'Opnieuw voorbereiden'}</button>
     </>}
     {(error||status?.error)&&<p className="error" role="alert">{error||status?.error}</p>}
-    <details className="surface"><summary>MP4 met reismedia</summary><form onSubmit={event=>{
+    <div className="surface"><h3>MP4 met reismedia</h3><form onSubmit={event=>{
       event.preventDefault();
+      const bridge=(window as Window&{ReactNativeWebView?:{postMessage:(message:string)=>void}}).ReactNativeWebView;
+      if(bridge){bridge.postMessage(JSON.stringify({type:'export-mp4',trip:trip.id,title:trip.title,yaw}));return;}
       const link=document.createElement('a');link.href='/api/v1'+base+'/movie'+(yaw?`?yaw=${encodeURIComponent(yaw)}`:'');link.download='Reis.mp4';link.click();
-    }}><p>Foto’s en video’s worden in reisvolgorde samengevoegd. 360°-beelden krijgen een vaste kijkrichting.</p>
+    }}><p>Foto’s en video’s worden in reisvolgorde samengevoegd. 360°-beelden krijgen een vaste kijkrichting. Maximaal 80 media-items en 12 minuten.</p>
       <label>Kijkrichting voor alle 360°-beelden (optioneel)<input type="number" min={-180} max={180} value={yaw} onChange={event=>setYaw(event.target.value)} placeholder="Kijkrichting per media-item"/></label>
       <button className="button outline small">MP4 downloaden</button>
-    </form></details>
+    </form></div>
   </section>;
 }

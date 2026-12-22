@@ -1634,10 +1634,61 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
   await expect(page.getByRole('button',{name:'Tv-code maken'})).toBeEnabled();
 });
 
+test('Reisgenoot met exportrecht kan MP4 via Android bewaren',async({page})=>{
+  const account={id:'film-member',name:'Reisgenoot',email:'member@example.test',verified:true};
+  const trip:Trip={id:'film-trip',ownerId:'film-owner',title:'Filmreis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:'film-owner',name:'Eigenaar',role:'owner'},{uid:account.id,name:account.name,role:'companion',permissions:{export:true}}],days:[]};
+  const messages:{type:string;trip:string;title:string;yaw:string}[]=[];
+  await page.exposeFunction('movieMessage',(raw:string)=>messages.push(JSON.parse(raw)));
+  await page.addInitScript(()=>Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:(raw:string)=>(window as unknown as {movieMessage:(raw:string)=>void}).movieMessage(raw)}}));
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/film-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/export/prepare'))return route.fulfill({json:{state:'idle',completed:0,total:0}});
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/reis/film-trip');
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
+  await page.getByRole('button',{name:'Reis als MP4 exporteren'}).click();
+  await page.getByLabel('Kijkrichting voor alle 360°-beelden (optioneel)').fill('35');
+  await page.getByRole('button',{name:'MP4 downloaden'}).click();
+  await expect.poll(()=>messages.find(message=>message.type==='export-mp4')).toEqual({type:'export-mp4',trip:'film-trip',title:'Filmreis',yaw:'35'});
+});
+
+test('Android instellingen tonen de voortgang van een offline reis',async({page})=>{
+  const account={id:'offline-owner',name:'Eigenaar',email:'offline@example.test',verified:true};
+  const trip:Trip={id:'offline-progress',ownerId:account.id,title:'Offline voortgang',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[{id:'day-one',date:'2026-01-01',title:'Dag',description:'',published:true,revision:1,routes:[],activities:[{id:'place-one',title:'Plek',description:'',authorId:account.id,media:[{id:'photo-one',type:'photo',caption:'',mime:'image/png',status:'ready'}]}]}]};
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  await page.addInitScript(()=>Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:()=>{}}}));
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/account/profile'))return route.fulfill({json:{uid:account.id,name:account.name,bio:'',language:'nl',visibility:'public',showStats:true}});
+    if(path.endsWith('/account/privacy-requests'))return route.fulfill({json:[]});
+    if(path.endsWith('/account/sessions')||path.endsWith('/invitations')||path.endsWith('/trash'))return route.fulfill({json:[]});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/mine'))return route.fulfill({json:[trip]});
+    if(path.endsWith('/assets/photo-one')){await held;return route.fulfill({body:await readFile(resolve('apps/web/public/icon-192.png')),contentType:'image/png'});}
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  try{
+    await page.goto('/instellingen');
+    const progress=page.getByRole('progressbar',{name:'Downloadvoortgang Offline voortgang'});
+    await expect(progress).toHaveAttribute('value','0');
+    release();
+    await expect(progress).toHaveAttribute('value','100');
+    await expect(page.getByText('Offline beschikbaar',{exact:true})).toBeVisible();
+  }finally{release();}
+});
+
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.10\/Travel360-1\.4\.10\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.11\/Travel360-1\.4\.11\.apk$/u);
 });
 
 
