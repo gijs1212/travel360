@@ -9,8 +9,9 @@ import {Readable} from 'node:stream';
 import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {promisify} from 'node:util';
-import {canManage,forViewer,permitted,type Asset,type Trip} from '../packages/domain.ts';
-import {defaults,duration,story} from '../packages/story.ts';
+import {canManage,forViewer,permitted,type Route,type Trip} from '../packages/domain.ts';
+import {filmScenes,type FilmOptions} from '../packages/film.ts';
+import {nearLongitude,unwrap} from '../packages/route.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,listAll,need} from './appwrite.ts';
 import {fileExt,playbackBucket,rangeForParts,serveLogical} from './media.ts';
@@ -21,18 +22,6 @@ let running=false;
 const escapeMetadata=(text:string)=>text.replace(/[\r\n]/gu,' ').replace(/[\\#;=]/gu,'\\$&');
 
 type FilmProgress={completed:number;total:number;phase:'rendering'|'finalizing'};
-type MovieOptions={days?:Set<string>;photoSeconds?:number;portrait?:boolean;photos?:boolean;videos?:boolean;covers?:boolean;descriptions?:boolean;activities?:boolean};
-type FilmScene={asset?:Asset;chapter:number;chapterTitle:string;card:string;cardSeconds?:number};
-export function filmScenes(source:Trip,options:MovieOptions={}):FilmScene[]{
-  const allAssets=new Map([...(source.coverAsset?[source.coverAsset]:[]),...source.days.flatMap(day=>day.activities.flatMap(activity=>activity.media))].map(asset=>[asset.id,asset]));
-  return story(source,430,options.days,undefined,undefined,!options.days).flatMap<FilmScene>(slide=>{
-    const chapter=source.days.findIndex(day=>day.id===slide.dayId),chapterTitle=source.days[chapter]?.title??source.title;
-    if(slide.kind==='asset')return (slide.asset.type.startsWith('video')?options.videos!==false:options.photos!==false)?[{asset:slide.asset,chapter,chapterTitle,card:'',cardSeconds:undefined}]:[];
-    if(slide.kind==='cover'&&options.covers!==false)return [{asset:slide.image?allAssets.get(slide.image):undefined,chapter,chapterTitle,card:[slide.title,slide.subtitle].filter(Boolean).join('\n\n'),cardSeconds:4.5}];
-    if(slide.kind==='text'&&options.descriptions!==false&&(!slide.activityId||options.activities!==false))return [{asset:undefined,chapter,chapterTitle,card:[slide.title,slide.text].filter(Boolean).join('\n\n'),cardSeconds:(duration(slide,{...defaults,photoSeconds:options.photoSeconds??4})??4000)/1000}];
-    return [];
-  });
-}
 function wrapCard(value:string,limit=18){
   const lines:string[]=[];
   for(const paragraph of value.split(/\r?\n/u)){
@@ -57,7 +46,63 @@ export function cornerMask(width:number,height:number,sourceWidth:number,sourceH
   }
   return bytes;
 }
-async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:(movie:string)=>Promise<void>,publishedOnly=false,cancelled?:AbortSignal,progress?:(value:FilmProgress)=>void,options:MovieOptions={}){
+export async function routeFrames(directory:string,index:number,routes:Route[],seconds:number,signal:AbortSignal){
+  need(routes.length>0&&routes.length<=100,413,'Kies minder GPS-fragmenten voor deze film.');
+  const width=360,height=640,frames=Math.max(2,Math.ceil(seconds*4));
+  const anchor=routes[0]?.points[0]?.[0]??0;
+  const tracks=routes.map(route=>{
+    const step=Math.max(1,Math.ceil(route.points.length/Math.max(2,Math.floor(2500/routes.length))));
+    const sampled=route.points.filter((_,index)=>index%step===0||index===route.points.length-1);
+    return unwrap(sampled).map(([lon,lat])=>[nearLongitude(lon,anchor),lat] as [number,number]);
+  });
+  const all=tracks.flat();
+  let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
+  for(const [lon,lat] of all){west=Math.min(west,lon);east=Math.max(east,lon);south=Math.min(south,lat);north=Math.max(north,lat);}
+  const cosine=Math.max(.15,Math.cos((south+north)/2*Math.PI/180));
+  const spanX=Math.max(.001,(east-west)*cosine),spanY=Math.max(.001,north-south);
+  const scale=Math.min((width-56)/spanX,(height-90)/spanY);
+  const centerX=(west+east)/2,centerY=(south+north)/2;
+  const pixels=tracks.map(track=>track.map(([lon,lat])=>[
+    Math.round(width/2+(lon-centerX)*cosine*scale),Math.round(height/2-(lat-centerY)*scale),
+  ] as [number,number]));
+  const total=pixels.reduce((sum,track)=>sum+Math.max(0,track.length-1),0);
+  const path=(frame:number)=>join(directory,`route-${index}-${String(frame).padStart(3,'0')}.ppm`);
+  for(let frame=0;frame<frames;frame++){
+    signal.throwIfAborted();
+    const buffer=Buffer.alloc(width*height*3,17);
+    const dot=(x:number,y:number,color:[number,number,number])=>{
+      if(x<0||x>=width||y<0||y>=height)return;
+      const offset=(y*width+x)*3;buffer[offset]=color[0];buffer[offset+1]=color[1];buffer[offset+2]=color[2];
+    };
+    const line=(from:[number,number],to:[number,number],color:[number,number,number])=>{
+      let [x,y]=from;const [tx,ty]=to,dx=Math.abs(tx-x),dy=Math.abs(ty-y),sx=x<tx?1:-1,sy=y<ty?1:-1;
+      let error=dx-dy;
+      while(true){for(let ox=-2;ox<=2;ox++)for(let oy=-2;oy<=2;oy++)if(ox*ox+oy*oy<=4)dot(x+ox,y+oy,color);
+        if(x===tx&&y===ty)break;
+        const twice=2*error;if(twice>-dy){error-=dy;x+=sx;}if(twice<dx){error+=dx;y+=sy;}
+      }
+    };
+    for(const track of pixels)for(let point=1;point<track.length;point++)line(track[point-1],track[point],[62,66,67]);
+    let remaining=total*frame/(frames-1),marker=pixels[0]?.[0]??[width/2,height/2];
+    for(const track of pixels){
+      if(remaining<=0)break;
+      marker=track[0];
+      for(let point=1;point<track.length;point++){
+        const fraction=Math.min(1,remaining);
+        const to:[number,number]=[
+          Math.round(track[point-1][0]+(track[point][0]-track[point-1][0])*fraction),
+          Math.round(track[point-1][1]+(track[point][1]-track[point-1][1])*fraction),
+        ];
+        line(track[point-1],to,[226,231,218]);marker=to;remaining-=fraction;
+        if(remaining<=0)break;
+      }
+    }
+    for(let x=-7;x<=7;x++)for(let y=-7;y<=7;y++)if(x*x+y*y<=49)dot(marker[0]+x,marker[1]+y,[244,213,118]);
+    await writeFile(path(frame),Buffer.concat([Buffer.from(`P6\n${width} ${height}\n255\n`),buffer]));
+  }
+  return {pattern:join(directory,`route-${index}-%03d.ppm`),frames,path};
+}
+async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:(movie:string)=>Promise<void>,publishedOnly=false,cancelled?:AbortSignal,progress?:(value:FilmProgress)=>void,options:FilmOptions={}){
   need(!running,429,'Er wordt al een MP4 gemaakt. Probeer het daarna opnieuw.');
   running=true;
   const signal=AbortSignal.any([...(cancelled?[cancelled]:[]),AbortSignal.timeout(10*60*1000)]);
@@ -86,7 +131,7 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
     const chapters:{start:number;title:string;index:number}[]=[];
     let timeline=0;
     let totalSeconds=0;
-    for(const [index,{asset,chapter,chapterTitle,card,cardSeconds}] of items.entries()){
+    for(const [index,{asset,routes,chapter,chapterTitle,card,cardSeconds}] of items.entries()){
       await check();
       const input=asset?join(directory,'asset.'+fileExt[asset.mime]):undefined;
       if(asset&&input){
@@ -124,7 +169,8 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
       const cardFile='card-'+index+'.txt';
       if(card)await writeFile(join(directory,cardFile),wrapCard(card,asset?4:18));
       const overlay=card?`drawtext=font=Sans:textfile=${cardFile}:fontcolor=white:fontsize=36:line_spacing=12:x=50:y=${asset?height-250:200}${asset?':box=1:boxcolor=black@0.8:boxborderw=18':''}`:'';
-      const filter=(input?initial+`scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=25`:'setsar=1,fps=25')+(overlay?','+overlay:'');
+      const routeImage=routes?.length?await routeFrames(directory,index,routes,seconds,signal):undefined;
+      const filter=(input?initial+`scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=25`:routeImage?`scale=${width}:${height},setsar=1,fps=25`:'setsar=1,fps=25')+(overlay?','+overlay:'');
       const maskPath=input?join(directory,'corners-'+index+'.rgba'):undefined;
       if(maskPath){
         const rotated=turn===90||turn===270;
@@ -132,7 +178,7 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
         await writeFile(maskPath,cornerMask(width,height,flat?width:rotated?sourceHeight:sourceWidth,flat?height:rotated?sourceWidth:sourceHeight));
       }
       const clipPath=join(directory,clipsName);
-      await run(process.env.FFMPEG||'ffmpeg',[...common,...(video?['-ss',String(start)]:input?['-loop','1','-framerate','25']:['-f','lavfi']),'-i',input??`color=c=black:s=${width}x${height}:r=25`,
+      await run(process.env.FFMPEG||'ffmpeg',[...common,...(video?['-ss',String(start)]:input?['-loop','1','-framerate','25']:routeImage?['-framerate','4']:['-f','lavfi']),'-i',input??routeImage?.pattern??`color=c=black:s=${width}x${height}:r=25`,
         ...(maskPath?['-stream_loop','-1','-f','rawvideo','-pixel_format','rgba','-video_size',`${width}x${height}`,'-framerate','25','-i',maskPath]:[]),
         ...(hasAudio?[]:['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']),'-map',maskPath?'[out]':'0:v:0','-map',hasAudio?'0:a:0':maskPath?'2:a:0':'1:a:0',
         ...(maskPath?['-filter_complex',`[0:v]${filter}[base];[base][1:v]overlay=0:0:shortest=1[out]`]:['-vf',filter]),
@@ -146,6 +192,7 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
       progress?.({completed:clips.length,total:items.length,phase:'rendering'});
       if(input)await rm(input,{force:true});
       if(maskPath)await rm(maskPath,{force:true});
+      if(routeImage)for(let frame=0;frame<routeImage.frames;frame++)await rm(routeImage.path(frame),{force:true});
     }
     progress?.({completed:clips.length,total:items.length,phase:'finalizing'});
     const playlist=join(directory,'clips.txt');
@@ -171,7 +218,7 @@ async function withResponse<T>(res:ServerResponse,run:(signal:AbortSignal)=>Prom
   const controller=new AbortController();const close=()=>controller.abort();res.once('close',close);
   try{return await run(controller.signal);}catch(error){if(!res.destroyed)throw error;}finally{res.off('close',close);}
 }
-export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,yaw?:number,options:MovieOptions={}){
+export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,yaw?:number,options:FilmOptions={}){
   return withResponse(res,signal=>renderMovie(trip,account,yaw,async movie=>{
     const name=trip.title.replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'Travel360';
     res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':(await stat(movie)).size,'Content-Disposition':`attachment; filename="${name}.mp4"`});

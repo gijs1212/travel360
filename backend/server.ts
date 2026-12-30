@@ -1147,10 +1147,16 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       need(days.every(day=>before.days.some(item=>item.id===day)),400,'Een gekozen dag bestaat niet in deze reis.');
       const photoSeconds=Number(url.searchParams.get('photoSeconds')??4);
       need(Number.isInteger(photoSeconds)&&photoSeconds>=2&&photoSeconds<=60,400,'Kies een fotoduur van 2 tot 60 seconden.');
+      const mode=url.searchParams.get('mode')??'full';
+      need(mode==='full'||mode==='no-gps'||mode==='no-descriptions'||mode==='photos',400,'Kies een geldige filmmodus.');
       const photos=url.searchParams.get('photos')!=='0',videos=url.searchParams.get('videos')!=='0';
-      const covers=url.searchParams.get('covers')!=='0',descriptions=url.searchParams.get('descriptions')!=='0',activities=url.searchParams.get('activities')!=='0';
-      need(photos||videos||covers||descriptions,400,'Kies ten minste één onderdeel voor de film.');
-      return exportMovie(res,before,signedIn,yaw,{days:days.length?new Set(days):undefined,photoSeconds,portrait:true,photos,videos,covers,descriptions,activities});
+      const covers=url.searchParams.get('covers')!=='0',descriptions=url.searchParams.get('descriptions')!=='0';
+      const tripTitle=url.searchParams.get('tripTitle')!=='0',dayTitles=url.searchParams.get('dayTitles')!=='0';
+      const activityTitles=url.searchParams.get('activityTitles')!=='0'&&url.searchParams.get('activities')!=='0';
+      const activityDescriptions=url.searchParams.get('activities')!=='0';
+      const gps=url.searchParams.get('gps')!=='0';
+      need(mode==='photos'||photos||videos||covers||descriptions||tripTitle||dayTitles||activityTitles||gps,400,'Kies ten minste één onderdeel voor de film.');
+      return exportMovie(res,before,signedIn,yaw,{mode,days:days.length?new Set(days):undefined,photoSeconds,portrait:true,photos,videos,covers,descriptions,tripTitle,dayTitles,activityTitles,activityDescriptions,gps});
     }
     if(action==='export'&&!resource&&(method==='GET'||method==='HEAD'))return streamExport(req,res,before,signedIn,url.searchParams.get('revision'));
   }

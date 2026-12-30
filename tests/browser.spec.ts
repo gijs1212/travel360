@@ -1654,7 +1654,7 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 
 test('Reisgenoot met exportrecht kan MP4 via Android bewaren',async({page})=>{
   const account={id:'film-member',name:'Reisgenoot',email:'member@example.test',verified:true};
-  const trip:Trip={id:'film-trip',ownerId:'film-owner',title:'Filmreis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:'film-owner',name:'Eigenaar',role:'owner'},{uid:account.id,name:account.name,role:'companion',permissions:{export:true}}],days:[{id:'film-day',date:'2026-01-01',title:'Filmdag',description:'',published:true,revision:1,routes:[],activities:[{id:'film-activity',title:'Plek',description:'',authorId:'film-owner',media:[{id:'film-photo',type:'photo',caption:'',mime:'image/jpeg',status:'ready'}]}]}]};
+  const trip:Trip={id:'film-trip',ownerId:'film-owner',title:'Filmreis',description:'Overtocht',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:'film-owner',name:'Eigenaar',role:'owner'},{uid:account.id,name:account.name,role:'companion',permissions:{export:true}}],days:[{id:'film-day',date:'2026-01-01',title:'Filmdag',description:'Dagtekst',published:true,revision:1,routes:[{id:'film-route',mode:'walk',source:'recorded',points:[[4.8,53],[4.9,53.1]]}],activities:[{id:'film-activity',title:'Plek',description:'Activiteittekst',authorId:'film-owner',media:[{id:'film-photo',type:'photo',caption:'',mime:'image/jpeg',status:'ready'}]}]}]};
   const messages:{type:string;trip:string;title:string;yaw:string}[]=[];
   await page.exposeFunction('movieMessage',(raw:string)=>messages.push(JSON.parse(raw)));
   await page.addInitScript(()=>Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:(raw:string)=>(window as unknown as {movieMessage:(raw:string)=>void}).movieMessage(raw)}}));
@@ -1681,12 +1681,53 @@ test('Reisgenoot met exportrecht kan MP4 via Android bewaren',async({page})=>{
   const zip=new ZipReader(new Uint8ArrayReader(await readFile(await file.path())));
   try{
     const entries=await zip.getEntries();
-    expect(entries.map(entry=>entry.filename)).toEqual(['0001-cover.jpg','0002-cover.jpg','0003-asset.jpg']);
+    expect(entries[0].filename).toBe('0001-cover.jpg');
+    expect(entries.some(entry=>entry.filename.endsWith('-route.jpg'))).toBe(true);
     if(!('getData' in entries[0]))throw new Error('JPG ontbreekt in de ZIP.');
     const data=await entries[0].getData(new Uint8ArrayWriter());
     expect(data?.slice(0,3)).toEqual(new Uint8Array([0xff,0xd8,0xff]));
   }
   finally{await zip.close();}
+  await page.getByLabel('Zonder GPS-route').check();
+  await expect(page.getByLabel('GPS-route',{exact:true})).toHaveCount(0);
+  await page.getByLabel('Zonder beschrijvingen, met namen').check();
+  await expect(page.getByLabel('Beschrijvingen en bijschriften')).toHaveCount(0);
+  await expect(page.getByLabel('Dagnamen')).toBeChecked();
+  await expect(page.getByLabel('Activiteitnamen')).toBeChecked();
+  await page.getByLabel('Alleen foto’s, ook 360°').check();
+  await expect(page.getByText('1 dia ·',{exact:false})).toBeVisible();
+});
+
+test('Filmmodus wordt met alle gekozen onderdelen aan de API doorgegeven',async({page})=>{
+  const account={id:'mode-owner',name:'Maker',email:'maker@example.test',verified:true};
+  const trip:Trip={id:'mode-trip',ownerId:account.id,title:'Modusreis',description:'Reistekst',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:7,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[{id:'mode-day',date:'2026-01-01',title:'Dag',description:'Dagtekst',published:true,revision:1,routes:[],activities:[{id:'mode-place',title:'Plek',description:'Activiteittekst',authorId:account.id,media:[{id:'mode-photo',type:'photo',caption:'Bijschrift',mime:'image/jpeg',status:'ready'}]}]}]};
+  await page.addInitScript(()=>{
+    const click=HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click=function(){
+      if(this.href.includes('/export/movie?')){(window as Window&{movieLink?:string}).movieLink=this.href;return;}
+      click.call(this);
+    };
+  });
+  await page.route('**/api/v1/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/mode-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/export/prepare'))return route.fulfill({json:{state:'idle',completed:0,total:0}});
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/reis/mode-trip');
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
+  await page.getByRole('button',{name:'Reis exporteren'}).click();
+  await page.getByLabel('Zonder beschrijvingen, met namen').check();
+  await page.getByRole('button',{name:'MP4 downloaden'}).click();
+  const url=new URL(await page.evaluate(()=>(window as Window&{movieLink?:string}).movieLink!));
+  expect(url.searchParams.get('mode')).toBe('no-descriptions');
+  expect(url.searchParams.get('dayTitles')).toBe('1');
+  expect(url.searchParams.get('activityTitles')).toBe('1');
+  expect(url.searchParams.get('descriptions')).toBe('0');
+  expect(url.searchParams.get('revision')).toBe('7');
 });
 
 test('Android instellingen tonen de voortgang van een offline reis',async({page})=>{

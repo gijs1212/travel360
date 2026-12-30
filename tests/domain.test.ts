@@ -1,5 +1,8 @@
 import {deepEqual,equal,ok} from 'node:assert/strict';
 import {test} from 'node:test';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,canRead,companionEdits,companionChangesAllowed,tripContent,forViewer,trip,type Trip} from '../packages/domain.ts';
 import {mergeTrip} from '../packages/merge.ts';
 import {defaults,duration,paginate,prefetchWindow,story,unseenStory,watchFraction,type Progress,type Slide} from '../packages/story.ts';
@@ -8,7 +11,8 @@ import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIn
 import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
 import {roadNetwork} from '../backend/road-matching.ts';
 import {estimateDayRoute} from '../backend/location-routing.ts';
-import {cornerMask,filmScenes} from '../backend/movie.ts';
+import {cornerMask,routeFrames} from '../backend/movie.ts';
+import {filmScenes} from '../packages/film.ts';
 
 function journey(id='trip-one'):Trip{
   return trip.parse({
@@ -62,7 +66,7 @@ test('filmselectie gebruikt dag-ID en laat media staan als activiteitstekst uitg
   const selected=filmScenes(sameNames,{days:new Set(['two'])});
   deepEqual(selected.map(scene=>scene.chapter),[1]);
   equal(selected[0].card.includes('De haven'),true);
-  const withoutActivities=filmScenes(trip,{days:new Set(['one']),activities:false});
+  const withoutActivities=filmScenes(trip,{days:new Set(['one']),activityTitles:false,descriptions:false});
   deepEqual(withoutActivities.filter(scene=>scene.asset&&!scene.card).map(scene=>scene.asset?.id),['one-photo','one-video','one-sphere','one-motion']);
   ok(withoutActivities.every(scene=>!scene.card.includes('Langs de kade')));
 });
@@ -72,6 +76,31 @@ test('film rondt de zichtbare fotohoeken af binnen het zwarte kader',()=>{
   equal(alpha(0,55),255);
   equal(alpha(22,55),0);
   equal(alpha(0,0),0);
+});
+test('filmmodi houden namen, beschrijvingen, GPS en foto’s afzonderlijk',()=>{
+  const trip=journey();
+  const full=filmScenes(trip);
+  ok(full.some(scene=>scene.kind==='route'));
+  ok(full.some(scene=>scene.card.includes('Bij eb vertrokken')));
+  const noGps=filmScenes(trip,{mode:'no-gps'});
+  ok(noGps.every(scene=>scene.kind!=='route'));
+  const noDescriptions=filmScenes(trip,{mode:'no-descriptions'});
+  ok(noDescriptions.some(scene=>scene.card.includes('De haven')));
+  ok(noDescriptions.some(scene=>scene.card==='Lopen'));
+  ok(noDescriptions.every(scene=>!scene.card.includes('Bij eb vertrokken')&&!scene.card.includes('Langs de kade')));
+  const photos=filmScenes(trip,{mode:'photos'});
+  deepEqual(photos.map(scene=>scene.asset?.id),['one-photo','one-sphere']);
+  ok(photos.every(scene=>scene.kind==='media'&&!scene.card));
+});
+test('GPS-filmbeelden tekenen de route vooruit zonder lege frames',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'travel360-film-test-'));
+  try{
+    const result=await routeFrames(directory,0,journey().days[0].routes,1,new AbortController().signal);
+    equal(result.frames,4);
+    const first=await readFile(result.path(0)),last=await readFile(result.path(3));
+    ok(first.subarray(0,14).toString().startsWith('P6\n360 640'));
+    ok(!first.equals(last));
+  }finally{await rm(directory,{force:true,recursive:true});}
 });
 test('handmatig gekozen locaties springen in volgorde, ook als de geschatte route extra bochten bevat',()=>{
   const base=journey();

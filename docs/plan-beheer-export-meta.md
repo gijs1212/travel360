@@ -44,6 +44,8 @@ De [huidige filmexport](../backend/movie.ts) verwerkt maximaal 80 foto's en vide
 
 **Onderdelen kiezen.** De gebruiker kan covers, beschrijvingen, GPS-animaties, activiteiten, foto's en video's afzonderlijk aan- en uitzetten. Dezelfde selectie geldt voor de film die een beheerder op sociale media wil plaatsen.
 
+**Filmmodi.** Toon vier duidelijke keuzes: volledig verhaal, zonder GPS-route, zonder beschrijvingen en alleen foto’s (ook 360°-foto’s). Bij ‘zonder beschrijvingen’ blijven reisnaam, dagnamen en activiteitnamen zichtbaar; bij ‘alleen foto’s’ verdwijnen covers, namen, route, tekst en video’s. In alle modi behalve ‘alleen foto’s’ kan de gebruiker de overige onderdelen afzonderlijk aan- of uitzetten. Dezelfde modus en vlaggen vormen het contract voor een latere sociale publicatieopdracht. De routefilm gebruikt nu een lokaal getekende schematische lijn met voortschrijdende marker, zonder kaarttegels.
+
 **Activiteiten uitzetten.** Verberg de activiteitstitel, locatie en beschrijving, ook als de titel op een mediadia staat. Behoud foto's en video's op hun oorspronkelijke plek zolang hun eigen opties aanstaan.
 
 **Vast staand formaat van 9:16.** Volg de [vormgeving van de verhaalspeler](../apps/web/src/style.css). Centreer foto's en video's op zwart, behoud het volledige beeld en de oorspronkelijke verhoudingen en rond de vier hoeken van het zichtbare beeld af. Dit geldt ook voor de film voor sociale media.
