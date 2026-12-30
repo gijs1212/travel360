@@ -38,26 +38,24 @@ class TrackingService : Service(), LocationListener {
     private var paused = false
     private var balanced = false
     private val main = Handler(Looper.getMainLooper())
-    private val gpsListener = LocationListener { location ->
-        onLocationChanged(location)
-        if (location.accuracy <= 50f) stopGpsBurst()
-    }
-    private val stopBurst = Runnable { stopGpsBurst() }
+    private val networkListener = LocationListener { location -> onLocationChanged(location) }
+    private var networkFallbackActive = false
+    private var lastGpsAt = 0L
     private val requestFallback = object : Runnable {
         override fun run() {
-            if (!balanced || paused || trip == null) return
-            val recent = last?.let { it.accuracy <= 25f && System.currentTimeMillis() - it.time in 0..30000L } == true
-            if (!recent && manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                runCatching { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10000L, 10f, gpsListener) }
-                main.removeCallbacks(stopBurst)
-                main.postDelayed(stopBurst, 45000L)
+            if (paused || trip == null) return
+            val gpsReady = lastGpsAt != 0L && manager.isProviderEnabled(LocationManager.GPS_PROVIDER) &&
+                SystemClock.elapsedRealtime() - lastGpsAt < 120000L
+            if (gpsReady && networkFallbackActive) {
+                manager.removeUpdates(networkListener)
+                networkFallbackActive = false
+            } else if (!gpsReady && !networkFallbackActive && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                networkFallbackActive = runCatching {
+                    manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 60000L, 20f, networkListener)
+                }.isSuccess
             }
             main.postDelayed(this, 60000L)
         }
-    }
-    private fun stopGpsBurst() {
-        main.removeCallbacks(stopBurst)
-        manager.removeUpdates(gpsListener)
     }
     @Volatile private var last: Location? = null
     private var lastWrite = 0L
@@ -126,7 +124,8 @@ class TrackingService : Service(), LocationListener {
                     paused = true
                     main.removeCallbacks(requestFallback)
                     manager.removeUpdates(this)
-                    stopGpsBurst()
+                    manager.removeUpdates(networkListener)
+                    networkFallbackActive = false
                     saveState()
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
                 }
@@ -146,7 +145,8 @@ class TrackingService : Service(), LocationListener {
                 }
                 val fresh = !command.getBooleanExtra("restored", false) && (trip != newTrip || uid != newUid)
                 manager.removeUpdates(this)
-                stopGpsBurst()
+                manager.removeUpdates(networkListener)
+                networkFallbackActive = false
                 uid = newUid
                 syncingUid = newUid
                 firstPending = fresh || GpsUploadSync.lastUpload(this, newUid) == 0L
@@ -159,6 +159,7 @@ class TrackingService : Service(), LocationListener {
                 paused = command.getBooleanExtra("paused", false)
                 last = null
                 lastWrite = 0
+                lastGpsAt = 0
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
@@ -177,27 +178,17 @@ class TrackingService : Service(), LocationListener {
     private fun beginSampling() {
         try {
             main.removeCallbacks(requestFallback)
-            stopGpsBurst()
             manager.removeUpdates(this)
+            manager.removeUpdates(networkListener)
+            networkFallbackActive = false
             balanced = getSystemService(PowerManager::class.java).isPowerSaveMode ||
                 getSharedPreferences(PREFS, MODE_PRIVATE).getString("accuracy", "balanced") == "balanced"
-            val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-                .filter { manager.isProviderEnabled(it) }
-            if (providers.isEmpty()) {
-                manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 30000L, 20f, this)
-                main.postDelayed(requestFallback, 60000L)
-                return
-            }
-            if (LocationManager.NETWORK_PROVIDER in providers)
-                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 30000L, if (balanced) 0f else 20f, this)
-            if (LocationManager.GPS_PROVIDER in providers && !balanced)
-                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 15000L, 10f, this)
-            if (balanced) {
-                manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 30000L, 20f, this)
-                if (LocationManager.GPS_PROVIDER in providers) main.post(requestFallback)
-            }
-            val recent = providers.mapNotNull { manager.getLastKnownLocation(it) }
-                .filter { System.currentTimeMillis() - it.time in 0..60000L }
+            if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER))
+                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, if (balanced) 60000L else 30000L, 10f, this)
+            main.post(requestFallback)
+            val recent = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { manager.isProviderEnabled(it) }.mapNotNull { manager.getLastKnownLocation(it) }
+                .filter { System.currentTimeMillis() - it.time in 0..60000L && it.hasAccuracy() && it.accuracy <= 80f }
                 .minByOrNull { it.accuracy }
             if (last == null && recent != null) onLocationChanged(recent)
             saveState()
@@ -248,15 +239,18 @@ class TrackingService : Service(), LocationListener {
     override fun onLocationChanged(location: Location) {
         val activeUid = uid ?: return
         val activeTrip = trip ?: return
-        if (paused || (location.hasAccuracy() && location.accuracy > (if (last == null || balanced) 250f else 80f))) return
+        if (paused || !location.hasAccuracy() || location.accuracy > 80f ||
+            System.currentTimeMillis() - location.time !in -30000L..120000L) return
+        if (location.provider == LocationManager.GPS_PROVIDER) lastGpsAt = SystemClock.elapsedRealtime()
+        else if (lastGpsAt != 0L && manager.isProviderEnabled(LocationManager.GPS_PROVIDER) && SystemClock.elapsedRealtime() - lastGpsAt < 120000L) return
         val previous = last
         val seconds = (location.time - lastWrite) / 1000.0
         if (previous != null) {
             if (seconds <= 0) return
             val meters = previous.distanceTo(location).toDouble()
             val noise = maxOf(8.0, minOf(50.0, (previous.accuracy + location.accuracy) / 2.0))
-            if (seconds < (if (balanced) 30 else 40) && meters < noise) return
-            if (meters / seconds > 370) return
+            if (seconds < 30 && meters < noise) return
+            if (meters / seconds > 100 || location.hasSpeed() && location.speed < 2f && meters / seconds > 15 && seconds < 300) return
         }
         store.insert(activeUid, activeTrip, share, location)
         lastWrite = location.time
@@ -303,8 +297,8 @@ class TrackingService : Service(), LocationListener {
         unregisterReceiver(powerChange)
         syncExecutor.shutdownNow()
         main.removeCallbacks(requestFallback)
-        stopGpsBurst()
         manager.removeUpdates(this)
+        manager.removeUpdates(networkListener)
         stopForeground(STOP_FOREGROUND_REMOVE)
         store.close()
         isRunning = false

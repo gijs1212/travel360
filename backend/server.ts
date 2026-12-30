@@ -9,7 +9,7 @@ import {pipeline} from 'node:stream/promises';
 import {configure} from '@zip.js/zip.js';
 import {z} from 'zod';
 import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,companionChangesAllowed,companionEdits,tripContent,date,forViewer,getAsset,id,memberPermissions,permitted,title,trip as tripSchema,tripRole,type Trip} from '../packages/domain.ts';
-import {gpsSettings,isGPSRoute,privateLeg} from '../packages/gps.ts';
+import {gpsSettings,isGPSRoute} from '../packages/gps.ts';
 import {approvePairing,claimPairing,createPairing,hostPairing,receiverConnection,tvCookie,tvMediaTrip} from './tv.ts';
 import {progressKey,type Progress} from '../packages/story.ts';
 import {notificationSettings,playbackSettings} from '../packages/preferences.ts';
@@ -26,7 +26,6 @@ import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,typ
 import {tripSlug} from '../packages/links.ts';
 import {batchDates,batchInput,dayGPSSettings,dayTracks,livePositions,planGPS,publishDelayedGPS,saveGPS,tripBatches,journeyRoutes,gpsRecorder,assignGPSRecorder,gpsUploadStatus,recordGPSUpload,type Batch} from './gps.ts';
 import {estimateDayRoute,searchPlaces} from './location-routing.ts';
-import {getRoadNetwork} from './road-matching.ts';
 import {readiness} from './readiness.ts';
 
 configure({useWebWorkers:false});
@@ -1050,16 +1049,6 @@ async function handle(req:IncomingMessage,res:ServerResponse){
         if(mode==='manual'){
           const generated=day.manualRoute&&JSON.stringify(day.manualRoute)===JSON.stringify(old?.manualRoute)&&old?.routes.length?old.routes:await estimateDayRoute(day);
           routes.splice(0,routes.length,...generated);
-        }else if(mode==='android'&&routes.some(route=>route.source==='estimated')){
-          const geometry=await getRoadNetwork();
-          const zones=(await dayGPSSettings(tripId,day.id))?.zones??[];
-          for(const [index,route] of routes.entries()){
-            if(route.source!=='estimated')continue;
-            const prior=old?.routes.find(item=>item.id===route.id&&item.mode===route.mode&&JSON.stringify(item.points)===JSON.stringify(route.points));
-            const matched=prior?.networkMatch?{points:prior.points,networkMatch:prior.networkMatch}:
-              geometry?.(route.points,route.mode,(a,b)=>!privateLeg(a,b,zones))??{points:route.points};
-            routes[index]={...route,networkMatch:undefined,...matched};
-          }
         }
         routes.push(...old?.routes.filter(isGPSRoute)??[]);
         const item={...day,gpsMode:old&&old.gpsMode===undefined&&input.gpsMode===before.gpsMode?undefined:mode,activities,routes};

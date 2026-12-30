@@ -113,8 +113,6 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
     instance.jumpTo({center,zoom});
   },[ready,displayed,center,zoom]);
   const current=routes[segment];
-  const matchLabel=current?.networkMatch==='full'?current.mode==='train'?'Volgt het spoor':'Volgt wegen en paden':
-    current?.networkMatch==='partial'?'Deels gekoppeld aan de kaart':undefined;
   const a=current?.points[0]??center;
   const b=current?.points.at(-1)??a;
   const [x,y]=project(center);
@@ -137,7 +135,6 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
       <span>{a[1].toFixed(3)}, {a[0].toFixed(3)} <MoveUpRight size={14}/> {b[1].toFixed(3)}, {b[0].toFixed(3)}</span>
     </div>}
     <span className="route-label">{stopIndex!==undefined?waypoints![stopIndex].title:inGap?'Volgend traject':nl.modes[current.mode]+' · '+(current.source==='estimated'?'Geschat':current.excursion?'Apart GPS-traject':'Opgenomen')}</span>
-    {!inGap&&matchLabel&&<span className="route-match">{matchLabel} <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></span>}
   </div>;
 }
 

@@ -82,6 +82,7 @@ export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zone
       section=[];
     }
     for(const point of track.points){
+      if((point.accuracy??0)>80){finish();continue;}
       const time=Date.parse(point.time);
       while(start<times.length&&times[start]<time-90000)start++;
       let overlaps=false;
@@ -96,7 +97,8 @@ export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zone
       if(previous){
         const leg=distance(previous.coordinates,point.coordinates);
         const crossesZone=privateLeg(previous.coordinates,point.coordinates,zones,Math.max(previous.accuracy??0,point.accuracy??0));
-        if(crossesZone||time-Date.parse(previous.time)>300000||section.length>=20000)finish();
+        const seconds=(time-Date.parse(previous.time))/1000;
+        if(crossesZone||seconds>300||seconds<=0||leg/seconds>100||point.speed!==undefined&&point.speed<2&&leg/seconds>15||section.length>=20000)finish();
         else if(leg<.1)continue;
       }
       section.push(point);

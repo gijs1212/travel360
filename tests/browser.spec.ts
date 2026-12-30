@@ -1688,7 +1688,7 @@ test('Android instellingen tonen de voortgang van een offline reis',async({page}
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.11\/Travel360-1\.4\.11\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.12\/Travel360-1\.4\.12\.apk$/u);
 });
 
 
@@ -1791,13 +1791,14 @@ test('GPS-uploadtimer en recorderkeuze zijn alleen voor reisleden, uitnodigen zo
     if(path.endsWith('/trips/mine'))return route.fulfill({json:viewer===owner.id?[trip]:[]});
     if(path.endsWith('/trips/gps-select'))return route.fulfill({json:trip});
     if(path.endsWith('/gps-recorder')){if(method==='PUT')selected=route.request().postDataJSON().uid;else gets++;return route.fulfill({json:{uid:selected,lastUploadAt:Date.now(),nextUploadAt:Date.now()+300000}});}
-    if(path.endsWith('/live-map'))return route.fulfill({json:{positions:[],routes:[],journey:[]}});
+    if(path.endsWith('/live-map'))return route.fulfill({json:{positions:[],routes:[[[4.04,51.75],[4.13,51.73]],[[4.34,51.69],[4.44,51.69]]],journey:[]}});
     if(path.endsWith('/invitations')){if(method==='POST'){invite=route.request().postDataJSON().targetUid;return route.fulfill({status:201,json:{code:'test-code'}});}return route.fulfill({json:[]});}
     if(path.endsWith('/invitations/lookup')){lookupEmail=route.request().postDataJSON().email;return route.fulfill({json:{people:lookupEmail.toLowerCase()==='nieuwe@example.test'?[{uid:'new-traveler',name:'Nieuwe reiziger'}]:[]}});}
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
   });
   await page.goto('/reis/gps-select');
+  await expect(page.getByText('Opgenomen GPS-trajecten: 2.',{exact:false})).toBeVisible();
   const panel=page.getByRole('region',{name:'GPS-opname van de reis'});
   await expect(panel.getByText('Volgende GPS-upload over')).toBeVisible();
   for(const trigger of [page.getByRole('button',{name:'Meer',exact:true}),page.getByRole('button',{name:'Mijn account',exact:true}),panel.getByRole('combobox',{name:'GPS-reiziger'})]){

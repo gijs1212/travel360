@@ -7,6 +7,7 @@ import {manifest} from '../packages/archive.ts';
 import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIndex} from '../packages/route.ts';
 import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
 import {roadNetwork} from '../backend/road-matching.ts';
+import {estimateDayRoute} from '../backend/location-routing.ts';
 
 function journey(id='trip-one'):Trip{
   return trip.parse({
@@ -163,7 +164,7 @@ test('de kaart glijdt over een onderbreking zonder een nieuwe routelijn te teken
   deepEqual(midway.points,[second.points[0],second.points[0]]);
   equal(routePlayback([first,second],.8).inGap,false);
 });
-test('GPS volgt verbonden wegbochten en spoor, met terugval bij privacyzones en afwezige wegen',()=>{
+test('bewaarde wegmatcher blijft beschikbaar voor later gebruik',()=>{
   const corner:[number,number]=[4.0002,53.0003];
   const makeWay=(tags:Record<string,string>,nodes:number[],points:[number,number][])=>({
     type:'way',tags,nodes,geometry:points.map(([lon,lat])=>({lon,lat})),
@@ -186,6 +187,12 @@ test('GPS volgt verbonden wegbochten en spoor, met terugval bij privacyzones en 
   const away:[number,number][]=[[4,52.98],[4.0001,52.981]];
   deepEqual(match(away,'bike',safe),{points:away});
   deepEqual(match(gps,'walk',(a,b)=>!privateLeg(a,b,[{center:corner,radius:25}])),{points:gps});
+});
+test('handmatig ingevoerde route blijft tijdelijk op de gekozen punten',async()=>{
+  const day=journey().days[0];
+  const routes=await estimateDayRoute({...day,manualRoute:{places:['Vertrek','Aankomst'],coordinates:[[4.15,51.75],[4.43,51.69]],mode:'car'}});
+  deepEqual(routes[0].points,[[4.15,51.75],[4.43,51.69]]);
+  equal(routes[0].networkMatch,undefined);
 });
 test('een reisgenoot wijzigt eigen bijdragen zonder reisrechten of hosts te overschrijven',()=>{
   const before=journey();

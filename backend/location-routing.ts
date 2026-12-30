@@ -32,12 +32,5 @@ export async function estimateDayRoute(day:Day):Promise<Route[]>{
   if(places.length<2)return [];
   const points=manual.coordinates?.length===places.length?manual.coordinates:await Promise.all(places.map(locate));
   const route:Route={id:keyFor('manual-route',day.id),source:'estimated',mode:manual.mode,points};
-  const profile=manual.mode==='car'?'car':manual.mode==='bike'?'bike':manual.mode==='walk'?'foot':undefined;
-  if(!profile)return [route];
-  const coordinates=points.map(point=>point.join(',')).join(';');
-  try{
-    const response=await fetch('https://routing.openstreetmap.de/routed-'+profile+'/route/v1/driving/'+coordinates+'?overview=simplified&geometries=geojson',{signal:AbortSignal.timeout(10000),headers:{'User-Agent':'Travel360 (https://travel360.gijsoverweel.nl)'}});
-    if(response.ok){const data=await response.json() as {routes?:{geometry:{coordinates:Point[]}}[]};const line=data.routes?.[0]?.geometry.coordinates;if(line&&line.length>=2&&line.length<=20000)return [{...route,points:line,networkMatch:'full'}];}
-  }catch{/* Preserve the ordered waypoints if no road route is available. */}
   return [route];
 }
