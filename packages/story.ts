@@ -62,7 +62,7 @@ function daySlides(trip:Trip, day:Day, dayNumber:number, budget:number):Slide[] 
   }
   return slides;
 }
-export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:Progress,journey?:Route[]):Slide[] {
+export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:Progress,journey?:Route[],includeTripIntro=true):Slide[] {
   const days=trip.days.flatMap((day,index)=>{
     if(selectedDays && !selectedDays.has(day.id)) return [];
     const slides=daySlides(trip,day,index+1,budget);
@@ -74,7 +74,7 @@ export function story(trip:Trip,budget=430,selectedDays?:Set<string>,progress?:P
   if(selectedDays && !days.length) return [];
   const coverDays=selectedDays?trip.days.filter(day=>selectedDays.has(day.id)):trip.days;
   const assets=[...(trip.coverAsset?[trip.coverAsset]:[]),...coverDays.flatMap(day=>day.activities.flatMap(activity=>activity.media))];
-  const intro:Slide[]=[{id:trip.id+':cover',tripId:trip.id,kind:'cover',title:trip.title,subtitle:trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · '),...cover(assets,trip.coverAsset?.id??trip.coverId)}];
+  const intro:Slide[]=includeTripIntro?[{id:trip.id+':cover',tripId:trip.id,kind:'cover',title:trip.title,subtitle:trip.members.filter(member=>member.role!=='companion').map(member=>member.name).join(' · '),...cover(assets,trip.coverAsset?.id??trip.coverId)}]:[];
   if(!selectedDays){
     paginate(trip.description,budget).forEach((text,index)=>intro.push({id:trip.id+':text:'+index,tripId:trip.id,kind:'text',title:trip.title,text}));
     const routes=journey??trip.days.flatMap(day=>day.routes);

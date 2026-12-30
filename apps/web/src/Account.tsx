@@ -20,6 +20,7 @@ export function Account({close,loggedIn,reset}:{close:()=>void;loggedIn:(user:Us
   return <form onSubmit={submit} className="account-form">
     <div className="dialog-heading"><h2>{{login:'Inloggen',register:'Account maken',recovery:'Wachtwoord vergeten',reset:'Nieuw wachtwoord'}[mode]}</h2><button className="icon-btn" type="button" aria-label="Sluiten" onClick={close}><X/></button></div>
     {mode==='register'&&<label>Naam<input autoComplete="nickname" name="name" required maxLength={160}/></label>}
+    {mode==='register'&&<label>Taal<select name="language" defaultValue="" required><option value="" disabled>Kies je taal</option><option value="nl">Nederlands</option><option value="en">English</option></select></label>}
     {mode!=='reset'&&<label>E-mailadres<input autoComplete="email" name="email" type="email" required/></label>}
     {mode!=='recovery'&&<label>Wachtwoord<input name="password" type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={8} required/></label>}
     {error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}

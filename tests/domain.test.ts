@@ -47,6 +47,14 @@ test('verhaalvolgorde behoudt ieder media-item en slaat lege dia’s over',()=>{
   deepEqual(queue.filter(slide=>slide.kind==='asset').map(slide=>slide.asset.type),['photo','video','photo360','video360']);
   equal(new Set(queue.map(slide=>slide.id)).size,queue.length);
 });
+test('gekozen dagen bevatten geen reisintro of niet gekozen dag',()=>{
+  const trip=journey();
+  const chosen=trip.days[0];
+  const slides=story(trip,430,new Set([chosen.id]),undefined,undefined,false);
+  ok(slides.length>0);
+  ok(slides.every(slide=>slide.dayId===chosen.id));
+  equal(slides[0].kind,'cover');
+});
 test('handmatig gekozen locaties springen in volgorde, ook als de geschatte route extra bochten bevat',()=>{
   const base=journey();
   const day=base.days[0];

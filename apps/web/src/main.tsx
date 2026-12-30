@@ -231,6 +231,8 @@ function App(){
   const file=useRef<HTMLInputElement>(null);
   const [archiveImport,setArchiveImport]=useState<AbortController>();
   const [cloudExport,setCloudExport]=useState<Trip>();
+  const [cloudExportDay,setCloudExportDay]=useState<string>();
+  const [localExport,setLocalExport]=useState<{trip:Trip;key:string;dayId?:string}>();
   const navigation=useRef(0);
   const objectURLs=useRef(new Map<string,string>());
   const preferenceWrites=useRef(Promise.resolve());
@@ -1021,7 +1023,8 @@ function App(){
               <div className="menu-group"/>
 
               {(active.local||permitted(active.trip,account?.id,'export'))&&<button onClick={()=>void download(active)}><ArrowDownToLine size={17}/> Downloaden</button>}
-              {!active.local&&permitted(active.trip,account?.id,'export')&&<button onClick={()=>setCloudExport(active.trip)}><Play size={17}/> Reis als MP4 exporteren</button>}
+              {!active.local&&permitted(active.trip,account?.id,'export')&&<button onClick={()=>{setCloudExportDay(undefined);setCloudExport(active.trip);}}><Play size={17}/> Reis exporteren</button>}
+              {active.local&&<button onClick={()=>setLocalExport({trip:active.trip,key:active.key})}><Play size={17}/> JPG exporteren</button>}
               {(active.local||permitted(active.trip,account?.id,'export'))&&<>
                 <button disabled={!!busy} onClick={()=>void exportBook(active,'print')}><Printer size={17}/> Reisboek afdrukken of als PDF bewaren</button>
                 <button disabled={!!busy} onClick={()=>void exportBook(active,'html')}><Code2 size={17}/> Offline HTML-reisboek downloaden</button>
@@ -1095,6 +1098,7 @@ function App(){
                   {thread?.target===activity.id&&<Comments key={activity.id} tripId={active.trip.id} target={activity.id} uid={account?.id} moderate={canManage(active.trip,account?.id)} signIn={()=>setAuth(true)}/>}
                 </div>)}
                 <div className="inline"><button className="button flat small" onClick={()=>playTrip(active,day.id)}><Play size={14}/> Bekijk deze dag</button>
+                  {(active.local||permitted(active.trip,account?.id,'export'))&&<button className="button flat small" onClick={()=>{if(active.local)setLocalExport({trip:active.trip,key:active.key,dayId:day.id});else{setCloudExportDay(day.id);setCloudExport(active.trip);}}}>Dag exporteren</button>}
                   {(day.routes.length>0||manualWaypoints(day)?.length)&&<button className="button flat small" aria-expanded={routeDay===day.id} onClick={()=>setRouteDay(current=>current===day.id?'':day.id)}><MapPin size={15}/> Route</button>}
                   {!active.local&&dayGPSMode(active.trip,day)==='android'&&canManage(active.trip,account?.id)&&<button className="button flat small" aria-expanded={gpsDay===day.id} onClick={()=>setGPSDay(current=>current===day.id?'':day.id)}>GPS beheren</button>}
                   {!active.local&&<button className="button flat small" aria-expanded={thread?.target===day.id} onClick={()=>setThread(current=>current?.target===day.id?undefined:{title:day.title,target:day.id})}>Reacties op dag</button>}
@@ -1248,7 +1252,8 @@ function App(){
     {args.get('invite')&&account&&!auth&&location.search.includes('invite=')&&<div className="toast"><span>Je hebt een reisuitnodiging.</span><button className="button light small" onClick={()=>void api('/invitations/'+encodeURIComponent(args.get('invite')!)+'/accept','POST',{}).then(()=>{history.replaceState(history.state,'',location.pathname);setNotice('Uitnodiging geaccepteerd.');return refreshCloud();}).catch(error=>setProblem(error.message))}>Accepteren</button></div>}
     {confirmCloudDelete&&<Modal label="Reis verwijderen" close={()=>setConfirmCloudDelete(undefined)}><div className="account-form"><h2>Reis verwijderen?</h2><p>‘{confirmCloudDelete.title}’ wordt naar de prullenbak verplaatst.</p><div className="dialog-actions"><button className="button outline" onClick={()=>setConfirmCloudDelete(undefined)}>Annuleren</button><button className="button destructive" onClick={()=>void api('/trips/'+confirmCloudDelete.id,'DELETE').then(()=>{setConfirmCloudDelete(undefined);navigate(page,true);void refreshCloud();setNotice('Reis naar de prullenbak verplaatst.');}).catch(error=>setProblem(error.message))}><Trash2 size={16}/> Verwijderen</button></div></div></Modal>}
     {confirmDelete&&<Modal close={()=>setConfirmDelete(undefined)}><div className="account-form"><h2>Lokale reis verwijderen?</h2><p>De lokale kopie van ‘{confirmDelete.trip.title}’ wordt van dit apparaat verwijderd.</p><div className="dialog-actions"><button className="button outline" onClick={()=>setConfirmDelete(undefined)}>Annuleren</button><button className="button primary" onClick={()=>void removeLocal(confirmDelete.key).then(()=>{setConfirmDelete(undefined);navigate(page,true);return refreshLocal();}).catch(error=>setProblem(error.message))}>Verwijderen</button></div></div></Modal>}
-    {cloudExport&&account&&<Modal label="Reisarchief" close={()=>setCloudExport(undefined)}><div className="account-form"><div className="dialog-heading"><h2>Reisarchief</h2><button className="icon-btn" aria-label="Sluiten" onClick={()=>setCloudExport(undefined)}><X/></button></div><ExportPreparation trip={cloudExport} offlineSaved={()=>{void refreshLocal();setCloudExport(undefined);setNotice('Reis offline beschikbaar in je bibliotheek.');}}/></div></Modal>}
+    {cloudExport&&account&&<Modal label="Reisarchief" close={()=>setCloudExport(undefined)}><div className="account-form"><div className="dialog-heading"><h2>Reisarchief</h2><button className="icon-btn" aria-label="Sluiten" onClick={()=>setCloudExport(undefined)}><X/></button></div><ExportPreparation trip={cloudExport} initialDayId={cloudExportDay} offlineSaved={()=>{void refreshLocal();setCloudExport(undefined);setNotice('Reis offline beschikbaar in je bibliotheek.');}}/></div></Modal>}
+    {localExport&&<Modal label="Reis exporteren" close={()=>setLocalExport(undefined)}><div className="account-form"><div className="dialog-heading"><h2>Reis exporteren</h2><button className="icon-btn" aria-label="Sluiten" onClick={()=>setLocalExport(undefined)}><X/></button></div><ExportPreparation trip={localExport.trip} initialDayId={localExport.dayId} localKey={localExport.key}/></div></Modal>}
     {playing&&<Suspense fallback={<div className="story"><button className="icon-btn inverse" onClick={closeStory} aria-label="Verhaal sluiten"><X/></button></div>}><div data-position={position}><StoryMount key={playing.watch?.id??'verhaal'} slides={playing.slides} source={source} mapStyle={playing.local?undefined:feed.mapStyle} online={!playing.local} settings={prefs.playback} change={changePlayback} close={closeStory} complete={mark} position={locate} start={playing.start} tv={playing.tv} tvPair={account&&!playing.local&&!playing.preview&&(!playing.watch||playing.watch.leader)?(slide,done)=>{
       const item=playing.lookup.get(slide.tripId);
       return item&&item.trip.published&&canManage(item.trip,account.id)?<TvPairing trip={item.trip} roomId={playing.watch?.id} slideId={slide.id} join={state=>{done();if(playing.watch?.id!==state.id)joinWatch(item,state);}}/>:<p>Een host kan een gepubliceerde reis streamen.</p>;

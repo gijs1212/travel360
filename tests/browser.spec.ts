@@ -88,7 +88,7 @@ test('PWA manifest, iconen en offline shell zijn installeerbaar',async()=>{
 test('meldingen wachten offline en hervatten na verbinding met backoff',async({page,context})=>{
   const account={id:'notification-retry',name:'Test melder',email:'notification@example.test',verified:true};
   let requests=0,preferences=0;
-  await page.route('**/api/v1/**',route=>{
+  await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path.endsWith('/account'))return route.fulfill({json:account});
     if(path.endsWith('/feed'))return route.fulfill({json:{trips:[],progress:{}}});
@@ -345,6 +345,7 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   await page.getByLabel('Naam').fill('Lokale reiziger');
   await page.getByLabel('E-mailadres').fill('lokaal-'+Date.now()+'@example.test');
   await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await expect(page.getByRole('button',{name:'Mijn account'})).toBeVisible();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
@@ -447,6 +448,16 @@ test('maakt een lokaal reisdagboek met foto en speelt het geëxporteerde archief
   page.on('request',request=>{if(request.url().includes('/api/'))requests.push(request.url());});
   await page.locator('input[aria-label="Lokaal reisbestand"]').setInputFiles(filename!);
   await expect(page.getByText('Lokaal archief',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Meer',exact:true}).click();
+  await page.getByRole('button',{name:'JPG exporteren'}).click();
+  const jpgDownload=page.waitForEvent('download');
+  await page.getByRole('button',{name:'JPG’s downloaden'}).click();
+  const jpgZip=new ZipReader(new Uint8ArrayReader(await readFile((await (await jpgDownload).path())!)));
+  try{
+    const entries=await jpgZip.getEntries();
+    expect(entries.some(entry=>entry.filename.endsWith('-asset.jpg'))).toBe(true);
+  }finally{await jpgZip.close();}
+  await page.getByRole('button',{name:'Sluiten',exact:true}).click();
   await page.getByRole('button',{name:'Verhaal afspelen'}).click();
   await expect(page.getByRole('dialog',{name:'Verhaalspeler'})).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('heading',{name:'Reis langs de Wadden'})).toBeVisible();
@@ -602,6 +613,7 @@ test('reisdagen van een afgelopen reis hebben een begrensde datumkiezer',async({
   await page.getByLabel('Naam').fill('Lokale reiziger');
   await page.getByLabel('E-mailadres').fill('kalender@example.test');
   await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Kalenderproef');
@@ -634,6 +646,7 @@ test('GPS aanpassen bewaart de oude locaties en de activiteitlocatie verschijnt 
   await page.getByLabel('Naam').fill('Lokale reiziger');
   await page.getByLabel('E-mailadres').fill('gps-wijziging@example.test');
   await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('GPS wijziging');
@@ -674,6 +687,7 @@ test('geselecteerde media zijn samen te kopiëren en te verplaatsen',async({page
   await page.getByLabel('Naam').fill('Lokale reiziger');
   await page.getByLabel('E-mailadres').fill('bulk@example.test');
   await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Bulkproef');
@@ -717,6 +731,7 @@ test('speler toont foto, video, 360°-foto en 360°-video afzonderlijk',async({p
   await page.getByLabel('Naam').fill('Lokale reiziger');
   await page.getByLabel('E-mailadres').fill('lokaal-'+Date.now()+'@example.test');
   await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await page.getByLabel('Reisnaam').fill('Reis met vier mediatypen');
@@ -831,6 +846,7 @@ test('ingelogde website publiceert een reis in het afzonderlijke Appwrite-projec
   await page.getByLabel('Naam',{exact:true}).fill('Testreiziger');
   await page.getByLabel('E-mailadres').fill('reis-'+unique+'@example.test');
   await page.getByLabel('Wachtwoord',{exact:true}).fill('Testwachtwoord-2026!');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
@@ -911,6 +927,7 @@ test('wifi-wachtrij bewaart bestanden na herladen, laat concepten bewerken en up
   await page.getByLabel('Naam',{exact:true}).fill('Wachtrijreiziger');
   await page.getByLabel('E-mailadres').fill('wifi-'+crypto.randomUUID()+'@example.test');
   await page.getByLabel('Wachtwoord',{exact:true}).fill('Reistest-2026!');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await expect(page.getByRole('button',{name:'Mijn account',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
@@ -967,7 +984,7 @@ test('een eerder ingelogde reiziger zet offline een foto klaar die na herstel va
     };
   });
   const response=await page.request.post(cloud+'/api/v1/account/register',{
-    headers:{Origin:cloud!},data:{name:'Offline reiziger',email:'offline-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()},
+    headers:{Origin:cloud!},data:{name:'Offline reiziger',email:'offline-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID(),language:'nl'},
   });
   expect(response.ok()).toBe(true);
   const account=await response.json();
@@ -1018,7 +1035,7 @@ test('Dag opslaan zet meerdere dagen op het apparaat en uploadt ze zodra wifi te
   });
   const origin={Origin:cloud!};
   const login=await page.request.post(cloud+'/api/v1/account/register',{
-    headers:origin,data:{name:'Dagreiziger',email:'dag-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()},
+    headers:origin,data:{name:'Dagreiziger',email:'dag-upload-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID(),language:'nl'},
   });
   expect(login.ok()).toBe(true);
   const {id:uid}=await login.json();
@@ -1081,7 +1098,7 @@ test('een offline concept kan bij overlappende wijzigingen worden vergeleken en 
   test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist de geïsoleerde webserver.');
   await page.addInitScript(()=>localStorage.setItem('travel360:preferences',JSON.stringify({uploadPolicy:'all'})));
   const registered=await context.request.post(cloud+'/api/v1/account/register',{
-    headers:{Origin:cloud!},data:{name:'Offlinereiziger',email:'conflict-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()},
+    headers:{Origin:cloud!},data:{name:'Offlinereiziger',email:'conflict-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID(),language:'nl'},
   });
   expect(registered.ok()).toBe(true);
   const user=await registered.json() as {id:string;name:string};
@@ -1218,12 +1235,12 @@ test('samen kijken en tv-stream met zescijferige code, privémedia en bediening'
   test.skip(!cloud||!/^http:\/\/localhost:[0-9]+$/u.test(cloud),'Vereist geïsoleerde Appwrite.');
   const origin={Origin:cloud!};
   const credentials={email:'watch-host-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()};
-  const registered=await page.request.post(cloud+'/api/v1/account/register',{headers:origin,data:{name:'Kijkhost',...credentials}});
+  const registered=await page.request.post(cloud+'/api/v1/account/register',{headers:origin,data:{name:'Kijkhost',language:'nl',...credentials}});
   expect(registered.ok()).toBe(true);
   const host=await registered.json() as {id:string;name:string};
   const other=await browser.newContext(),tvContext=await browser.newContext();
   try{
-    const registration=await other.request.post(cloud+'/api/v1/account/register',{headers:origin,data:{name:'Medekijker',email:'watch-guest-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID()}});
+    const registration=await other.request.post(cloud+'/api/v1/account/register',{headers:origin,data:{name:'Medekijker',email:'watch-guest-'+crypto.randomUUID()+'@example.test',password:'Test-'+crypto.randomUUID(),language:'nl'}});
     expect(registration.ok()).toBe(true);
     const title='Samen kijken '+crypto.randomUUID();
     const created=await page.request.post(cloud+'/api/v1/trips',{headers:origin,data:{id:crypto.randomUUID(),title,ownerId:host.id,description:'',location:'',timeZone:'Europe/Amsterdam',status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:host.id,name:host.name,role:'owner'}],days:[]}});
@@ -1575,6 +1592,7 @@ test('Android nieuwe huidige reis selecteert GPS en vraagt direct om opname',asy
   await page.getByLabel('Naam').fill('GPS-reiziger');
   await page.getByLabel('E-mailadres').fill('gps-app@example.test');
   await page.getByLabel('Wachtwoord').fill('Travel360!Lokaal123');
+  await page.getByLabel('Taal').selectOption('nl');
   await page.getByRole('button',{name:'Registreren',exact:true}).click();
   await page.getByRole('button',{name:'Nieuwe reis',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'GPS',exact:true})).toHaveAttribute('data-value','android');
@@ -1636,25 +1654,39 @@ test('Android WebView gebruikt de native Cast-bridge voor de reisfilm',async({pa
 
 test('Reisgenoot met exportrecht kan MP4 via Android bewaren',async({page})=>{
   const account={id:'film-member',name:'Reisgenoot',email:'member@example.test',verified:true};
-  const trip:Trip={id:'film-trip',ownerId:'film-owner',title:'Filmreis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:'film-owner',name:'Eigenaar',role:'owner'},{uid:account.id,name:account.name,role:'companion',permissions:{export:true}}],days:[]};
+  const trip:Trip={id:'film-trip',ownerId:'film-owner',title:'Filmreis',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:'film-owner',name:'Eigenaar',role:'owner'},{uid:account.id,name:account.name,role:'companion',permissions:{export:true}}],days:[{id:'film-day',date:'2026-01-01',title:'Filmdag',description:'',published:true,revision:1,routes:[],activities:[{id:'film-activity',title:'Plek',description:'',authorId:'film-owner',media:[{id:'film-photo',type:'photo',caption:'',mime:'image/jpeg',status:'ready'}]}]}]};
   const messages:{type:string;trip:string;title:string;yaw:string}[]=[];
   await page.exposeFunction('movieMessage',(raw:string)=>messages.push(JSON.parse(raw)));
   await page.addInitScript(()=>Object.defineProperty(window,'ReactNativeWebView',{value:{postMessage:(raw:string)=>(window as unknown as {movieMessage:(raw:string)=>void}).movieMessage(raw)}}));
-  await page.route('**/api/v1/**',route=>{
+  await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path.endsWith('/account'))return route.fulfill({json:account});
     if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
     if(path.endsWith('/trips/film-trip'))return route.fulfill({json:trip});
     if(path.endsWith('/export/prepare'))return route.fulfill({json:{state:'idle',completed:0,total:0}});
+    if(path.endsWith('/assets/film-photo'))return route.fulfill({body:await readFile(resolve('apps/web/public/icon-192.png')),contentType:'image/png'});
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
   });
   await page.goto('/reis/film-trip');
   await page.getByRole('button',{name:'Meer',exact:true}).click();
-  await page.getByRole('button',{name:'Reis als MP4 exporteren'}).click();
+  await page.getByRole('button',{name:'Reis exporteren'}).click();
+  await page.getByText('Meer instellingen').click();
   await page.getByLabel('Kijkrichting voor alle 360°-beelden (optioneel)').fill('35');
   await page.getByRole('button',{name:'MP4 downloaden'}).click();
   await expect.poll(()=>messages.find(message=>message.type==='export-mp4')).toEqual({type:'export-mp4',trip:'film-trip',title:'Filmreis',yaw:'35'});
+  const download=page.waitForEvent('download');
+  await page.getByRole('button',{name:'JPG’s downloaden'}).click();
+  const file=await download;
+  const zip=new ZipReader(new Uint8ArrayReader(await readFile(await file.path())));
+  try{
+    const entries=await zip.getEntries();
+    expect(entries.map(entry=>entry.filename)).toEqual(['0001-cover.jpg','0002-cover.jpg','0003-asset.jpg']);
+    if(!('getData' in entries[0]))throw new Error('JPG ontbreekt in de ZIP.');
+    const data=await entries[0].getData(new Uint8ArrayWriter());
+    expect(data?.slice(0,3)).toEqual(new Uint8Array([0xff,0xd8,0xff]));
+  }
+  finally{await zip.close();}
 });
 
 test('Android instellingen tonen de voortgang van een offline reis',async({page})=>{

@@ -4,24 +4,44 @@ import type {Trip} from '../../../packages/domain.ts';
 
 type State={state:'idle'|'preparing'|'ready'|'cancelled'|'failed';completed:number;total:number;error?:string;cancellable?:boolean};
 
-export function ExportPreparation({trip,offlineSaved}:{trip:Trip;offlineSaved?:()=>void}){
+export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{trip:Trip;initialDayId?:string;localKey?:string;offlineSaved?:()=>void}){
   const [status,setStatus]=useState<State>();
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [yaw,setYaw]=useState('');
+  const [selectedDays,setSelectedDays]=useState<string[]>(initialDayId?[initialDayId]:[]);
+  const [photoSeconds,setPhotoSeconds]=useState(4);
+  const [photos,setPhotos]=useState(true);
+  const [videos,setVideos]=useState(true);
   const [offlineProgress,setOfflineProgress]=useState<number>();
+  const [jpgProgress,setJpgProgress]=useState('');
+  const media=trip.days.filter(day=>!selectedDays.length||selectedDays.includes(day.id)).flatMap(day=>day.activities.flatMap(activity=>activity.media)).filter(asset=>asset.type.startsWith('video')?videos:photos);
+  const seconds=media.reduce((total,asset)=>total+(asset.type.startsWith('video')?Math.max(0,(asset.clip?.end??asset.durationSeconds??0)-(asset.clip?.start??0)):photoSeconds),0);
+  const estimateUnknown=media.some(asset=>asset.type.startsWith('video')&&!asset.durationSeconds);
   const offlineTask=useRef<AbortController|null>(null);
   useEffect(()=>()=>offlineTask.current?.abort(),[]);
   const base='/trips/'+trip.id+'/export';
   const revision='?revision='+trip.revision;
   const path=base+'/prepare'+revision;
   useEffect(()=>{
+    if(localKey)return;
     let active=true;
     const read=()=>void api<State>(path).then(value=>{if(active)setStatus(value);}).catch(error=>{if(active)setError(error.message);});
     read();
     const timer=setInterval(read,status?.state==='preparing'?1300:4000);
     return ()=>{active=false;clearInterval(timer);};
-  },[path,status?.state]);
+  },[path,status?.state,localKey]);
+  async function saveJpg(){
+    setBusy(true);setError('');setJpgProgress('JPG’s voorbereiden…');
+    try{
+      const {exportJpg}=await import('./export-jpg.ts');
+      const blob=await exportJpg(trip,selectedDays,localKey,(done,total)=>setJpgProgress(`${done} van ${total} dia’s`));
+      const url=URL.createObjectURL(blob);
+      const link=document.createElement('a');link.href=url;link.download=(trip.title.replace(/[^\p{L}\p{N}-]+/gu,'-')||'Travel360')+'-dia’s.zip';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+    }catch(error){setError((error as Error).message);}
+    finally{setBusy(false);setJpgProgress('');}
+  }
   async function change(method:'POST'|'DELETE'){
     setBusy(true);setError('');
     try{setStatus(await api<State>(path,method));}
@@ -55,8 +75,9 @@ export function ExportPreparation({trip,offlineSaved}:{trip:Trip;offlineSaved?:(
     }catch(error){if(!controller.signal.aborted)setError((error as Error).message);}
     finally{offlineTask.current=null;setBusy(false);setOfflineProgress(undefined);}
   }
-  return <section aria-label="Reisarchief voorbereiden">
+  return <section aria-label="Reis exporteren">
     <h3>{trip.title}</h3>
+    {!localKey&&<>
     <p>Een gedownloade kopie blijft op dit apparaat staan nadat cloudtoegang is ingetrokken.</p>
     {status?.state==='preparing'&&<div className="upload-progress"><span role="status">{status.total?`${status.completed} van ${status.total} bestanden toegevoegd`:'Reisarchief voorbereiden…'}</span>
       <progress aria-label="Voortgang reisarchief" max={status.total||undefined} value={status.total?status.completed:undefined}/>
@@ -68,15 +89,29 @@ export function ExportPreparation({trip,offlineSaved}:{trip:Trip;offlineSaved?:(
       {status.state==='cancelled'&&<p role="status">Voorbereiding geannuleerd.</p>}
       <button className="button primary" disabled={busy} onClick={()=>void change('POST')}>{status.state==='idle'?'Archief voorbereiden':'Opnieuw voorbereiden'}</button>
     </>}
+    </>}
     {(error||status?.error)&&<p className="error" role="alert">{error||status?.error}</p>}
+    <fieldset><legend>Dagen exporteren</legend>{trip.days.map(day=><label key={day.id}><input type="checkbox" checked={selectedDays.includes(day.id)} onChange={event=>setSelectedDays(current=>event.target.checked?[...current,day.id]:current.filter(id=>id!==day.id))}/>{day.date} · {day.title}</label>)}<p>Geen dag geselecteerd betekent de hele reis.</p></fieldset>
+    <div className="surface"><h3>Dia’s als JPG</h3><p>Eén stilstaand beeld per dia, samen in een ZIP. Werkt ook vanuit je offline bibliotheek.</p><button className="button outline small" disabled={busy} onClick={()=>void saveJpg()}>JPG’s downloaden</button>{jpgProgress&&<p role="status">{jpgProgress}</p>}</div>
+    {!localKey&&
     <div className="surface"><h3>MP4 met reismedia</h3><form onSubmit={event=>{
       event.preventDefault();
       const bridge=(window as Window&{ReactNativeWebView?:{postMessage:(message:string)=>void}}).ReactNativeWebView;
-      if(bridge){bridge.postMessage(JSON.stringify({type:'export-mp4',trip:trip.id,title:trip.title,yaw}));return;}
-      const link=document.createElement('a');link.href='/api/v1'+base+'/movie'+(yaw?`?yaw=${encodeURIComponent(yaw)}`:'');link.download='Reis.mp4';link.click();
+      if(bridge){
+        if(selectedDays.length||photoSeconds!==4||!photos||!videos){setError('Deze exportinstellingen zijn in de huidige Android-app nog niet beschikbaar. Gebruik de website.');return;}
+        bridge.postMessage(JSON.stringify({type:'export-mp4',trip:trip.id,title:trip.title,yaw}));return;
+      }
+      const options=new URLSearchParams();options.set('revision',String(trip.revision));if(yaw)options.set('yaw',yaw);options.set('photoSeconds',String(photoSeconds));options.set('photos',photos?'1':'0');options.set('videos',videos?'1':'0');
+      for(const day of selectedDays)options.append('day',day);
+      const link=document.createElement('a');link.href='/api/v1'+base+'/movie?'+options;link.download='Reis.mp4';link.click();
     }}><p>Foto’s en video’s worden in reisvolgorde samengevoegd. 360°-beelden krijgen een vaste kijkrichting. Maximaal 80 media-items en 12 minuten.</p>
-      <label>Kijkrichting voor alle 360°-beelden (optioneel)<input type="number" min={-180} max={180} value={yaw} onChange={event=>setYaw(event.target.value)} placeholder="Kijkrichting per media-item"/></label>
-      <button className="button outline small">MP4 downloaden</button>
-    </form></div>
+      <label>Seconden per foto<input type="number" min={2} max={60} value={photoSeconds} onChange={event=>setPhotoSeconds(Number(event.target.value))} required/></label>
+      <label><input type="checkbox" checked={photos} onChange={event=>setPhotos(event.target.checked)}/> Foto’s opnemen</label>
+      <label><input type="checkbox" checked={videos} onChange={event=>setVideos(event.target.checked)}/> Video’s opnemen</label>
+      <details><summary>Meer instellingen</summary><label>Kijkrichting voor alle 360°-beelden (optioneel)<input type="number" min={-180} max={180} value={yaw} onChange={event=>setYaw(event.target.value)} placeholder="Kijkrichting per media-item"/></label></details>
+      <p role="status">{media.length} media-items · geschatte filmduur {Math.floor(seconds/60)}:{String(Math.round(seconds%60)).padStart(2,'0')}{estimateUnknown?' (videoduur deels onbekend)':''}</p>
+      {(media.length>80||seconds>720)&&<p className="error" role="alert">Kies minder media: deze export ondersteunt maximaal 80 items en 12 minuten.</p>}
+      <button className="button outline small" disabled={!media.length||media.length>80||seconds>720}>MP4 downloaden</button>
+    </form></div>}
   </section>;
 }

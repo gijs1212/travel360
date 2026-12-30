@@ -394,9 +394,10 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       setCookie(res,'');return json(res,{ok:true});
     }
     if((second==='login'||second==='register')&&method==='POST'){
-      const input=await body(req,z.object({email,password,name:title.optional()}));
+      const input=await body(req,z.object({email,password,name:title.optional(),language:z.enum(['nl','en']).optional()}));
       if(second==='register'){
         const name=title.parse(input.name);
+        need(input.language,400,'Kies een taal voor je account.');
         await call('/account','POST',{userId:'unique()',email:input.email,password:input.password,name},{});
       }
       const result=await call<{secret:string}>('/account/sessions/email','POST',{email:input.email,password:input.password});
@@ -404,7 +405,7 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const signedIn=user(await call<AppwriteUser>('/account','GET',undefined,{session:result.secret}));
       try{
         const previous=(await row<Profile>('profiles',signedIn.id))?.value;
-        await put<Profile>('profiles',signedIn.id,{...previous,uid:signedIn.id,name:signedIn.name},{scope:'profiles',actor:signedIn.id,state:'active'});
+        await put<Profile>('profiles',signedIn.id,{...previous,uid:signedIn.id,name:signedIn.name,...(second==='register'?{language:input.language}:{})},{scope:'profiles',actor:signedIn.id,state:'active'});
       }
       catch(error){await call('/account/sessions/current','DELETE',undefined,{session:result.secret}).catch(()=>{});throw error;}
       const native=!req.headers.origin&&req.headers[mobileHeader]==='1';
@@ -1137,10 +1138,18 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
     if(action==='export'&&resource==='prepare'&&method&&['GET','POST','DELETE'].includes(method))return json(res,await exportPreparation(method,before,signedIn,url.searchParams.get('revision')));
     if(action==='export'&&resource==='movie'&&method==='GET'){
+      const requestedRevision=url.searchParams.get('revision');
+      need(requestedRevision===null||Number(requestedRevision)===before.revision,409,'De reis is gewijzigd. Open de export opnieuw.');
       const raw=url.searchParams.get('yaw');
       const yaw=raw===null?undefined:Number(raw);
       need(yaw===undefined||Number.isFinite(yaw)&&yaw>=-180&&yaw<=180,400,'Kies een kijkrichting tussen -180 en 180 graden.');
-      return exportMovie(res,before,signedIn,yaw);
+      const days=url.searchParams.getAll('day');
+      need(days.every(day=>before.days.some(item=>item.id===day)),400,'Een gekozen dag bestaat niet in deze reis.');
+      const photoSeconds=Number(url.searchParams.get('photoSeconds')??4);
+      need(Number.isInteger(photoSeconds)&&photoSeconds>=2&&photoSeconds<=60,400,'Kies een fotoduur van 2 tot 60 seconden.');
+      const photos=url.searchParams.get('photos')!=='0',videos=url.searchParams.get('videos')!=='0';
+      need(photos||videos,400,'Kies foto’s of video’s voor de film.');
+      return exportMovie(res,before,signedIn,yaw,{days:days.length?new Set(days):undefined,photoSeconds,portrait:true,photos,videos});
     }
     if(action==='export'&&!resource&&(method==='GET'||method==='HEAD'))return streamExport(req,res,before,signedIn,url.searchParams.get('revision'));
   }

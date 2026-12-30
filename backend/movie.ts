@@ -20,7 +20,8 @@ let running=false;
 const escapeMetadata=(text:string)=>text.replace(/[\r\n]/gu,' ').replace(/[\\#;=]/gu,'\\$&');
 
 type FilmProgress={completed:number;total:number;phase:'rendering'|'finalizing'};
-async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:(movie:string)=>Promise<void>,publishedOnly=false,cancelled?:AbortSignal,progress?:(value:FilmProgress)=>void){
+type MovieOptions={days?:Set<string>;photoSeconds?:number;portrait?:boolean;photos?:boolean;videos?:boolean};
+async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:(movie:string)=>Promise<void>,publishedOnly=false,cancelled?:AbortSignal,progress?:(value:FilmProgress)=>void,options:MovieOptions={}){
   need(!running,429,'Er wordt al een MP4 gemaakt. Probeer het daarna opnieuw.');
   running=true;
   const signal=AbortSignal.any([...(cancelled?[cancelled]:[]),AbortSignal.timeout(10*60*1000)]);
@@ -36,7 +37,7 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
     await check();
     const decorated=await decorate(trip);
     const source=publishedOnly?forViewer(decorated):decorated;
-    const items=source.days.flatMap((day,index)=>day.activities.flatMap(activity=>activity.media.map(asset=>({asset,chapter:index,chapterTitle:day.title}))));
+    const items=source.days.filter(day=>!options.days||options.days.has(day.id)).flatMap((day,index)=>day.activities.flatMap(activity=>activity.media.filter(asset=>asset.type.startsWith('video')?options.videos!==false:options.photos!==false).map(asset=>({asset,chapter:index,chapterTitle:day.title}))));
     const assets=items.map(item=>item.asset);
     progress?.({completed:0,total:assets.length,phase:'rendering'});
     need(assets.length>0&&assets.length<=80,400,'Een MP4-export bevat 1 tot 80 media-items.');
@@ -58,7 +59,7 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
       need(response.body,502,'Een afspeelbestand ontbreekt.');
       await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),createWriteStream(input,{flags:'wx'}),{signal});
       const video=asset.type.startsWith('video');
-      let seconds=4,hasAudio=false,start=0;
+      let seconds=options.photoSeconds??4,hasAudio=false,start=0;
       if(video){
         const {stdout}=await run(process.env.FFPROBE||'ffprobe',['-v','error','-protocol_whitelist','file,pipe','-show_entries','format=duration:stream=codec_type','-of','json',input],{signal,timeout:15000});
         const probe=JSON.parse(stdout) as {format?:{duration?:string};streams?:{codec_type:string}[]};
@@ -74,8 +75,9 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
       const clipsName='clip-'+index+'.mp4';
       const turn=asset.clip?.rotation;
       const rotation=turn===90?'transpose=clock,':turn===270?'transpose=cclock,':turn===180?'hflip,vflip,':'';
-      const initial=asset.type.endsWith('360')?`v360=input=equirect:output=flat:yaw=${yaw??asset.view?.yaw??0}:h_fov=95:w=1280:h=720,`:rotation;
-      const filter=initial+'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25';
+      const [width,height]=options.portrait?[720,1280]:[1280,720];
+      const initial=asset.type.endsWith('360')?`v360=input=equirect:output=flat:yaw=${yaw??asset.view?.yaw??0}:h_fov=95:w=${width}:h=${height},`:rotation;
+      const filter=initial+`scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=25`;
       const clipPath=join(directory,clipsName);
       await run(process.env.FFMPEG||'ffmpeg',[...common,...(video?['-ss',String(start)]:['-loop','1','-framerate','25']),'-i',input,
         ...(hasAudio?[]:['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']),'-map','0:v:0','-map',hasAudio?'0:a:0':'1:a:0','-vf',filter,
@@ -113,12 +115,12 @@ async function withResponse<T>(res:ServerResponse,run:(signal:AbortSignal)=>Prom
   const controller=new AbortController();const close=()=>controller.abort();res.once('close',close);
   try{return await run(controller.signal);}catch(error){if(!res.destroyed)throw error;}finally{res.off('close',close);}
 }
-export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,yaw?:number){
+export async function exportMovie(res:ServerResponse,trip:Trip,account:Account,yaw?:number,options:MovieOptions={}){
   return withResponse(res,signal=>renderMovie(trip,account,yaw,async movie=>{
     const name=trip.title.replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'Travel360';
     res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':(await stat(movie)).size,'Content-Disposition':`attachment; filename="${name}.mp4"`});
     await pipeline(createReadStream(movie),res);
-  },false,signal));
+  },false,signal,undefined,options));
 }
 
 type CastMovie={directory:string;path:string;tripId:string;uid:string;revision:number;expiresAt:number};

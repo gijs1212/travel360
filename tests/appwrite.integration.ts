@@ -32,7 +32,7 @@ async function result<T>(path:string,method='GET',data?:unknown,user?:StandIn,st
 async function register(who:string):Promise<StandIn>{
   const email='travel360-'+who+'-'+nameSuffix+'@example.test';
   const password='Test-'+crypto.randomUUID();
-  const response=await send('/account/register','POST',{name:'Dezelfde reiziger',email,password});
+  const response=await send('/account/register','POST',{name:'Dezelfde reiziger',email,password,language:'nl'});
   const data=await response.json();
   equal(response.status,200,'Account aanmaken '+(data.error??''));
   const cookie=response.headers.getSetCookie().find(value=>value.startsWith('travel360_session='));
