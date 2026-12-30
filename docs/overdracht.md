@@ -71,12 +71,12 @@ Op een server met weinig geheugen bouw je dezelfde Git-versie met `npm ci` en `n
 Maak op de API-host een `.env` op basis van `.env.example` met de servergeheimen en de exacte publieke `WEB_ORIGIN`. Gebruik eerst een geïsoleerd Appwrite-project met het ingerichte schema. Start de API en mediaworker vanaf de hoofdmap van het project.
 
 ```sh
-docker compose -f infra/compose.yml build api
-docker compose -f infra/compose.yml up -d
+docker compose --env-file .env -f infra/compose.yml build api
+docker compose --env-file .env -f infra/compose.yml up -d
 curl --fail http://127.0.0.1:8787/api/v1/health/ready
 ```
 
-Zodra Netlify en de reverse proxy zijn gekoppeld, controleer je de publieke HTTPS-URL met `npm run check:deployment -- https://voorbeeld.nl`. De homepage, de directe link naar de bibliotheek en de API moeten alle drie slagen. De API-controle probeert maximaal één rij uit de Appwrite-reistabel te lezen en geeft `503` terug bij een ontbrekende configuratie of een storing. Bekijk bij een fout de servicestatus en logs met `docker compose -f infra/compose.yml ps` en `docker compose -f infra/compose.yml logs --tail 100 api worker`.
+Zodra Netlify en de reverse proxy zijn gekoppeld, controleer je de publieke HTTPS-URL met `npm run check:deployment -- https://voorbeeld.nl`. De homepage, de directe link naar de bibliotheek en de API moeten alle drie slagen. De API-controle probeert maximaal één rij uit de Appwrite-reistabel te lezen en geeft `503` terug bij een ontbrekende configuratie of een storing. Gebruik bij iedere Compose-opdracht `--env-file .env`; anders valt de webpoort terug op `127.0.0.1` en kan Nginx Proxy Manager op een andere machine de site niet bereiken. Bekijk bij een fout de servicestatus en logs met `docker compose --env-file .env -f infra/compose.yml ps` en `docker compose --env-file .env -f infra/compose.yml logs --tail 100 api worker`.
 
 Netlify bouwt de PWA met `npm run build` en publiceert `dist/web` via HTTPS. `netlify.toml` regelt directe links naar pagina’s, reizen, profielen en lokale bibliotheekitems, plus de cache voor de serviceworker en gehashte bestanden. De Node-API en FFmpeg-worker draaien als aparte processen. Stel `WEB_ORIGIN` in op de exacte publieke website-origin en gebruik aparte Appwrite-projecten, sleutels en Storage-buckets per omgeving.
 
