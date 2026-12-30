@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api.ts';
 import type {Trip} from '../../../packages/domain.ts';
+import {defaults,duration,story} from '../../../packages/story.ts';
 
 type State={state:'idle'|'preparing'|'ready'|'cancelled'|'failed';completed:number;total:number;error?:string;cancellable?:boolean};
 
@@ -13,10 +14,16 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
   const [photoSeconds,setPhotoSeconds]=useState(4);
   const [photos,setPhotos]=useState(true);
   const [videos,setVideos]=useState(true);
+  const [covers,setCovers]=useState(true);
+  const [descriptions,setDescriptions]=useState(true);
+  const [activities,setActivities]=useState(true);
   const [offlineProgress,setOfflineProgress]=useState<number>();
   const [jpgProgress,setJpgProgress]=useState('');
-  const media=trip.days.filter(day=>!selectedDays.length||selectedDays.includes(day.id)).flatMap(day=>day.activities.flatMap(activity=>activity.media)).filter(asset=>asset.type.startsWith('video')?videos:photos);
-  const seconds=media.reduce((total,asset)=>total+(asset.type.startsWith('video')?Math.max(0,(asset.clip?.end??asset.durationSeconds??0)-(asset.clip?.start??0)):photoSeconds),0);
+  const slides=story(trip,430,selectedDays.length?new Set(selectedDays):undefined,undefined,undefined,!selectedDays.length);
+  const media=slides.flatMap(slide=>slide.kind==='asset'&&(slide.asset.type.startsWith('video')?videos:photos)?[slide.asset]:[]);
+  const cards=slides.filter(slide=>slide.kind==='cover'?covers:slide.kind==='text'?descriptions&&(!slide.activityId||activities):false);
+  const mediaCount=media.length+cards.filter(slide=>slide.kind==='cover'&&slide.image).length;
+  const seconds=media.reduce((total,asset)=>total+(asset.type.startsWith('video')?Math.max(0,(asset.clip?.end??asset.durationSeconds??0)-(asset.clip?.start??0)):photoSeconds),0)+cards.reduce((total,slide)=>total+(duration(slide,{...defaults,photoSeconds})??0)/1000,0);
   const estimateUnknown=media.some(asset=>asset.type.startsWith('video')&&!asset.durationSeconds);
   const offlineTask=useRef<AbortController|null>(null);
   useEffect(()=>()=>offlineTask.current?.abort(),[]);
@@ -94,24 +101,27 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
     <fieldset><legend>Dagen exporteren</legend>{trip.days.map(day=><label key={day.id}><input type="checkbox" checked={selectedDays.includes(day.id)} onChange={event=>setSelectedDays(current=>event.target.checked?[...current,day.id]:current.filter(id=>id!==day.id))}/>{day.date} · {day.title}</label>)}<p>Geen dag geselecteerd betekent de hele reis.</p></fieldset>
     <div className="surface"><h3>Dia’s als JPG</h3><p>Eén stilstaand beeld per dia, samen in een ZIP. Werkt ook vanuit je offline bibliotheek.</p><button className="button outline small" disabled={busy} onClick={()=>void saveJpg()}>JPG’s downloaden</button>{jpgProgress&&<p role="status">{jpgProgress}</p>}</div>
     {!localKey&&
-    <div className="surface"><h3>MP4 met reismedia</h3><form onSubmit={event=>{
+    <div className="surface"><h3>MP4 van het verhaal</h3><form onSubmit={event=>{
       event.preventDefault();
       const bridge=(window as Window&{ReactNativeWebView?:{postMessage:(message:string)=>void}}).ReactNativeWebView;
       if(bridge){
-        if(selectedDays.length||photoSeconds!==4||!photos||!videos){setError('Deze exportinstellingen zijn in de huidige Android-app nog niet beschikbaar. Gebruik de website.');return;}
+        if(selectedDays.length||photoSeconds!==4||!photos||!videos||!covers||!descriptions||!activities){setError('Deze exportinstellingen zijn in de huidige Android-app nog niet beschikbaar. Gebruik de website.');return;}
         bridge.postMessage(JSON.stringify({type:'export-mp4',trip:trip.id,title:trip.title,yaw}));return;
       }
-      const options=new URLSearchParams();options.set('revision',String(trip.revision));if(yaw)options.set('yaw',yaw);options.set('photoSeconds',String(photoSeconds));options.set('photos',photos?'1':'0');options.set('videos',videos?'1':'0');
+      const options=new URLSearchParams();options.set('revision',String(trip.revision));if(yaw)options.set('yaw',yaw);options.set('photoSeconds',String(photoSeconds));options.set('photos',photos?'1':'0');options.set('videos',videos?'1':'0');options.set('covers',covers?'1':'0');options.set('descriptions',descriptions?'1':'0');options.set('activities',activities?'1':'0');
       for(const day of selectedDays)options.append('day',day);
       const link=document.createElement('a');link.href='/api/v1'+base+'/movie?'+options;link.download='Reis.mp4';link.click();
-    }}><p>Foto’s en video’s worden in reisvolgorde samengevoegd. 360°-beelden krijgen een vaste kijkrichting. Maximaal 80 media-items en 12 minuten.</p>
+    }}><p>Covers, tekst, foto’s en video’s volgen de verhaalvolgorde. 360°-beelden krijgen een vaste kijkrichting. Maximaal 80 media-items en 12 minuten.</p>
       <label>Seconden per foto<input type="number" min={2} max={60} value={photoSeconds} onChange={event=>setPhotoSeconds(Number(event.target.value))} required/></label>
+      <label><input type="checkbox" checked={covers} onChange={event=>setCovers(event.target.checked)}/> Covers opnemen</label>
+      <label><input type="checkbox" checked={descriptions} onChange={event=>setDescriptions(event.target.checked)}/> Beschrijvingen opnemen</label>
+      <label><input type="checkbox" checked={activities} onChange={event=>setActivities(event.target.checked)}/> Activiteitsteksten opnemen</label>
       <label><input type="checkbox" checked={photos} onChange={event=>setPhotos(event.target.checked)}/> Foto’s opnemen</label>
       <label><input type="checkbox" checked={videos} onChange={event=>setVideos(event.target.checked)}/> Video’s opnemen</label>
       <details><summary>Meer instellingen</summary><label>Kijkrichting voor alle 360°-beelden (optioneel)<input type="number" min={-180} max={180} value={yaw} onChange={event=>setYaw(event.target.value)} placeholder="Kijkrichting per media-item"/></label></details>
-      <p role="status">{media.length} media-items · geschatte filmduur {Math.floor(seconds/60)}:{String(Math.round(seconds%60)).padStart(2,'0')}{estimateUnknown?' (videoduur deels onbekend)':''}</p>
-      {(media.length>80||seconds>720)&&<p className="error" role="alert">Kies minder media: deze export ondersteunt maximaal 80 items en 12 minuten.</p>}
-      <button className="button outline small" disabled={!media.length||media.length>80||seconds>720}>MP4 downloaden</button>
+      <p role="status">{mediaCount} media-items · {cards.length} tekst- en coverdia’s · geschatte filmduur {Math.floor(seconds/60)}:{String(Math.round(seconds%60)).padStart(2,'0')}{estimateUnknown?' (videoduur deels onbekend)':''}</p>
+      {(mediaCount>80||media.length+cards.length>160||seconds>720)&&<p className="error" role="alert">Kies minder onderdelen: deze export ondersteunt maximaal 80 media-items, 160 dia’s en 12 minuten.</p>}
+      <button className="button outline small" disabled={!media.length&&!cards.length||mediaCount>80||media.length+cards.length>160||seconds>720}>MP4 downloaden</button>
     </form></div>}
   </section>;
 }

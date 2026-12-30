@@ -8,6 +8,7 @@ import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIn
 import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
 import {roadNetwork} from '../backend/road-matching.ts';
 import {estimateDayRoute} from '../backend/location-routing.ts';
+import {filmScenes} from '../backend/movie.ts';
 
 function journey(id='trip-one'):Trip{
   return trip.parse({
@@ -54,6 +55,16 @@ test('gekozen dagen bevatten geen reisintro of niet gekozen dag',()=>{
   ok(slides.length>0);
   ok(slides.every(slide=>slide.dayId===chosen.id));
   equal(slides[0].kind,'cover');
+});
+test('filmselectie gebruikt dag-ID en laat media staan als activiteitstekst uitgaat',()=>{
+  const trip=journey();
+  const sameNames={...trip,days:[trip.days[0],{...trip.days[1],title:trip.days[0].title}]};
+  const selected=filmScenes(sameNames,{days:new Set(['two'])});
+  deepEqual(selected.map(scene=>scene.chapter),[1]);
+  equal(selected[0].card.includes('De haven'),true);
+  const withoutActivities=filmScenes(trip,{days:new Set(['one']),activities:false});
+  deepEqual(withoutActivities.filter(scene=>scene.asset&&!scene.card).map(scene=>scene.asset?.id),['one-photo','one-video','one-sphere','one-motion']);
+  ok(withoutActivities.every(scene=>!scene.card.includes('Langs de kade')));
 });
 test('handmatig gekozen locaties springen in volgorde, ook als de geschatte route extra bochten bevat',()=>{
   const base=journey();

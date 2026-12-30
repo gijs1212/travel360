@@ -9,7 +9,8 @@ import {Readable} from 'node:stream';
 import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
 import {pipeline} from 'node:stream/promises';
 import {promisify} from 'node:util';
-import {canManage,forViewer,permitted,type Trip} from '../packages/domain.ts';
+import {canManage,forViewer,permitted,type Asset,type Trip} from '../packages/domain.ts';
+import {defaults,duration,story} from '../packages/story.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,listAll,need} from './appwrite.ts';
 import {fileExt,playbackBucket,rangeForParts,serveLogical} from './media.ts';
@@ -20,7 +21,42 @@ let running=false;
 const escapeMetadata=(text:string)=>text.replace(/[\r\n]/gu,' ').replace(/[\\#;=]/gu,'\\$&');
 
 type FilmProgress={completed:number;total:number;phase:'rendering'|'finalizing'};
-type MovieOptions={days?:Set<string>;photoSeconds?:number;portrait?:boolean;photos?:boolean;videos?:boolean};
+type MovieOptions={days?:Set<string>;photoSeconds?:number;portrait?:boolean;photos?:boolean;videos?:boolean;covers?:boolean;descriptions?:boolean;activities?:boolean};
+type FilmScene={asset?:Asset;chapter:number;chapterTitle:string;card:string;cardSeconds?:number};
+export function filmScenes(source:Trip,options:MovieOptions={}):FilmScene[]{
+  const allAssets=new Map([...(source.coverAsset?[source.coverAsset]:[]),...source.days.flatMap(day=>day.activities.flatMap(activity=>activity.media))].map(asset=>[asset.id,asset]));
+  return story(source,430,options.days,undefined,undefined,!options.days).flatMap<FilmScene>(slide=>{
+    const chapter=source.days.findIndex(day=>day.id===slide.dayId),chapterTitle=source.days[chapter]?.title??source.title;
+    if(slide.kind==='asset')return (slide.asset.type.startsWith('video')?options.videos!==false:options.photos!==false)?[{asset:slide.asset,chapter,chapterTitle,card:'',cardSeconds:undefined}]:[];
+    if(slide.kind==='cover'&&options.covers!==false)return [{asset:slide.image?allAssets.get(slide.image):undefined,chapter,chapterTitle,card:[slide.title,slide.subtitle].filter(Boolean).join('\n\n'),cardSeconds:4.5}];
+    if(slide.kind==='text'&&options.descriptions!==false&&(!slide.activityId||options.activities!==false))return [{asset:undefined,chapter,chapterTitle,card:[slide.title,slide.text].filter(Boolean).join('\n\n'),cardSeconds:(duration(slide,{...defaults,photoSeconds:options.photoSeconds??4})??4000)/1000}];
+    return [];
+  });
+}
+function wrapCard(value:string,limit=18){
+  const lines:string[]=[];
+  for(const paragraph of value.split(/\r?\n/u)){
+    let line='';
+    for(const word of paragraph.split(/\s+/u).filter(Boolean)){
+      if(line&&(line+' '+word).length>32){lines.push(line);line=word;}else line+=(line?' ':'')+word;
+    }
+    lines.push(line);
+  }
+  return lines.slice(0,limit).join('\n');
+}
+function cornerMask(width:number,height:number,sourceWidth:number,sourceHeight:number){
+  const scale=Math.min(width/sourceWidth,height/sourceHeight);
+  const visibleWidth=Math.floor(sourceWidth*scale/2)*2,visibleHeight=Math.floor(sourceHeight*scale/2)*2;
+  const left=Math.floor((width-visibleWidth)/2),top=Math.floor((height-visibleHeight)/2),radius=Math.min(22,Math.floor(visibleWidth/2),Math.floor(visibleHeight/2));
+  const bytes=Buffer.alloc(width*height*4);
+  for(let y=0;y<radius;y++)for(let x=0;x<radius;x++){
+    if((x-radius+1)**2+(y-radius+1)**2<=radius**2)continue;
+    for(const [px,py] of [[left+x,top+y],[left+visibleWidth-1-x,top+y],[left+x,top+visibleHeight-1-y],[left+visibleWidth-1-x,top+visibleHeight-1-y]]){
+      if(px>=0&&px<width&&py>=0&&py<height)bytes[(py*width+px)*4+3]=255;
+    }
+  }
+  return bytes;
+}
 async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:(movie:string)=>Promise<void>,publishedOnly=false,cancelled?:AbortSignal,progress?:(value:FilmProgress)=>void,options:MovieOptions={}){
   need(!running,429,'Er wordt al een MP4 gemaakt. Probeer het daarna opnieuw.');
   running=true;
@@ -37,10 +73,10 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
     await check();
     const decorated=await decorate(trip);
     const source=publishedOnly?forViewer(decorated):decorated;
-    const items=source.days.filter(day=>!options.days||options.days.has(day.id)).flatMap((day,index)=>day.activities.flatMap(activity=>activity.media.filter(asset=>asset.type.startsWith('video')?options.videos!==false:options.photos!==false).map(asset=>({asset,chapter:index,chapterTitle:day.title}))));
-    const assets=items.map(item=>item.asset);
-    progress?.({completed:0,total:assets.length,phase:'rendering'});
-    need(assets.length>0&&assets.length<=80,400,'Een MP4-export bevat 1 tot 80 media-items.');
+    const items=filmScenes(source,options);
+    const assets=items.flatMap(item=>item.asset?[item.asset]:[]);
+    progress?.({completed:0,total:items.length,phase:'rendering'});
+    need(items.length>0&&items.length<=160&&assets.length<=80,400,'Een MP4-export bevat maximaal 80 media-items en 160 dia’s.');
     need(assets.every(asset=>asset.status==='ready'),409,'Wacht totdat de media klaar zijn met verwerken.');
     const variants=new Map((await listAll<Upload>('uploads',{scope:trip.id})).map(item=>[item.value.mediaId,item.value]));
     const bytes=assets.reduce((total,asset)=>total+(variants.get(asset.id)?.variantBytes??Infinity),0);
@@ -50,48 +86,68 @@ async function renderMovie(trip:Trip,account:Account,yaw:number|undefined,ready:
     const chapters:{start:number;title:string;index:number}[]=[];
     let timeline=0;
     let totalSeconds=0;
-    for(const [index,{asset,chapter,chapterTitle}] of items.entries()){
+    for(const [index,{asset,chapter,chapterTitle,card,cardSeconds}] of items.entries()){
       await check();
-      const variant=variants.get(asset.id);
-      need(variant?.variantId,409,'Een afspeelbestand ontbreekt.');
-      const input=join(directory,'asset.'+fileExt[asset.mime]);
-      const response=await serveLogical(playbackBucket,variant.variantId,variant.variantBytes??0,variant.variantSplit,undefined,signal);
-      need(response.body,502,'Een afspeelbestand ontbreekt.');
-      await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),createWriteStream(input,{flags:'wx'}),{signal});
-      const video=asset.type.startsWith('video');
-      let seconds=options.photoSeconds??4,hasAudio=false,start=0;
-      if(video){
-        const {stdout}=await run(process.env.FFPROBE||'ffprobe',['-v','error','-protocol_whitelist','file,pipe','-show_entries','format=duration:stream=codec_type','-of','json',input],{signal,timeout:15000});
-        const probe=JSON.parse(stdout) as {format?:{duration?:string};streams?:{codec_type:string}[]};
-        const duration=Number(probe.format?.duration);
-        need(duration>0&&Number.isFinite(duration),409,'De speelduur van een video ontbreekt.');
-        start=asset.clip?.start&&asset.clip.start<duration?asset.clip.start:0;
-        const end=Math.min(duration,asset.clip?.end??duration);
-        seconds=Math.max(.08,end-start);
-        hasAudio=probe.streams?.some(stream=>stream.codec_type==='audio')??false;
+      const input=asset?join(directory,'asset.'+fileExt[asset.mime]):undefined;
+      if(asset&&input){
+        const variant=variants.get(asset.id);
+        need(variant?.variantId,409,'Een afspeelbestand ontbreekt.');
+        const response=await serveLogical(playbackBucket,variant.variantId,variant.variantBytes??0,variant.variantSplit,undefined,signal);
+        need(response.body,502,'Een afspeelbestand ontbreekt.');
+        await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),createWriteStream(input,{flags:'wx'}),{signal});
+      }
+      const video=asset?.type.startsWith('video')??false;
+      let seconds=cardSeconds??options.photoSeconds??4,hasAudio=false,start=0;
+      const [width,height]=options.portrait?[720,1280]:[1280,720];
+      let sourceWidth=width,sourceHeight=height;
+      if(input){
+        const {stdout}=await run(process.env.FFPROBE||'ffprobe',['-v','error','-protocol_whitelist','file,pipe','-show_entries','format=duration:stream=codec_type,width,height','-of','json',input],{signal,timeout:15000});
+        const probe=JSON.parse(stdout) as {format?:{duration?:string};streams?:{codec_type:string;width?:number;height?:number}[]};
+        sourceWidth=probe.streams?.find(stream=>stream.codec_type==='video')?.width??width;
+        sourceHeight=probe.streams?.find(stream=>stream.codec_type==='video')?.height??height;
+        need(sourceWidth>0&&sourceHeight>0,409,'De beeldafmetingen ontbreken.');
+        if(video){
+          const length=Number(probe.format?.duration);
+          need(length>0&&Number.isFinite(length),409,'De speelduur van een video ontbreekt.');
+          start=asset?.clip?.start&&asset.clip.start<length?asset.clip.start:0;
+          const end=Math.min(length,asset?.clip?.end??length);
+          seconds=Math.max(.08,end-start);
+          hasAudio=probe.streams?.some(stream=>stream.codec_type==='audio')??false;
+        }
       }
       totalSeconds+=seconds;
       need(totalSeconds<=720,413,'De MP4-export ondersteunt maximaal twaalf minuten.');
       const clipsName='clip-'+index+'.mp4';
-      const turn=asset.clip?.rotation;
+      const turn=asset?.clip?.rotation;
       const rotation=turn===90?'transpose=clock,':turn===270?'transpose=cclock,':turn===180?'hflip,vflip,':'';
-      const [width,height]=options.portrait?[720,1280]:[1280,720];
-      const initial=asset.type.endsWith('360')?`v360=input=equirect:output=flat:yaw=${yaw??asset.view?.yaw??0}:h_fov=95:w=${width}:h=${height},`:rotation;
-      const filter=initial+`scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=25`;
+      const initial=asset?.type.endsWith('360')?`v360=input=equirect:output=flat:yaw=${yaw??asset.view?.yaw??0}:h_fov=95:w=${width}:h=${height},`:rotation;
+      const cardFile='card-'+index+'.txt';
+      if(card)await writeFile(join(directory,cardFile),wrapCard(card,asset?4:18));
+      const overlay=card?`drawtext=font=Sans:textfile=${cardFile}:fontcolor=white:fontsize=36:line_spacing=12:x=50:y=${asset?height-250:200}${asset?':box=1:boxcolor=black@0.8:boxborderw=18':''}`:'';
+      const filter=(input?initial+`scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=25`:'setsar=1,fps=25')+(overlay?','+overlay:'');
+      const maskPath=input?join(directory,'corners-'+index+'.rgba'):undefined;
+      if(maskPath){
+        const rotated=turn===90||turn===270;
+        const flat=asset?.type.endsWith('360');
+        await writeFile(maskPath,cornerMask(width,height,flat?width:rotated?sourceHeight:sourceWidth,flat?height:rotated?sourceWidth:sourceHeight));
+      }
       const clipPath=join(directory,clipsName);
-      await run(process.env.FFMPEG||'ffmpeg',[...common,...(video?['-ss',String(start)]:['-loop','1','-framerate','25']),'-i',input,
-        ...(hasAudio?[]:['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']),'-map','0:v:0','-map',hasAudio?'0:a:0':'1:a:0','-vf',filter,
-        '-t',String(seconds),'-c:v','libx264','-preset','veryfast','-crf','25','-threads','2','-pix_fmt','yuv420p','-af','apad','-ar','48000','-ac','2','-c:a','aac','-map_metadata','-1','-map_chapters','-1',clipPath],{signal});
+      await run(process.env.FFMPEG||'ffmpeg',[...common,...(video?['-ss',String(start)]:input?['-loop','1','-framerate','25']:['-f','lavfi']),'-i',input??`color=c=black:s=${width}x${height}:r=25`,
+        ...(maskPath?['-stream_loop','-1','-f','rawvideo','-pixel_format','rgba','-video_size',`${width}x${height}`,'-framerate','25','-i',maskPath]:[]),
+        ...(hasAudio?[]:['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']),'-map',maskPath?'[out]':'0:v:0','-map',hasAudio?'0:a:0':maskPath?'2:a:0':'1:a:0',
+        ...(maskPath?['-filter_complex',`[0:v]${filter}[base];[base][1:v]overlay=0:0:shortest=1[out]`]:['-vf',filter]),
+        '-t',String(seconds),'-c:v','libx264','-preset','veryfast','-crf','25','-threads','2','-pix_fmt','yuv420p','-af','apad','-ar','48000','-ac','2','-c:a','aac','-map_metadata','-1','-map_chapters','-1',clipPath],{signal,cwd:directory});
       if(chapters.at(-1)?.index!==chapter)chapters.push({start:timeline,title:chapterTitle,index:chapter});
       const measured=await run(process.env.FFPROBE||'ffprobe',['-v','error','-protocol_whitelist','file,pipe','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',clipPath],{signal,timeout:15000});
       const encoded=Number(measured.stdout.trim());
       need(Number.isFinite(encoded)&&encoded>0,503,'De speelduur van de export kon niet worden vastgesteld.');
       timeline+=Math.round(encoded*1000000);
       clips.push(clipsName);
-      progress?.({completed:clips.length,total:assets.length,phase:'rendering'});
-      await rm(input,{force:true});
+      progress?.({completed:clips.length,total:items.length,phase:'rendering'});
+      if(input)await rm(input,{force:true});
+      if(maskPath)await rm(maskPath,{force:true});
     }
-    progress?.({completed:clips.length,total:assets.length,phase:'finalizing'});
+    progress?.({completed:clips.length,total:items.length,phase:'finalizing'});
     const playlist=join(directory,'clips.txt');
     await writeFile(playlist,clips.map(name=>`file '${name}'`).join('\n'));
     const metadata=join(directory,'chapters.txt');
