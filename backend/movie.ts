@@ -44,7 +44,7 @@ function wrapCard(value:string,limit=18){
   }
   return lines.slice(0,limit).join('\n');
 }
-function cornerMask(width:number,height:number,sourceWidth:number,sourceHeight:number){
+export function cornerMask(width:number,height:number,sourceWidth:number,sourceHeight:number){
   const scale=Math.min(width/sourceWidth,height/sourceHeight);
   const visibleWidth=Math.floor(sourceWidth*scale/2)*2,visibleHeight=Math.floor(sourceHeight*scale/2)*2;
   const left=Math.floor((width-visibleWidth)/2),top=Math.floor((height-visibleHeight)/2),radius=Math.min(22,Math.floor(visibleWidth/2),Math.floor(visibleHeight/2));

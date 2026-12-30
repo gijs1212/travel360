@@ -8,7 +8,7 @@ import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIn
 import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
 import {roadNetwork} from '../backend/road-matching.ts';
 import {estimateDayRoute} from '../backend/location-routing.ts';
-import {filmScenes} from '../backend/movie.ts';
+import {cornerMask,filmScenes} from '../backend/movie.ts';
 
 function journey(id='trip-one'):Trip{
   return trip.parse({
@@ -65,6 +65,13 @@ test('filmselectie gebruikt dag-ID en laat media staan als activiteitstekst uitg
   const withoutActivities=filmScenes(trip,{days:new Set(['one']),activities:false});
   deepEqual(withoutActivities.filter(scene=>scene.asset&&!scene.card).map(scene=>scene.asset?.id),['one-photo','one-video','one-sphere','one-motion']);
   ok(withoutActivities.every(scene=>!scene.card.includes('Langs de kade')));
+});
+test('film rondt de zichtbare fotohoeken af binnen het zwarte kader',()=>{
+  const mask=cornerMask(100,160,100,50);
+  const alpha=(x:number,y:number)=>mask[(y*100+x)*4+3];
+  equal(alpha(0,55),255);
+  equal(alpha(22,55),0);
+  equal(alpha(0,0),0);
 });
 test('handmatig gekozen locaties springen in volgorde, ook als de geschatte route extra bochten bevat',()=>{
   const base=journey();
