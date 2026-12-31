@@ -1,13 +1,14 @@
 import {BlobReader,BlobWriter,ZipWriter} from '@zip.js/zip.js';
 import {story,type Slide} from '../../../packages/story.ts';
-import type {Trip} from '../../../packages/domain.ts';
+import type {Route,Trip} from '../../../packages/domain.ts';
 import {nearLongitude,unwrap} from '../../../packages/route.ts';
 import {assetURL} from './api.ts';
 import {getBlob} from './library.ts';
+import {panoramaFrame} from './panorama-frame.ts';
 
 const width=720,height=1280;
 
-async function media(trip:Trip,id:string,localKey?:string):Promise<Blob>{
+export async function media(trip:Trip,id:string,localKey?:string):Promise<Blob>{
   if(localKey){
     const blob=await getBlob(localKey,id);
     if(!blob)throw new Error('Een lokaal mediabestand ontbreekt.');
@@ -18,7 +19,7 @@ async function media(trip:Trip,id:string,localKey?:string):Promise<Blob>{
   return response.blob();
 }
 
-async function frame(blob:Blob,video:boolean):Promise<{image:CanvasImageSource;release:()=>void}>{
+export async function frame(blob:Blob,video:boolean):Promise<{image:CanvasImageSource;release:()=>void}>{
   if(!video){const image=await createImageBitmap(blob);return {image,release:()=>image.close()};}
   const url=URL.createObjectURL(blob);
   const element=document.createElement('video');element.preload='auto';element.muted=true;element.playsInline=true;element.src=url;
@@ -29,7 +30,7 @@ async function frame(blob:Blob,video:boolean):Promise<{image:CanvasImageSource;r
   }catch(error){URL.revokeObjectURL(url);throw error;}
 }
 
-function lines(ctx:CanvasRenderingContext2D,text:string,x:number,y:number,maxWidth:number,lineHeight:number){
+export function lines(ctx:CanvasRenderingContext2D,text:string,x:number,y:number,maxWidth:number,lineHeight:number){
   let line='';
   for(const word of text.split(/\s+/u)){
     const next=line?line+' '+word:word;
@@ -38,7 +39,7 @@ function lines(ctx:CanvasRenderingContext2D,text:string,x:number,y:number,maxWid
   if(line)ctx.fillText(line,x,y);
 }
 
-function drawImage(ctx:CanvasRenderingContext2D,image:CanvasImageSource){
+export function drawImage(ctx:CanvasRenderingContext2D,image:CanvasImageSource){
   const source=image as {width?:number;height?:number;videoWidth?:number;videoHeight?:number};
   const iw=source.videoWidth??source.width??1,ih=source.videoHeight??source.height??1;
   const available={x:44,y:150,w:632,h:940};
@@ -47,20 +48,32 @@ function drawImage(ctx:CanvasRenderingContext2D,image:CanvasImageSource){
   ctx.save();ctx.beginPath();ctx.roundRect(x,y,w,h,22);ctx.clip();ctx.drawImage(image,x,y,w,h);ctx.restore();
 }
 
-function drawRoute(ctx:CanvasRenderingContext2D,slide:Extract<Slide,{kind:'route'}>){
-  const first=slide.routes[0]?.points[0]?.[0]??0;
-  const routes=slide.routes.map(route=>unwrap(route.points).map(([lon,lat])=>[nearLongitude(lon,first),lat] as [number,number]));
+export function drawRoute(ctx:CanvasRenderingContext2D,values:Route[],progress=1){
+  const first=values[0]?.points[0]?.[0]??0;
+  const routes=values.map(route=>unwrap(route.points).map(([lon,lat])=>[nearLongitude(lon,first),lat] as [number,number]));
   const points=routes.flat();
   if(!points.length)return;
   let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
   for(const [lon,lat] of points){minX=Math.min(minX,lon);maxX=Math.max(maxX,lon);minY=Math.min(minY,lat);maxY=Math.max(maxY,lat);}
   const dx=Math.max(maxX-minX,.001),dy=Math.max(maxY-minY,.001);
   ctx.fillStyle='#24282b';ctx.beginPath();ctx.roundRect(44,150,632,940,22);ctx.fill();
-  ctx.strokeStyle='#e7e5df';ctx.lineWidth=7;ctx.lineCap='round';ctx.lineJoin='round';
-  for(const route of routes){ctx.beginPath();route.forEach(([lon,lat],index)=>{
-    const x=90+(lon-minX)/dx*540,y=1020-(lat-minY)/dy*790;
+  const project=([lon,lat]:[number,number])=>[90+(lon-minX)/dx*540,1020-(lat-minY)/dy*790] as [number,number];
+  ctx.strokeStyle='#65696b';ctx.lineWidth=7;ctx.lineCap='round';ctx.lineJoin='round';
+  for(const route of routes){ctx.beginPath();route.forEach((point,index)=>{
+    const [x,y]=project(point);
     if(index)ctx.lineTo(x,y);else ctx.moveTo(x,y);
   });ctx.stroke();}
+  let remaining=Math.max(0,Math.min(1,progress))*routes.reduce((sum,route)=>sum+Math.max(0,route.length-1),0);
+  let marker=project(routes[0][0]);ctx.strokeStyle='#e7e5df';
+  for(const route of routes){ctx.beginPath();route.forEach((point,index)=>{
+    const [x,y]=project(point);
+    if(!index){ctx.moveTo(x,y);return;}
+    if(remaining<=0)return;
+    const previous=project(route[index-1]);const fraction=Math.min(1,remaining);
+    marker=[previous[0]+(x-previous[0])*fraction,previous[1]+(y-previous[1])*fraction];
+    ctx.lineTo(marker[0],marker[1]);remaining-=fraction;
+  });ctx.stroke();}
+  ctx.fillStyle='#f4d576';ctx.beginPath();ctx.arc(marker[0],marker[1],11,0,Math.PI*2);ctx.fill();
 }
 
 async function render(trip:Trip,slide:Slide,localKey?:string){
@@ -71,8 +84,14 @@ async function render(trip:Trip,slide:Slide,localKey?:string){
     const id=slide.kind==='asset'?slide.asset.id:slide.image!;
     const blob=await media(trip,id,localKey);
     const {image,release}=await frame(blob,slide.kind==='asset'&&slide.asset.type.startsWith('video'));
-    try{drawImage(ctx,image);}finally{release();}
-  }else if(slide.kind==='route')drawRoute(ctx,slide);
+    try{
+      const asset=slide.kind==='asset'?slide.asset:trip.coverAsset?.id===id?trip.coverAsset:trip.days.flatMap(day=>day.activities.flatMap(activity=>activity.media)).find(item=>item.id===id);
+      if(asset?.type.endsWith('360')){
+        const panorama=panoramaFrame(image,asset.view?.yaw);
+        try{drawImage(ctx,panorama.render());}finally{panorama.close();}
+      }else drawImage(ctx,image);
+    }finally{release();}
+  }else if(slide.kind==='route')drawRoute(ctx,slide.routes);
   else if(slide.kind==='places'){
     ctx.fillStyle='#24282b';ctx.beginPath();ctx.roundRect(44,150,632,940,22);ctx.fill();
     ctx.fillStyle='#f1eee8';ctx.font='30px sans-serif';

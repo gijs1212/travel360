@@ -12,7 +12,7 @@ import {estimatedSegments,privateLeg,sharedSegments,type GPSTrack} from '../pack
 import {roadNetwork} from '../backend/road-matching.ts';
 import {estimateDayRoute} from '../backend/location-routing.ts';
 import {cornerMask,routeFrames} from '../backend/movie.ts';
-import {filmScenes} from '../packages/film.ts';
+import {filmScenes,splitFilmScenes} from '../packages/film.ts';
 
 function journey(id='trip-one'):Trip{
   return trip.parse({
@@ -91,6 +91,8 @@ test('filmmodi houden namen, beschrijvingen, GPS en foto’s afzonderlijk',()=>{
   const photos=filmScenes(trip,{mode:'photos'});
   deepEqual(photos.map(scene=>scene.asset?.id),['one-photo','one-sphere']);
   ok(photos.every(scene=>scene.kind==='media'&&!scene.card));
+  deepEqual(splitFilmScenes(photos,5,5).map(part=>[part.start,part.end]),[[0,1],[1,2]]);
+  deepEqual(filmScenes(trip,{mode:'photos',sceneStart:1,sceneEnd:2}).map(scene=>scene.asset?.id),['one-sphere']);
 });
 test('GPS-filmbeelden tekenen de route vooruit zonder lege frames',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'travel360-film-test-'));

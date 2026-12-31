@@ -4,7 +4,7 @@ import {TextReader,Uint8ArrayReader,Uint8ArrayWriter,ZipReader,ZipWriter} from '
 import {createHash} from 'node:crypto';
 import type {Trip} from '../packages/domain.ts';
 import {resolve} from 'node:path';
-import {readFile,mkdtemp} from 'node:fs/promises';
+import {readFile,mkdtemp,readdir} from 'node:fs/promises';
 import {preview} from 'vite';
 
 async function chooseOption(control:Locator,choice:string|{label:string}){
@@ -115,7 +115,7 @@ test('een ontbrekende avatar wordt na de eerste fout niet opnieuw opgehaald',asy
   const account={id:'avatar-owner',name:'Avatar Reiziger',email:'avatar@example.test',verified:true};
   const trip={id:'avatar-trip',ownerId:account.id,title:'Avatarproef',description:'',location:'',timeZone:'Europe/Amsterdam',status:'active',privacy:'private',published:false,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner',avatarId:'missing-avatar'}],days:[]};
   let requests=0;
-  await page.route('**/api/v1/**',route=>{
+  await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path.endsWith('/avatar')){requests++;return route.fulfill({status:404,json:{error:'Geen foto'}});}
     if(path.endsWith('/account'))return route.fulfill({json:account});
@@ -1464,6 +1464,7 @@ test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracti
       }
       return route.fulfill({json:trip});
     }
+    if(path.endsWith('/trips/mine'))return route.fulfill({json:[trip]});
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
   });
@@ -1708,12 +1709,13 @@ test('Filmmodus wordt met alle gekozen onderdelen aan de API doorgegeven',async(
       click.call(this);
     };
   });
-  await page.route('**/api/v1/**',route=>{
+  await page.route('**/api/v1/**',async route=>{
     const url=new URL(route.request().url()),path=url.pathname;
     if(path.endsWith('/account'))return route.fulfill({json:account});
     if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
     if(path.endsWith('/trips/mode-trip'))return route.fulfill({json:trip});
     if(path.endsWith('/export/prepare'))return route.fulfill({json:{state:'idle',completed:0,total:0}});
+    if(path.endsWith('/assets/mode-photo'))return route.fulfill({body:await readFile(resolve('apps/web/public/icon-192.png')),contentType:'image/png'});
     if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
     return route.fulfill({json:{favorites:[],recent:[]}});
   });
@@ -1721,6 +1723,9 @@ test('Filmmodus wordt met alle gekozen onderdelen aan de API doorgegeven',async(
   await page.getByRole('button',{name:'Meer',exact:true}).click();
   await page.getByRole('button',{name:'Reis exporteren'}).click();
   await page.getByLabel('Zonder beschrijvingen, met namen').check();
+  await page.getByRole('button',{name:'Voorbeeld bekijken'}).click();
+  await expect(page.locator('.film-preview img')).toBeVisible();
+  await page.getByRole('button',{name:'Voorbeeld sluiten'}).click();
   await page.getByRole('button',{name:'MP4 downloaden'}).click();
   const url=new URL(await page.evaluate(()=>(window as Window&{movieLink?:string}).movieLink!));
   expect(url.searchParams.get('mode')).toBe('no-descriptions');
@@ -1728,6 +1733,37 @@ test('Filmmodus wordt met alle gekozen onderdelen aan de API doorgegeven',async(
   expect(url.searchParams.get('activityTitles')).toBe('1');
   expect(url.searchParams.get('descriptions')).toBe('0');
   expect(url.searchParams.get('revision')).toBe('7');
+});
+
+test('offline film maakt een echt MP4-bestand zonder netwerk',async({page})=>{
+  const module=(await readdir(resolve('dist/web/assets'))).find(name=>name.startsWith('export-mp4-')&&name.endsWith('.js'));
+  expect(module).toBeTruthy();
+  await page.goto('/');
+  await page.route('**/api/**',route=>route.abort());
+  const result=await page.evaluate(async path=>{
+    const {exportOfflineMp4}=await import(path) as typeof import('../apps/web/src/export-mp4.ts');
+    const scene={kind:'text' as const,chapter:0,chapterTitle:'Dag',card:'Korte film',cardSeconds:1};
+    const blob=await exportOfflineMp4({id:'local-film',title:'Korte film'} as Trip,[scene],'offline',2,()=>{},new AbortController().signal);
+    return {size:blob.size,type:blob.type,header:new TextDecoder().decode(await blob.slice(4,8).arrayBuffer())};
+  },'/assets/'+module);
+  expect(result.header).toBe('ftyp');
+  expect(result.type).toBe('video/mp4');
+  expect(result.size).toBeGreaterThan(1000);
+});
+
+test('360°-foto wordt als kijkrichting geprojecteerd voor het exportvoorbeeld',async({page})=>{
+  const module=(await readdir(resolve('dist/web/assets'))).find(name=>name.startsWith('film-preview-')&&name.endsWith('.js'));
+  expect(module).toBeTruthy();
+  await page.route('**/api/v1/trips/panorama-test/assets/panorama-photo',async route=>route.fulfill({body:await readFile(resolve('apps/web/public/icon-512.png')),contentType:'image/png'}));
+  await page.goto('/');
+  const result=await page.evaluate(async path=>{
+    const {filmPreview}=await import(path) as typeof import('../apps/web/src/film-preview.ts');
+    const scene={kind:'media' as const,chapter:0,chapterTitle:'Dag',card:'',asset:{id:'panorama-photo',type:'photo360' as const,mime:'image/png' as const,caption:'',status:'ready' as const,view:{yaw:45}}};
+    const blob=await filmPreview({id:'panorama-test'} as Trip,scene);
+    return {type:blob.type,size:blob.size};
+  },'/assets/'+module);
+  expect(result.type).toBe('image/jpeg');
+  expect(result.size).toBeGreaterThan(1000);
 });
 
 test('Android instellingen tonen de voortgang van een offline reis',async({page})=>{

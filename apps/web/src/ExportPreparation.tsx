@@ -1,7 +1,7 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {api} from './api.ts';
 import type {Trip} from '../../../packages/domain.ts';
-import {filmScenes} from '../../../packages/film.ts';
+import {filmSceneSeconds,filmScenes,splitFilmScenes} from '../../../packages/film.ts';
 
 type State={state:'idle'|'preparing'|'ready'|'cancelled'|'failed';completed:number;total:number;error?:string;cancellable?:boolean};
 
@@ -22,8 +22,13 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
   const [activityTitles,setActivityTitles]=useState(true);
   const [gps,setGps]=useState(true);
   const [offlineProgress,setOfflineProgress]=useState<number>();
+  const [offlineMovieProgress,setOfflineMovieProgress]=useState('');
   const [jpgProgress,setJpgProgress]=useState('');
-  const scenes=filmScenes(trip,{mode,days:selectedDays.length?new Set(selectedDays):undefined,photoSeconds,covers,descriptions,tripTitle,dayTitles,activityTitles,photos,videos,gps});
+  const [previewIndex,setPreviewIndex]=useState<number>();
+  const [previewURL,setPreviewURL]=useState('');
+  const [maxSeconds,setMaxSeconds]=useState(720);
+  const [longChoice,setLongChoice]=useState<'trim'|'split'>();
+  const scenes=useMemo(()=>filmScenes(trip,{mode,days:selectedDays.length?new Set(selectedDays):undefined,photoSeconds,covers,descriptions,tripTitle,dayTitles,activityTitles,photos,videos,gps}),[trip,mode,selectedDays,photoSeconds,covers,descriptions,tripTitle,dayTitles,activityTitles,photos,videos,gps]);
   function chooseMode(next:typeof mode){
     setMode(next);
     if(next==='full'){setGps(true);setDescriptions(true);}
@@ -31,13 +36,30 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
     if(next==='no-descriptions'){setGps(true);setDescriptions(false);setTripTitle(true);setDayTitles(true);setActivityTitles(true);}
   }
   const mediaCount=scenes.filter(scene=>scene.asset).length;
-  const seconds=scenes.reduce((total,scene)=>total+(scene.cardSeconds??(scene.asset?.type.startsWith('video')?Math.max(0,(scene.asset.clip?.end??scene.asset.durationSeconds??0)-(scene.asset.clip?.start??0)):photoSeconds)),0);
+  const seconds=scenes.reduce((total,scene)=>total+filmSceneSeconds(scene,photoSeconds),0);
   const estimateUnknown=scenes.some(scene=>scene.asset?.type.startsWith('video')&&!scene.asset.durationSeconds);
+  const limit=Math.min(720,maxSeconds);
+  const exceeds=seconds>limit||mediaCount>80||scenes.length>160;
+  const parts=useMemo(()=>{try{return splitFilmScenes(scenes,limit,photoSeconds);}catch{return [];}},[scenes,limit,photoSeconds]);
+  let trimmedEnd=0,trimmedSeconds=0,trimmedMedia=0;
+  for(const scene of scenes){const length=filmSceneSeconds(scene,photoSeconds);if(trimmedSeconds+length>limit||trimmedMedia+Number(!!scene.asset)>80||trimmedEnd>=160)break;trimmedSeconds+=length;trimmedMedia+=Number(!!scene.asset);trimmedEnd++;}
+  useEffect(()=>{
+    if(previewIndex===undefined||!scenes[previewIndex])return;
+    let active=true,url='';setPreviewURL('');
+    void import('./film-preview.ts').then(module=>module.filmPreview(trip,scenes[previewIndex],localKey)).then(blob=>{url=URL.createObjectURL(blob);if(active)setPreviewURL(url);else URL.revokeObjectURL(url);}).catch(issue=>{if(active)setError((issue as Error).message);});
+    return ()=>{active=false;if(url)URL.revokeObjectURL(url);};
+  },[trip,scenes,previewIndex,localKey]);
   const offlineTask=useRef<AbortController|null>(null);
-  useEffect(()=>()=>offlineTask.current?.abort(),[]);
+  const offlineMovieTask=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{offlineTask.current?.abort();offlineMovieTask.current?.abort();},[]);
   const base='/trips/'+trip.id+'/export';
   const revision='?revision='+trip.revision;
   const path=base+'/prepare'+revision;
+  function movieURL(start=0,end=scenes.length){
+    const options=new URLSearchParams();options.set('revision',String(trip.revision));options.set('mode',mode);if(yaw)options.set('yaw',yaw);options.set('photoSeconds',String(photoSeconds));options.set('photos',photos?'1':'0');options.set('videos',videos?'1':'0');options.set('covers',covers?'1':'0');options.set('descriptions',descriptions?'1':'0');options.set('tripTitle',tripTitle?'1':'0');options.set('dayTitles',dayTitles?'1':'0');options.set('activityTitles',activityTitles?'1':'0');options.set('gps',gps?'1':'0');options.set('sceneStart',String(start));options.set('sceneEnd',String(end));
+    for(const day of selectedDays)options.append('day',day);
+    return '/api/v1'+base+'/movie?'+options;
+  }
   useEffect(()=>{
     if(localKey)return;
     let active=true;
@@ -56,6 +78,16 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
       setTimeout(()=>URL.revokeObjectURL(url),60000);
     }catch(error){setError((error as Error).message);}
     finally{setBusy(false);setJpgProgress('');}
+  }
+  async function saveOfflineMovie(start:number,end:number,part?:number){
+    if(!localKey)return;
+    const controller=new AbortController();offlineMovieTask.current=controller;setBusy(true);setError('');setOfflineMovieProgress('Film voorbereiden…');
+    try{
+      const {exportOfflineMp4}=await import('./export-mp4.ts');
+      const blob=await exportOfflineMp4(trip,scenes.slice(start,end),localKey,photoSeconds,(done,total)=>setOfflineMovieProgress(`${done} van ${total} dia’s verwerkt`),controller.signal);
+      const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`${trip.title.replace(/[^\p{L}\p{N}-]+/gu,'-')||'Travel360'}${part?'-deel-'+part:''}.mp4`;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+    }catch(issue){if(!controller.signal.aborted)setError((issue as Error).message);}
+    finally{offlineMovieTask.current=null;setBusy(false);setOfflineMovieProgress('');}
   }
   async function change(method:'POST'|'DELETE'){
     setBusy(true);setError('');
@@ -108,17 +140,16 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
     {(error||status?.error)&&<p className="error" role="alert">{error||status?.error}</p>}
     <fieldset><legend>Dagen exporteren</legend>{trip.days.map(day=><label key={day.id}><input type="checkbox" checked={selectedDays.includes(day.id)} onChange={event=>setSelectedDays(current=>event.target.checked?[...current,day.id]:current.filter(id=>id!==day.id))}/>{day.date} · {day.title}</label>)}<p>Geen dag geselecteerd betekent de hele reis.</p></fieldset>
     <div className="surface"><h3>Dia’s als JPG</h3><p>Eén stilstaand beeld per dia, samen in een ZIP. Werkt ook vanuit je offline bibliotheek.</p><button className="button outline small" disabled={busy} onClick={()=>void saveJpg()}>JPG’s downloaden</button>{jpgProgress&&<p role="status">{jpgProgress}</p>}</div>
-    {!localKey&&
     <div className="surface"><h3>MP4 van het verhaal</h3><form className="film-form" onSubmit={event=>{
       event.preventDefault();
+      if(exceeds&&longChoice!=='trim')return;
+      if(localKey){void saveOfflineMovie(0,exceeds?trimmedEnd:scenes.length);return;}
       const bridge=(window as Window&{ReactNativeWebView?:{postMessage:(message:string)=>void}}).ReactNativeWebView;
       if(bridge){
         if(mode!=='full'||selectedDays.length||photoSeconds!==4||!photos||!videos||!covers||!descriptions||!tripTitle||!dayTitles||!activityTitles||!gps){setError('Deze exportinstellingen zijn in de huidige Android-app nog niet beschikbaar. Gebruik de website.');return;}
         bridge.postMessage(JSON.stringify({type:'export-mp4',trip:trip.id,title:trip.title,yaw}));return;
       }
-      const options=new URLSearchParams();options.set('revision',String(trip.revision));options.set('mode',mode);if(yaw)options.set('yaw',yaw);options.set('photoSeconds',String(photoSeconds));options.set('photos',photos?'1':'0');options.set('videos',videos?'1':'0');options.set('covers',covers?'1':'0');options.set('descriptions',descriptions?'1':'0');options.set('tripTitle',tripTitle?'1':'0');options.set('dayTitles',dayTitles?'1':'0');options.set('activityTitles',activityTitles?'1':'0');options.set('gps',gps?'1':'0');
-      for(const day of selectedDays)options.append('day',day);
-      const link=document.createElement('a');link.href='/api/v1'+base+'/movie?'+options;link.download='Reis.mp4';link.click();
+      const link=document.createElement('a');link.href=movieURL(0,exceeds?trimmedEnd:scenes.length);link.download='Reis.mp4';link.click();
     }}><p>Kies wat de film laat zien. Maximaal 80 media-items en 12 minuten.</p>
       <fieldset><legend>Filmmodus</legend>
         <label><input type="radio" name="filmMode" checked={mode==='full'} onChange={()=>chooseMode('full')}/> Volledig verhaal</label>
@@ -139,8 +170,14 @@ export function ExportPreparation({trip,initialDayId,localKey,offlineSaved}:{tri
       </fieldset>}
       <details><summary>Meer instellingen</summary><label>Kijkrichting voor alle 360°-beelden (optioneel)<input type="number" min={-180} max={180} value={yaw} onChange={event=>setYaw(event.target.value)} placeholder="Kijkrichting per media-item"/></label></details>
       <p role="status">{scenes.length} {scenes.length===1?'dia':'dia’s'} · {mediaCount} {mediaCount===1?'media-item':'media-items'} · geschatte filmduur {Math.floor(seconds/60)}:{String(Math.round(seconds%60)).padStart(2,'0')}{estimateUnknown?' (videoduur deels onbekend)':''}</p>
-      {(mediaCount>80||scenes.length>160||seconds>720)&&<p className="error" role="alert">Kies minder onderdelen: deze export ondersteunt maximaal 80 media-items, 160 dia’s en 12 minuten.</p>}
-      <button className="button outline small" disabled={!scenes.length||mediaCount>80||scenes.length>160||seconds>720}>MP4 downloaden</button>
-    </form></div>}
+      {!!scenes.length&&<button type="button" className="button outline small" onClick={()=>setPreviewIndex(current=>current===undefined?0:undefined)}>{previewIndex===undefined?'Voorbeeld bekijken':'Voorbeeld sluiten'}</button>}
+      {previewIndex!==undefined&&<div className="film-preview"><div className="inline"><button type="button" className="button outline small" disabled={previewIndex===0} onClick={()=>setPreviewIndex(previewIndex-1)}>Vorige</button><span>Dia {previewIndex+1} van {scenes.length}</span><button type="button" className="button outline small" disabled={previewIndex>=scenes.length-1} onClick={()=>setPreviewIndex(previewIndex+1)}>Volgende</button></div>{previewURL?<img src={previewURL} alt={'Voorbeeld van dia '+(previewIndex+1)}/>:<p role="status">Voorbeeld laden…</p>}</div>}
+      <label>Maximale duur per MP4 (seconden)<input type="number" min={30} max={720} value={maxSeconds} onChange={event=>setMaxSeconds(Math.max(30,Math.min(720,Number(event.target.value)||30)))}/></label>
+      {exceeds&&<fieldset><legend>Film is te lang voor één bestand</legend><p>Kies wat je wilt doen. Per deel gelden maximaal 80 media-items, 160 dia’s en 12 minuten.</p><label><input type="radio" name="longFilm" checked={longChoice==='trim'} onChange={()=>setLongChoice('trim')}/> Inkorten tot {trimmedEnd} dia’s ({scenes.length-trimmedEnd} vallen weg)</label><label><input type="radio" name="longFilm" checked={longChoice==='split'} onChange={()=>setLongChoice('split')}/> Verdelen in {parts.length||'meerdere'} delen</label></fieldset>}
+      {exceeds&&longChoice==='split'&&parts.length>0&&<div className="film-parts">{parts.map((part,index)=>localKey?<button type="button" key={part.start} className="button outline small" disabled={busy} onClick={()=>void saveOfflineMovie(part.start,part.end,index+1)}>Deel {index+1} lokaal maken · {part.end-part.start} dia’s</button>:<a key={part.start} className="button outline small" href={movieURL(part.start,part.end)} download={`Reis-deel-${index+1}.mp4`}>Deel {index+1} downloaden · {part.end-part.start} dia’s</a>)}</div>}
+      {exceeds&&longChoice==='split'&&!parts.length&&<p className="error" role="alert">Eén video is langer dan de gekozen duur. Kort deze video eerst in bij de media-instellingen.</p>}
+      {offlineMovieProgress&&<div className="upload-progress"><span role="status">{offlineMovieProgress}</span><button type="button" className="button outline small" onClick={()=>offlineMovieTask.current?.abort()}>Film annuleren</button></div>}
+      {(!exceeds||longChoice==='trim')&&<button className="button outline small" disabled={busy||!scenes.length||!trimmedEnd}>{localKey?'MP4 lokaal maken':'MP4 downloaden'}</button>}
+    </form></div>
   </section>;
 }

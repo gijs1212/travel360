@@ -6,6 +6,7 @@ export type FilmOptions={
   mode?:'full'|'no-gps'|'no-descriptions'|'photos';days?:Set<string>;photoSeconds?:number;portrait?:boolean;
   tripTitle?:boolean;dayTitles?:boolean;activityTitles?:boolean;activityDescriptions?:boolean;descriptions?:boolean;
   covers?:boolean;photos?:boolean;videos?:boolean;gps?:boolean;
+  sceneStart?:number;sceneEnd?:number;
 };
 export type FilmScene={asset?:Asset;routes?:Route[];chapter:number;chapterTitle:string;card:string;cardSeconds?:number;kind:'cover'|'text'|'media'|'route'};
 
@@ -14,7 +15,7 @@ export function filmScenes(trip:Trip,options:FilmOptions={}):FilmScene[]{
   const photosOnly=options.mode==='photos';
   const covers=options.covers!==false,descriptions=options.mode!=='no-descriptions'&&options.descriptions!==false,gps=options.mode!=='no-gps'&&options.gps!==false;
   const seconds=options.photoSeconds??4;
-  const photo=(assets:Asset[],id?:string)=>assets.find(asset=>asset.id===id&&asset.type==='photo'&&asset.status==='ready')??assets.find(asset=>asset.type==='photo'&&asset.status==='ready');
+  const photo=(assets:Asset[],id?:string)=>assets.find(asset=>asset.id===id&&asset.type.startsWith('photo')&&asset.status==='ready')??assets.find(asset=>asset.type.startsWith('photo')&&asset.status==='ready');
   const text=(body:string,title:string,chapter:number,chapterTitle:string)=>{
     const pages=paginate(body,430);
     for(const page of pages.length?pages:title?['']:[]){
@@ -52,5 +53,26 @@ export function filmScenes(trip:Trip,options:FilmOptions={}):FilmScene[]{
       }
     }
   }
-  return result;
+  return result.slice(options.sceneStart??0,options.sceneEnd);
+}
+
+export function filmSceneSeconds(scene:FilmScene,photoSeconds=4){
+  if(scene.cardSeconds!==undefined)return scene.cardSeconds;
+  if(!scene.asset?.type.startsWith('video'))return photoSeconds;
+  return Math.max(1,(scene.asset.clip?.end??scene.asset.durationSeconds??1)-(scene.asset.clip?.start??0));
+}
+
+export function splitFilmScenes(scenes:FilmScene[],maxSeconds:number,photoSeconds=4){
+  const parts:{start:number;end:number;seconds:number;media:number}[]=[];
+  let start=0,seconds=0,media=0;
+  for(let index=0;index<scenes.length;index++){
+    const scene=scenes[index],length=filmSceneSeconds(scene,photoSeconds);
+    if(length>maxSeconds)throw new Error('Een videoclip is langer dan de gekozen maximale duur. Kort de video eerst in.');
+    if(index>start&&(seconds+length>maxSeconds||media+Number(!!scene.asset)>80||index-start>=160)){
+      parts.push({start,end:index,seconds,media});start=index;seconds=0;media=0;
+    }
+    seconds+=length;media+=Number(!!scene.asset);
+  }
+  if(start<scenes.length)parts.push({start,end:scenes.length,seconds,media});
+  return parts;
 }

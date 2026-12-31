@@ -540,8 +540,9 @@ function App(){
       const entry:Entry=syncEntry??(await getLocal(trip.id))??{key:trip.id,origin:'sync',uid:queueUID,trip:base,savedAt:new Date().toISOString(),complete:false};
       await saveLocal(entry,new Map([...files].filter(([id])=>tripAssets(trip).some(asset=>asset.id===id))));
       const job=await stageSyncedTrip(queueUID,base,trip,files,editing.item.trip,editedDay);
+      await saveLocal({...entry,trip:job.trip,savedAt:new Date().toISOString()});
       await refreshLocal();setPendingJobs(await queued(queueUID));
-      setActive({key:entry.key,trip:job.trip,local:entry});setEditing(undefined);setNotice(queuedNotice(editing.dayOnly?'Dag':'Reis'));return;
+      setActive({key:entry.key,trip:job.trip,local:{...entry,trip:job.trip}});setEditing(undefined);setNotice(queuedNotice(editing.dayOnly?'Dag':'Reis'));return;
     }
     if(draftJob&&editing.item?.local&&queueUID){
       const entry:Entry={...editing.item.local,trip:{...trip,revision:draftJob.trip.revision,updatedAt:new Date().toISOString()},savedAt:new Date().toISOString()};
@@ -609,9 +610,9 @@ function App(){
         for(const asset of tripAssets(cached.trip)){const blob=await getBlob(cached.key,asset.id);if(blob)files.set(asset.id,blob);}
         await saveLocal(entry,files);await removeLocal(cached.key);await refreshLocal();syncWake.current();
       }
-      if(request===navigation.current&&active?.trip.id===trip.id&&(!active.local||active.local.key===cached?.key)){
-        history.replaceState(history.state,'',cloudTripPath(trip));
-        setActive({key:trip.id,trip});
+      if(request===navigation.current){
+        setActive(current=>current?.trip.id===trip.id&&(!current.local||current.local.origin==='sync'||current.local.key===cached?.key)?{key:trip.id,trip}:current);
+        if(location.pathname.startsWith('/bibliotheek/')||location.pathname.startsWith('/reis/'))history.replaceState(history.state,'',cloudTripPath(trip));
       }
     })().catch(()=>{});
   }

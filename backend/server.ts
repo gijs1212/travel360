@@ -1155,8 +1155,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       const activityTitles=url.searchParams.get('activityTitles')!=='0'&&url.searchParams.get('activities')!=='0';
       const activityDescriptions=url.searchParams.get('activities')!=='0';
       const gps=url.searchParams.get('gps')!=='0';
+      const sceneStart=Number(url.searchParams.get('sceneStart')??0);
+      const sceneEnd=Number(url.searchParams.get('sceneEnd')??10000);
+      need(Number.isInteger(sceneStart)&&Number.isInteger(sceneEnd)&&sceneStart>=0&&sceneEnd>sceneStart&&sceneEnd<=10000,400,'Kies een geldige filmselectie.');
       need(mode==='photos'||photos||videos||covers||descriptions||tripTitle||dayTitles||activityTitles||gps,400,'Kies ten minste één onderdeel voor de film.');
-      return exportMovie(res,before,signedIn,yaw,{mode,days:days.length?new Set(days):undefined,photoSeconds,portrait:true,photos,videos,covers,descriptions,tripTitle,dayTitles,activityTitles,activityDescriptions,gps});
+      return exportMovie(res,before,signedIn,yaw,{mode,days:days.length?new Set(days):undefined,photoSeconds,portrait:true,photos,videos,covers,descriptions,tripTitle,dayTitles,activityTitles,activityDescriptions,gps,sceneStart,sceneEnd});
     }
     if(action==='export'&&!resource&&(method==='GET'||method==='HEAD'))return streamExport(req,res,before,signedIn,url.searchParams.get('revision'));
   }
