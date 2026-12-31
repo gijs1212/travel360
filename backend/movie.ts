@@ -260,8 +260,16 @@ export async function prepareCastMovie(res:ServerResponse,trip:Trip,account:Acco
     res.writeHead(201,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(result));
   },true,signal));
 }
-type MovieJob={uid:string;tripId:string;revision:number;expiresAt:number;controller:AbortController;progress:FilmProgress;state:'preparing'|'ready'|'failed';film?:FilmResult;error?:string};
+type MovieJob={uid:string;tripId:string;revision:number;expiresAt:number;controller:AbortController;progress:FilmProgress;state:'preparing'|'ready'|'failed'|'cancelled';film?:FilmResult;error?:string};
 const movieJobs=new Map<string,MovieJob>();
+export function movieOverview(){
+  return {rendering:running,jobs:[...movieJobs].map(([id,job])=>({id,state:job.state,...job.progress,error:job.error}))};
+}
+export function cancelAdminMovie(id:string){
+  const job=movieJobs.get(id);
+  need(job?.state==='preparing',409,'Deze filmvoorbereiding loopt niet meer.');
+  job.state='cancelled';job.controller.abort();
+}
 const reapJobs=setInterval(()=>{for(const [id,job] of movieJobs)if(job.expiresAt<=Date.now()){job.controller.abort();movieJobs.delete(id);}},60000);reapJobs.unref();
 export function startMovieJob(trip:Trip,account:Account){
   canPrepare(trip,account);
@@ -272,7 +280,7 @@ export function startMovieJob(trip:Trip,account:Account){
     job.film=await retainMovie(movie,trip,account);
     if(job.controller.signal.aborted){await discardMovie(job.film.token);return;}
     job.state='ready';job.expiresAt=job.film.expiresAt;
-  },true,job.controller.signal,value=>{job.progress=value;}).catch(error=>{job.state='failed';job.error=error instanceof HttpError?error.message:'De reisfilm kon niet worden gemaakt.';});
+  },true,job.controller.signal,value=>{job.progress=value;}).catch(error=>{if(job.controller.signal.aborted)return;job.state='failed';job.error=error instanceof HttpError?error.message:'De reisfilm kon niet worden gemaakt.';});
   return {id};
 }
 export async function movieJobStatus(id:string,account:Account){

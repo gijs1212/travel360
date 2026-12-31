@@ -245,7 +245,7 @@ test('eigen privéprofiel herstelt na sessieladen en kan rechtstreeks worden bew
   await expect(page.getByRole('heading',{name:'Nieuwe naam'})).toBeVisible();
 });
 
-test('beheerder kan een verzoek in het beheerscherm afhandelen',async({page})=>{
+test('beheerder opent eigen beheermenu en handelt een verzoek af',async({page})=>{
   let resolved=false;
   await page.route('**/api/v1/**',route=>{
     const path=new URL(route.request().url()).pathname;
@@ -261,13 +261,90 @@ test('beheerder kan een verzoek in het beheerscherm afhandelen',async({page})=>{
   });
   await page.goto('/');
   await expect(page.getByRole('button',{name:'Mijn account'})).toBeVisible();
-  await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
+  await page.getByRole('button',{name:'Mijn account'}).click();
+  await page.getByRole('button',{name:'Beheer',exact:true}).click();
+  await expect(page).toHaveURL(/\/beheer$/);
   await expect(page.getByRole('heading',{name:'Beheer',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Meldingen',exact:true}).last().click();
+  await page.getByRole('navigation',{name:'Beheeronderdelen'}).getByRole('button',{name:'Meldingen'}).click();
+  await expect(page).toHaveURL(/\/beheer\?onderdeel=reports$/);
   await expect(page.getByRole('heading',{name:'Exportverzoek'})).toBeVisible();
   await page.getByLabel('Afhandeling').fill('Export is uitgelegd.');
   await page.getByRole('button',{name:'Afhandelen',exact:true}).click();
   await expect(page.getByText('Geen verzoeken om te beoordelen.')).toBeVisible();
+});
+
+test('beheermenu zoekt openbare reizen en vraagt een reden voor moderatie',async({page})=>{
+  const admin={id:'moderation-admin',name:'Beheerder',email:'beheer@example.test',verified:true,admin:true};
+  let visible=true,reason='',revision=3;
+  await page.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/v1/account')return route.fulfill({json:admin});
+    if(path==='/api/v1/feed')return route.fulfill({json:{trips:[],progress:{}}});
+    if(path==='/api/v1/admin/summary')return route.fulfill({json:{users:2,publicTrips:1,friendsTrips:0,privateTrips:1,draftTrips:0,waiting:0,queued:0,processing:0,adaptive:0,failed:1,ready:2,pendingReports:0,privacyRequests:0,uptimeSeconds:90,memoryBytes:1000000,checkedAt:new Date().toISOString()}});
+    if(path==='/api/v1/health/ready')return route.fulfill({json:{ok:true,state:'ready'}});
+    if(path==='/api/v1/admin/trips'&&route.request().method()==='GET')return route.fulfill({json:{trips:visible?[{id:'public-trip',title:'Texel openbaar',location:'Texel',creator:'Maker',revision,updatedAt:new Date().toISOString(),linkSlug:'texel-openbaar_maker'}]:[],next:undefined}});
+    if(path==='/api/v1/admin/trips/public-trip/unpublish'){
+      const body=route.request().postDataJSON();reason=body.reason;expect(body.revision).toBe(revision);visible=false;revision++;
+      return route.fulfill({json:{id:'public-trip',revision,published:false}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/beheer');
+  await expect(page.getByRole('heading',{name:'Beheer',exact:true})).toBeVisible();
+  await expect(page.getByText('API: ready')).toBeVisible();
+  await page.getByRole('navigation',{name:'Beheeronderdelen'}).getByRole('button',{name:'Openbare reizen'}).click();
+  await expect(page.getByText('Texel openbaar')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Texel openbaar')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Openbare reis bekijken'})).toHaveAttribute('href','/reis/texel-openbaar_maker');
+  await page.getByRole('button',{name:'Offline halen',exact:true}).click();
+  await page.getByRole('button',{name:'Reis offline halen'}).click();
+  expect(reason).toBe('');
+  await page.getByLabel('Reden').fill('Schendt de huisregels.');
+  await page.getByRole('button',{name:'Reis offline halen'}).click();
+  await expect(page.getByText('Geen openbare reizen gevonden.')).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  expect(reason).toBe('Schendt de huisregels.');
+});
+
+test('niet-beheerder kan de beheerpagina niet gebruiken',async({page})=>{
+  let adminRequests=0;
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.startsWith('/api/v1/admin/'))adminRequests++;
+    if(path==='/api/v1/account')return route.fulfill({json:{id:'ordinary-user',name:'Reiziger',email:'reiziger@example.test',verified:true,admin:false}});
+    if(path==='/api/v1/feed')return route.fulfill({json:{trips:[],progress:{}}});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/beheer');
+  await expect(page.getByRole('heading',{name:'Geen toegang tot beheer'})).toBeVisible();
+  expect(adminRequests).toBe(0);
+});
+
+test('beheer toont verwerkingsproblemen en annuleert een film met reden',async({page})=>{
+  let cancelled='',reason='';
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/v1/account')return route.fulfill({json:{id:'operations-admin',name:'Beheerder',email:'beheer@example.test',verified:true,admin:true}});
+    if(path==='/api/v1/feed')return route.fulfill({json:{trips:[],progress:{}}});
+    if(path==='/api/v1/admin/uploads')return route.fulfill({json:[{id:'failed-upload',state:'failed',tripId:'public-trip',mime:'image/jpeg',bytes:1000,updatedAt:new Date().toISOString()}]});
+    if(path==='/api/v1/admin/exports')return route.fulfill({json:{building:1,cached:2,bytes:1024,retentionHours:24,jobs:[{id:'archive-id',state:'preparing',completed:1,total:5,updatedAt:new Date().toISOString()}]}});
+    if(path==='/api/v1/admin/films')return route.fulfill({json:{rendering:!cancelled,jobs:[{id:'film-id',state:cancelled?'cancelled':'preparing',completed:2,total:8,phase:'rendering'}]}});
+    if(path==='/api/v1/admin/films/film-id/cancel'){
+      cancelled='film-id';reason=route.request().postDataJSON().reason;
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/beheer?onderdeel=tasks');
+  await expect(page.getByRole('heading',{name:'Reisarchieven'})).toBeVisible();
+  await expect(page.getByText('Mislukt · image/jpeg',{exact:false})).toBeVisible();
+  await page.getByRole('button',{name:'Annuleren',exact:true}).last().click();
+  await page.getByLabel('Reden').fill('Voorbereiding vastgelopen.');
+  await page.getByRole('button',{name:'Voorbereiding stoppen'}).click();
+  await expect(page.getByText('Geannuleerd · 2 van 8 onderdelen',{exact:false})).toBeVisible();
+  expect(cancelled).toBe('film-id');expect(reason).toBe('Voorbereiding vastgelopen.');
 });
 
 test('instellingen herstelt de cloudstatus nadat een tijdelijke API-fout verdwijnt',async({page})=>{

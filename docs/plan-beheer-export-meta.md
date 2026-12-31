@@ -88,15 +88,14 @@ Controleer vroeg met de vaste Meta-accounts of de vereiste rechten beschikbaar z
 
 Controleer de kanaallimieten voordat de beheerder bevestigt. Toon bij een te lange video de keuze tussen inkorten en splitsen. Vraag bij een te grote fotoreeks of de beheerder meerdere berichten wil maken. Verstuur niets zolang die keuze en de voorvertoning niet zijn bevestigd. Bewaar per deel en kanaal de status en het externe berichtnummer. Controleer bij een onduidelijk antwoord eerst of het bericht al bestaat. Test met afgeschermde testbestemmingen dat een mislukte Facebook-publicatie geen tweede Instagram-bericht veroorzaakt.
 
-## Uitgesteld tot een latere fase
+## Beheermenu
 
-**Volledig beheermenu.** De uitbreiding van het beheermenu volgt later. Voorstel is om de functies voor sociale publicatie voorlopig via het bestaande beheer en de reis zelf bereikbaar te maken.
+Het [beheerpaneel](../apps/web/src/AdminPanel.tsx) heeft een eigen pagina `/beheer`. Gebruikersbeheer, meldingen, uploadherstel en het logboek zijn behouden. Zie [de actuele beheerfuncties](beheer.md). De Meta-koppeling kan pas worden afgemaakt nadat een Meta Developers-app voor de vaste accounts bestaat.
 
-Verplaats het [bestaande beheerpaneel](../apps/web/src/AdminPanel.tsx) uit Instellingen naar een eigen pagina voor beheerders. Behoud gebruikersbeheer, meldingen, uploadherstel en het logboek.
-
-- Toon op het dashboard gebruiksstatistieken en directe links naar mislukte uploads, vastgelopen films en open verzoeken.
-- Maak openbare reizen doorzoekbaar voor moderatie en registreer beheeracties in het logboek.
-- Bundel de voortgang van JPG- en MP4-exports, annuleren en opnieuw proberen.
-- Toon bij sociale media de gekoppelde accounts, toestemmingsverzoeken, voorbeelden en per kanaal de publicatiestatus. Laat bij gedeeltelijk succes alleen het mislukte kanaal opnieuw proberen.
-- Toon opslaggebruik en de status van de API, Appwrite en mediaverwerking. Geef beheerders via dit overzicht geen extra toegang tot privéreizen.
+- Gebouwd: dashboard met gebruiksstatistieken en links naar taken, openbare reizen en meldingen.
+- Gebouwd: openbare reizen zoeken en met reden offline halen; beheeracties in het logboek.
+- Gebouwd: archief- en tv-filmtaken volgen en actieve voorbereidingen annuleren. Mislukte media opnieuw verwerken.
+- Nog nodig: centrale voortgang voor directe MP4-downloads; JPG blijft een lokale taak op het apparaat.
+- Nog nodig: na het maken van de Meta-app de vaste accounts koppelen, toestemmingen verwerken en publicatiestatus per kanaal tonen.
+- Gebouwd: API- en Appwrite-status, workerhartslag en schijfgebruik van tijdelijk opgeslagen archieven. Een totaal voor Appwrite Storage is nog niet beschikbaar. Privéreizen blijven afgeschermd.
 

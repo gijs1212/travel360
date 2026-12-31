@@ -1,5 +1,7 @@
 import type {Profile,Upload} from './access.ts';
-import {atomic,call,create,HttpError,list,listAll,need,row,update,database,type Table} from './appwrite.ts';
+import {atomic,call,create,HttpError,keyFor,list,listAll,need,row,update,database,type Table} from './appwrite.ts';
+import type {Trip} from '../packages/domain.ts';
+import {mutate} from './trips.ts';
 
 type User={$id:string;name:string;status:boolean;emailVerification:boolean;labels?:string[]};
 const formatUser=(user:User)=>({id:user.$id,name:user.name,enabled:user.status,verified:user.emailVerification,admin:user.labels?.includes('travel360admin')??false});
@@ -44,7 +46,7 @@ export async function changeUserStatus(userId:string,enabled:boolean,actor:strin
 }
 
 export async function adminUploads(){
-  const states=['receiving','queued','processing','adaptive','failed','ready'] as const;
+  const states=['failed','processing','adaptive','queued','receiving','ready'] as const;
   const groups=await Promise.all(states.map(async state=>{
     const records=await list<Upload>('uploads',{state},15,undefined,'newest');
     return records.map(item=>({id:item.$id,state,tripId:item.value.tripId,mime:item.value.mime,bytes:item.value.total,updatedAt:item.value.updatedAt}));
@@ -77,5 +79,40 @@ export async function adminSummary(){
   const pendingReports=await count('reports','open'),privacyRequests=await count('reports','privacy');
   const users=await count('profiles','active'),publicTrips=await count('trips','public'),privateTrips=await count('trips','private'),friendsTrips=await count('trips','friends'),draftTrips=await count('trips','draft');
   const waiting=await count('uploads','receiving'),queued=await count('uploads','queued'),processing=await count('uploads','processing'),failed=await count('uploads','failed'),ready=await count('uploads','ready'),adaptive=await count('uploads','adaptive');
-  return {pendingReports,privacyRequests,users,publicTrips,privateTrips,friendsTrips,draftTrips,waiting,queued,processing,failed,ready,adaptive,uptimeSeconds:Math.floor(process.uptime()),memoryBytes:process.memoryUsage().rss,checkedAt:new Date().toISOString()};
+  const heartbeat=await row<{at:string}>('settings',keyFor('worker-heartbeat'));
+  return {pendingReports,privacyRequests,users,publicTrips,privateTrips,friendsTrips,draftTrips,waiting,queued,processing,failed,ready,adaptive,
+    workerLastSeenAt:heartbeat?.value.at,workerOnline:!!heartbeat&&Date.now()-Date.parse(heartbeat.value.at)<120000,
+    uptimeSeconds:Math.floor(process.uptime()),memoryBytes:process.memoryUsage().rss,checkedAt:new Date().toISOString()};
+}
+
+export async function adminPublicTrips(query:string,cursor?:string){
+  const found:{id:string;title:string;location:string;creator:string;updatedAt:string;revision:number;linkSlug?:string}[]=[];
+  const term=query.trim().toLocaleLowerCase('nl-NL');
+  let after=cursor,hasMore=false;
+  for(let pageNumber=0;pageNumber<10&&found.length<25;pageNumber++){
+    const page=await list<Trip>('trips',{state:'public'},50,after,'newest');
+    let stoppedEarly=false;
+    for(const [index,entry] of page.entries()){
+      after=entry.$id;
+      const trip=entry.value;
+      if(!trip.published||trip.privacy!=='public')continue;
+      if(term&&![trip.title,trip.location,trip.creatorName??'',trip.ownerId].some(value=>value.toLocaleLowerCase('nl-NL').includes(term)))continue;
+      found.push({id:trip.id,title:trip.title,location:trip.location,creator:trip.creatorName??'',updatedAt:trip.updatedAt,revision:trip.revision,linkSlug:trip.linkSlug});
+      if(found.length===25){stoppedEarly=index<page.length-1;break;}
+    }
+    hasMore=stoppedEarly||page.length===50;
+    if(!hasMore)break;
+  }
+  return {trips:found,next:hasMore?after:undefined};
+}
+
+export async function unpublishPublicTrip(id:string,revision:number,actor:string,reason:string){
+  const record=await row<Trip>('trips',id);
+  need(record?.state==='public'&&record.value.published&&record.value.privacy==='public',404,'Deze openbare reis is niet beschikbaar.');
+  const previous=record.value;
+  need(previous.revision===revision,409,'De reis is intussen gewijzigd. Vernieuw het overzicht.');
+  const next={...previous,published:false,scheduledAt:undefined,revision:revision+1,updatedAt:new Date().toISOString()};
+  await mutate(previous,next,tx=>create('audit',crypto.randomUUID(),{action:'unpublish-trip',reason,at:new Date().toISOString()},
+    {scope:id,actor,state:'admin-action'},tx).then(()=>{}),actor);
+  return {id,revision:next.revision,published:false};
 }

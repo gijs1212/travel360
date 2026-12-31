@@ -8,7 +8,7 @@ import {TextReader,ZipWriter} from '@zip.js/zip.js';
 import {manifest,type Manifest} from '../packages/archive.ts';
 import {permitted,tripAssets,type Trip} from '../packages/domain.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
-import {HttpError,keyFor,listAll,need} from './appwrite.ts';
+import {create,HttpError,keyFor,listAll,need} from './appwrite.ts';
 import {fileExt,originalBucket,playbackBucket,serveLogical} from './media.ts';
 
 const directory=resolve(process.env.TRAVEL360_EXPORT_DIR||'work/exports');
@@ -27,7 +27,16 @@ export async function exportOverview(){
   });
   const cached=await Promise.all(files.filter(name=>/^[a-f0-9]{36}\.travel360$/u.test(name)).map(name=>stat(join(directory,name)).catch(()=>undefined)));
   const current=cached.filter(item=>item&&Date.now()-item.mtimeMs<retention);
-  return {building:building.size/2,cached:current.length,bytes:current.reduce((sum,item)=>sum+(item?.size??0),0),retentionHours:retention/3600000};
+  return {building:building.size/2,cached:current.length,bytes:current.reduce((sum,item)=>sum+(item?.size??0),0),retentionHours:retention/3600000,
+    jobs:[...jobs].sort((a,b)=>b[1].updated-a[1].updated).slice(0,20).map(([path,job])=>({id:path.split(/[\\/]/u).at(-1)?.slice(0,36),state:job.state,completed:job.completed,total:job.total,updatedAt:new Date(job.updated).toISOString(),error:job.error}))};
+}
+
+export async function cancelAdminExport(id:string,actor:string,reason:string){
+  const task=[...jobs].find(([path])=>path.endsWith(id+'.travel360'))?.[1];
+  need(task?.state==='preparing',409,'Deze archiefvoorbereiding loopt niet meer.');
+  task.controller.abort();task.updated=Date.now();
+  await create('audit',crypto.randomUUID(),{action:'cancel-export',reason,at:new Date().toISOString()},
+    {scope:id,actor,state:'admin-action'});
 }
 
 export async function pruneExports(){

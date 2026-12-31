@@ -141,6 +141,10 @@ async function processMedia(item:Row<Upload>){
 
 if(!available)throw new Error('Configureer een geïsoleerd Appwrite-project voor de worker.');
 console.log('Travel360-mediaworker is gestart. Gebruik één worker per ontwikkelproject.');
+const reportHealth=()=>void put('settings',keyFor('worker-heartbeat'),{at:new Date().toISOString()},
+  {scope:'system',actor:'worker',state:'heartbeat'}).catch(()=>{});
+reportHealth();
+const healthTimer=setInterval(reportHealth,30000);healthTimer.unref();
 while(!stopping){
   try{
     const interrupted=await list<Upload>('uploads',{state:'processing'},10,undefined,'oldest');

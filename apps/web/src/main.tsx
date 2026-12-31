@@ -975,6 +975,7 @@ function App(){
             <div className="account-menu-name"><strong>{account.name}</strong></div>
             <button type="button" onClick={()=>openProfile(account.id)}><UserRound size={17}/> Mijn profiel</button>
             <button type="button" onClick={()=>openProfile(account.id,true)}><Pencil size={17}/> Profiel bewerken</button><button type="button" onClick={()=>navigate('settings')}><Settings size={17}/> Instellingen</button>
+            {account.admin&&<button type="button" onClick={()=>navigate('admin')}>Beheer</button>}
             <div className="menu-group"><button type="button" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}><LogOut size={17}/> Uitloggen</button></div>
           </ActionMenu>:<button className="button flat login-action" onClick={()=>setAuth(true)}>Inloggen</button>}
           <button className="button primary new-trip-action" aria-label="Nieuwe reis" onClick={openNew}><Plus size={17} aria-hidden="true"/> <span>Nieuwe reis</span></button>
@@ -1180,6 +1181,7 @@ function App(){
             {(!!query.trim()||!!searchDate||!!searchTag)&&(searchResults.length?<div className="cards">{searchResults.map(item=><TripCard key={item.key} item={item} unseen={unseenCount(item.trip.id)} open={()=>open(item)}/>)}</div>:<Empty type="search"/>)}
             {!!people.length&&<div className="surface"><h2>Reizigers</h2>{people.map(person=><div className="person" key={person.uid}><UserRound size={19}/><button className="button flat" onClick={()=>openProfile(person.uid)}>{person.name}</button><small>{person.uid}</small>{account&&person.uid!==account.id&&<><button className="button outline small" onClick={()=>void api('/relationships/'+person.uid+'/follow',person.following?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,following:!item.following}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.following?'Ontvolgen':'Volgen'}</button><button className="button flat small" onClick={()=>void api('/relationships/'+person.uid+'/block',person.blocked?'DELETE':'PUT').then(()=>{setPeople(old=>old.map(item=>item.uid===person.uid?{...item,blocked:!item.blocked}:item));void refreshCloud();}).catch(error=>setProblem(error.message))}>{person.blocked?'Deblokkeren':'Blokkeren'}</button></>}</div>)}</div>}
           </>}
+          {page==='admin'&&(account?.admin?<AdminPanel key={pageRefresh}/>:<section className="surface"><h1>Geen toegang tot beheer</h1><p>Log in met een beheeraccount om dit onderdeel te openen.</p></section>)}
           {page==='privacy'&&<PrivacyPage deleteAccount={()=>navigate('deleteAccount')}/>}
           {page==='deleteAccount'&&<DeleteAccountPage account={!!account} signIn={()=>setAuth(true)} signedOut={signedOut}/>}
           {page==='settings'&&<section key={pageRefresh} className="settings-page" aria-labelledby="settings-heading">
@@ -1212,7 +1214,7 @@ function App(){
                 {!offline&&cloudIssue&&<p>{cloudIssue}</p>}
                 {!offline&&<button className="button outline small" onClick={()=>void reconnect()}>Verbinding opnieuw proberen</button>}
               </div>}
-              {account?<><p>{account.email}</p>{account.admin&&<small>Beheerder</small>}
+              {account?<><p>{account.email}</p>{account.admin&&<><small>Beheerder</small><button className="button outline small" onClick={()=>navigate('admin')}>Beheer openen</button></>}
                 <button className="button outline small" onClick={()=>openProfile(account.id)}>Mijn profiel bekijken</button><button className="button outline small" onClick={()=>openProfile(account.id,true)}>Profiel bewerken</button>
                 {!account.verified&&<button className="button outline small" onClick={()=>void api('/account/verify','POST',{}).then(()=>setNotice('Verificatiemail verstuurd.')).catch(error=>setProblem(error.message))}>Verificatiemail versturen</button>}
                 <button className="button outline small" onClick={()=>void api('/account','DELETE').then(signedOut).catch(error=>setProblem(error.message))}>Uitloggen</button></>:<button className="button outline small" onClick={()=>setAuth(true)}>Inloggen of registreren</button>}
@@ -1220,7 +1222,7 @@ function App(){
             {account&&<NotificationPreferences settings={noticeConfig} offline={offline} changed={setNoticeConfig}/>}
             </div>
             {account&&<div className="settings-account-details"><ProfileSettings updated={name=>setAccount({...account,name})} signedOut={signedOut}/><IncomingInvitations accepted={refreshCloud}/><Trash changed={refreshCloud}/><Sessions signedOut={signedOut}/></div>}
-            {account?.admin&&<AdminPanel/>}<div className="inline"><button className="button flat small" onClick={()=>navigate('privacy')}>Privacybeleid</button><button className="button flat small" onClick={()=>navigate('deleteAccount')}>Account verwijderen</button></div>
+            <div className="inline"><button className="button flat small" onClick={()=>navigate('privacy')}>Privacybeleid</button><button className="button flat small" onClick={()=>navigate('deleteAccount')}>Account verwijderen</button></div>
           </section>}
         </>}
       </div>

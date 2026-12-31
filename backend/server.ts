@@ -17,9 +17,9 @@ import {drainDayNotifications,noticeSettings,notify,updatePushDevice,type Notice
 import {atomic,available,call,create,HttpError,isolatedDevelopment,keyFor,list,listAll,need,put,remove,row,update} from './appwrite.ts';
 import {blocked,canSee,decorate,link,loadTrip,readable,type Account,type Profile,type Relationship,type Upload} from './access.ts';
 import {bytes,originalBucket,playbackBucket,receive,serve,serveLogical} from './media.ts';
-import {exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
-import {adminAudit,adminUploads,adminUsers,adminSummary,changeUserStatus,retryUpload} from './admin.ts';
-import {exportMovie,prepareCastMovie,stopCastMovie,streamCastMovie,startMovieJob,movieJobStatus,cancelMovieJob} from './movie.ts';
+import {cancelAdminExport,exportOverview,exportPreparation,pruneExports,streamExport} from './exports.ts';
+import {adminAudit,adminUploads,adminUsers,adminSummary,adminPublicTrips,unpublishPublicTrip,changeUserStatus,retryUpload} from './admin.ts';
+import {exportMovie,prepareCastMovie,stopCastMovie,streamCastMovie,startMovieJob,movieJobStatus,cancelMovieJob,movieOverview,cancelAdminMovie} from './movie.ts';
 import {accountExport,avatar,configureAccountCleanup,deleteAccount,getProfile,privacyRequest,purgeAccount,relations,saveProfile} from './profiles.ts';
 import {makeAvatar} from './avatar.ts';
 import {createLinkedTrip,mutate,publishDue,tripEvents,tripLinkKey,withoutGPS,type History} from './trips.ts';
@@ -196,7 +196,24 @@ async function handle(req:IncomingMessage,res:ServerResponse){
     }
     if(second==='audit'&&!action&&method==='GET')return json(res,await adminAudit(cursor));
     if(second==='exports'&&!action&&method==='GET')return json(res,await exportOverview());
+    if(second==='exports'&&action&&resource==='cancel'&&method==='POST'){
+      const {reason}=await body(req,z.object({reason:z.string().trim().min(1).max(600)}));
+      await cancelAdminExport(safeId(action),admin.id,reason);return json(res,{ok:true});
+    }
+    if(second==='films'&&!action&&method==='GET')return json(res,movieOverview());
+    if(second==='films'&&action&&resource==='cancel'&&method==='POST'){
+      const {reason}=await body(req,z.object({reason:z.string().trim().min(1).max(600)}));
+      cancelAdminMovie(safeId(action));
+      await create('audit',crypto.randomUUID(),{action:'cancel-film',reason,at:new Date().toISOString()},
+        {scope:action,actor:admin.id,state:'admin-action'});
+      return json(res,{ok:true});
+    }
     if(second==='summary'&&method==='GET')return json(res,await adminSummary());
+    if(second==='trips'&&!action&&method==='GET')return json(res,await adminPublicTrips((url.searchParams.get('q')??'').slice(0,160),cursor));
+    if(second==='trips'&&action&&resource==='unpublish'&&method==='POST'){
+      const input=await body(req,z.object({revision:z.number().int().positive(),reason:z.string().trim().min(1).max(600)}));
+      return json(res,await unpublishPublicTrip(safeId(action),input.revision,admin.id,input.reason));
+    }
     if(second==='reports'&&!action&&method==='GET'){
       const reports=await listAll<Report>('reports',{});
       return json(res,reports.filter(report=>['open','privacy','resolved'].includes(report.state)).map(report=>({

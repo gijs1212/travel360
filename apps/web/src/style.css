@@ -122,7 +122,17 @@ img{display:block;max-width:100%}
 .sessions li p{font-size:13px;margin:3px 0 0}
 .profile-form{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .profile-settings{max-width:730px}
-.admin-panel{max-width:760px}
+.admin-panel{max-width:1100px;margin-inline:auto;display:grid;gap:14px;min-width:0}
+.admin-panel>.surface{margin:0;min-width:0}
+.admin-tabs{display:flex;gap:8px;overflow-x:auto;padding-block:2px 8px;scrollbar-width:thin}
+.admin-tabs .button{flex:none;white-space:nowrap}
+.admin-tabs [aria-pressed=true]{background:var(--text);color:var(--surface)}
+.admin-metrics button{cursor:pointer;color:inherit;background:var(--surface);border:1px solid var(--border)}
+.admin-metrics button:hover{border-color:var(--text)}
+.admin-trip{align-items:center;gap:12px;flex-wrap:wrap}
+.admin-trip p{margin:5px 0 0;color:var(--muted);font-size:.875rem}
+.admin-trip>.inline{margin-left:auto}
+@media(max-width:700px){.admin-trip>.inline{margin-left:0;width:100%}.admin-trip .button{flex:1}}
 .admin-report{border-top:1px solid var(--border);padding:16px 0}
 .admin-report h3{margin-bottom:5px}
 .admin-report small{display:block;color:var(--muted);margin:7px 0}
@@ -584,7 +594,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
 .live-trip-map{margin-block:16px;display:grid;gap:12px}.live-map{height:clamp(280px,48vh,480px);width:100%;border-radius:16px;overflow:hidden}.live-map-marker{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#416b54;color:white;border:2px solid white;font-weight:700;box-shadow:0 2px 6px #0005}
 .live-route-endpoint{display:block;width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid #265f52;box-shadow:0 1px 5px #0005}
 
-.admin-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-block:14px}.admin-metrics .surface{display:grid;text-align:left;gap:4px;padding:14px}.admin-metrics strong{font-size:25px}.profile-header>button{margin-left:auto;white-space:normal}
+.admin-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-block:14px}.admin-metrics .surface{display:grid;text-align:left;gap:4px;padding:14px;margin:0}.admin-metrics strong{font-size:25px}.profile-header>button{margin-left:auto;white-space:normal}
 
 .tv-notice{position:absolute;bottom:84px;left:50%;transform:translateX(-50%);width:min(92%,560px);display:flex;align-items:center;gap:12px;padding:12px 16px;border-radius:14px;background:#1a1c1cf2;color:white;z-index:5}.tv-notice span{flex:1}.presenting button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 
