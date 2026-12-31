@@ -98,7 +98,8 @@ export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zone
         const leg=distance(previous.coordinates,point.coordinates);
         const crossesZone=privateLeg(previous.coordinates,point.coordinates,zones,Math.max(previous.accuracy??0,point.accuracy??0));
         const seconds=(time-Date.parse(previous.time))/1000;
-        if(crossesZone||seconds>300||seconds<=0||leg/seconds>100||point.speed!==undefined&&point.speed<2&&leg/seconds>15||section.length>=20000)finish();
+        const speedLimit=track.mode==='plane'||(point.altitude??0)>=1200||(previous.altitude??0)>=1200?350:100;
+        if(crossesZone||seconds>300||seconds<=0||leg/seconds>speedLimit||point.speed!==undefined&&point.speed<2&&leg/seconds>15||section.length>=20000)finish();
         else if(leg<.1)continue;
       }
       section.push(point);
@@ -114,6 +115,7 @@ export function estimatedSegments(tracks:GPSTrack[],zones:GPSSettings['zones']){
   const result:{mode:Route['mode'];points:Coordinate[];excursion:boolean;time:string}[]=[];
   for(const track of tracks){
     const points=track.points.filter(point=>(point.accuracy??Infinity)<=200);
+    const maxSpeed=track.mode==='plane'||points.some(point=>(point.altitude??0)>=1200)?350:65;
     const anchors=points.map((point,index)=>(point.accuracy??Infinity)<=80?index:-1).filter(index=>index>=0);
     for(let index=1;index<anchors.length;index++){
       const start=points[anchors[index-1]],end=points[anchors[index]];
@@ -125,17 +127,20 @@ export function estimatedSegments(tracks:GPSTrack[],zones:GPSSettings['zones']){
         const previous=section.at(-1)!;
         const seconds=(Date.parse(point.time)-Date.parse(previous.time))/1000;
         const leg=distance(previous.coordinates,point.coordinates);
-        if(seconds<=0||leg<Math.max(100,point.accuracy??100)||leg/seconds>65)continue;
+        if(seconds<=0||leg<Math.max(100,point.accuracy??100)||leg/seconds>maxSpeed)continue;
         if(privateLeg(previous.coordinates,point.coordinates,zones,Math.max(previous.accuracy??0,point.accuracy??0)))continue;
         section.push(point);
       }
       const previous=section.at(-1)!;
       const seconds=(Date.parse(end.time)-Date.parse(previous.time))/1000;
-      if(section.length<2||seconds<=0||distance(previous.coordinates,end.coordinates)/seconds>65)continue;
+      if(section.length<2||seconds<=0||distance(previous.coordinates,end.coordinates)/seconds>maxSpeed)continue;
       if(privateLeg(previous.coordinates,end.coordinates,zones,Math.max(previous.accuracy??0,end.accuracy??0)))continue;
       section.push(end);
-      if(section.length<3||section.reduce((sum,point,i)=>i?sum+distance(section[i-1].coordinates,point.coordinates):0,0)<1000)continue;
-      result.push({mode:track.mode==='other'?detectTransport(section):track.mode,points:section.map(point=>point.coordinates),excursion:false,time:start.time});
+      const travelled=section.reduce((sum,point,i)=>i?sum+distance(section[i-1].coordinates,point.coordinates):0,0);
+      if(section.length<3||travelled<1000)continue;
+      const average=travelled/elapsed;
+      const inferred=track.mode==='other'?average>=70&&section.some(point=>(point.altitude??0)>=1200)?'plane':average>=55?'train':average>=9?'car':detectTransport(section):track.mode;
+      result.push({mode:inferred,points:section.map(point=>point.coordinates),excursion:false,time:start.time});
     }
   }
   return result.sort((a,b)=>a.time.localeCompare(b.time)).slice(0,90);

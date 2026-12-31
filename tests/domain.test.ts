@@ -225,6 +225,8 @@ test('lange autorit toont nauwkeurige stukken en geschatte verbindingen apart',(
   const track:GPSTrack={id:'drive',uid:'owner',mode:'other',points:coordinates.map((point,index)=>({coordinates:point,time:new Date(Date.UTC(2026,11,23,12,index*7)).toISOString(),accuracy:accuracies[index]}))};
   const estimated=estimatedSegments([track],[]);
   equal(estimated.length,2);
+  equal(estimated[0].mode,'car');
+  equal(estimated[1].mode,'car');
   deepEqual(estimated[0].points.at(-1),coordinates[4]);
   deepEqual(estimated[1].points.at(-1),coordinates[7]);
   equal(sharedSegments([track],undefined,[]).length,0);
