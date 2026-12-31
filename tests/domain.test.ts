@@ -7,8 +7,8 @@ import {changeGPSMode,dayGPSMode,recordsGPSOnDate,canManage,canRead,companionEdi
 import {mergeTrip} from '../packages/merge.ts';
 import {defaults,duration,paginate,prefetchWindow,story,unseenStory,watchFraction,type Progress,type Slide} from '../packages/story.ts';
 import {manifest} from '../packages/archive.ts';
-import {distance,interpolate,prepareRoute,routePlayback,routePosition,waypointIndex} from '../packages/route.ts';
-import {privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
+import {distance,interpolate,prepareRoute,routeDuration,routePlayback,routePosition,waypointIndex} from '../packages/route.ts';
+import {estimatedSegments,privateLeg,sharedSegments,type GPSTrack} from '../packages/gps.ts';
 import {roadNetwork} from '../backend/road-matching.ts';
 import {estimateDayRoute} from '../backend/location-routing.ts';
 import {cornerMask,routeFrames} from '../backend/movie.ts';
@@ -208,16 +208,28 @@ test('gedeelde GPS-sporen houden omwegen apart en verbinden geen lijn door een p
   ]);
   deepEqual(result.map(segment=>segment.excursion),[false,false,true]);
 });
-test('de kaart glijdt over een onderbreking zonder een nieuwe routelijn te tekenen',()=>{
+test('grote GPS-onderbreking tekent geen gereden weg en laat het voertuig wachten',()=>{
   const first=prepareRoute({id:'first',mode:'walk',source:'recorded',points:[[179.8,0],[179.9,0]]});
   const second=prepareRoute({id:'second',mode:'bike',source:'recorded',points:[[180.1,0],[180.2,0]]});
   const boundary=routePlayback([first,second],.5);
   const midway=routePlayback([first,second],.56);
   ok(distance(boundary.center,[179.9,0])<1);
-  ok(distance(midway.center,[180,0])<1);
+  ok(distance(midway.center,[179.9,0])<1);
   equal(midway.inGap,true);
   deepEqual(midway.points,[second.points[0],second.points[0]]);
   equal(routePlayback([first,second],.8).inGap,false);
+});
+test('lange autorit toont nauwkeurige stukken en geschatte verbindingen apart',()=>{
+  const coordinates:[number,number][]=[[4.16,51.75],[4.17,51.73],[4.23,51.70],[4.39,51.65],[4.435,51.697],[4.39,51.65],[4.18,51.72],[4.16,51.75]];
+  const accuracies=[8,120,200,200,8,200,200,7];
+  const track:GPSTrack={id:'drive',uid:'owner',mode:'other',points:coordinates.map((point,index)=>({coordinates:point,time:new Date(Date.UTC(2026,11,23,12,index*7)).toISOString(),accuracy:accuracies[index]}))};
+  const estimated=estimatedSegments([track],[]);
+  equal(estimated.length,2);
+  deepEqual(estimated[0].points.at(-1),coordinates[4]);
+  deepEqual(estimated[1].points.at(-1),coordinates[7]);
+  equal(sharedSegments([track],undefined,[]).length,0);
+  ok(routeDuration([{id:'car',mode:'car',source:'estimated',points:coordinates}])>=26000);
+  ok(routeDuration([{id:'plane',mode:'plane',source:'recorded',points:coordinates}])>=36000);
 });
 test('bewaarde wegmatcher blijft beschikbaar voor later gebruik',()=>{
   const corner:[number,number]=[4.0002,53.0003];

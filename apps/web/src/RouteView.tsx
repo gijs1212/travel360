@@ -3,7 +3,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {Map,Marker,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import {MapPin,MoveUpRight} from 'lucide-react';
 import type {Route} from '../../../packages/domain.ts';
-import {type manualWaypoints,nearLongitude,prepareRoute,routePlayback,waypointIndex} from '../../../packages/route.ts';
+import {type manualWaypoints,nearLongitude,prepareRoute,routeDuration,routePlayback,waypointIndex} from '../../../packages/route.ts';
 import {nl} from './nl.ts';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -46,7 +46,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
   useEffect(()=>{
     if(fraction!==undefined||reducedMotion||(showMap&&!ready))return;
     const start=performance.now();
-    const duration=waypoints?.length?Math.max(5000,waypoints.length*2500):Math.min(16000,7500+(routes.length-1)*2500);
+    const duration=routeDuration(routes,waypoints?.length);
     let frame:number;
     const tick=(now:number)=>{
       const progress=Math.min(1,(now-start)/duration);
@@ -95,7 +95,8 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
     instance.once('load',()=>{
       clearTimeout(timeout);
       instance.addSource('travel-route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
-      instance.addLayer({id:'travel-route',type:'line',source:'travel-route',paint:{'line-color':'#265f52','line-width':5},layout:{'line-join':'round','line-cap':'round'}});
+      instance.addLayer({id:'travel-route-estimated',type:'line',source:'travel-route',filter:['==',['get','source'],'estimated'],paint:{'line-color':'#777','line-width':4,'line-dasharray':[2,2]},layout:{'line-join':'round','line-cap':'round'}});
+      instance.addLayer({id:'travel-route',type:'line',source:'travel-route',filter:['!=',['get','source'],'estimated'],paint:{'line-color':'#265f52','line-width':5},layout:{'line-join':'round','line-cap':'round'}});
       setReady(true);
     });
     return ()=>{clearTimeout(timeout);setReady(false);instance.remove();map.current=null;};
@@ -109,9 +110,9 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
     if(!ready||!map.current) return;
     const instance=map.current;
     const source=instance.getSource<GeoJSONSource>('travel-route');
-    source?.setData({type:'FeatureCollection',features:displayed.map(points=>({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:points}}))});
+    source?.setData({type:'FeatureCollection',features:displayed.map((points,index)=>({type:'Feature',properties:{source:routes[index]?.source},geometry:{type:'LineString',coordinates:points}}))});
     instance.jumpTo({center,zoom});
-  },[ready,displayed,center,zoom]);
+  },[ready,displayed,center,zoom,routes]);
   const current=routes[segment];
   const a=current?.points[0]??center;
   const b=current?.points.at(-1)??a;
@@ -126,7 +127,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
     }
     {(!showMap||!ready)&&<div className="route-fallback">
       <svg viewBox="0 0 1000 560" role="img" aria-label="Route zonder kaarttegels">
-        {displayed.map((points,index)=><polyline key={index} points={points.map(project).join(' ')} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>)}
+        {displayed.map((points,index)=><polyline key={index} points={points.map(project).join(' ')} fill="none" stroke="currentColor" strokeWidth="5" strokeDasharray={routes[index]?.source==='estimated'?'10 10':undefined} strokeLinecap="round" strokeLinejoin="round"/>)}
         {manualPoints?.map(([lon,lat],index)=>{const [cx,cy]=project([lon,lat]);return <circle key={index} cx={cx} cy={cy} r="6" fill="currentColor" stroke="white" strokeWidth="2"/>;})}
         {!openStop&&stops?.map(stop=>{const [cx,cy]=project([nearLongitude(stop.point[0],prepared[0]?.points[0][0]??center[0]),stop.point[1]]);return <circle key={stop.id} cx={cx} cy={cy} r="6" fill="currentColor" stroke="white" strokeWidth="2"><title>{stop.title}</title></circle>;})}
         <circle cx={x} cy={y} r="11" fill="currentColor"/>
@@ -134,7 +135,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
       <MapPin size={20}/><strong>{showMap?'Kaart laden…':'Route zonder kaarttegels'}</strong>
       <span>{a[1].toFixed(3)}, {a[0].toFixed(3)} <MoveUpRight size={14}/> {b[1].toFixed(3)}, {b[0].toFixed(3)}</span>
     </div>}
-    <span className="route-label">{stopIndex!==undefined?waypoints![stopIndex].title:inGap?'Volgend traject':nl.modes[current.mode]+' · '+(current.source==='estimated'?'Geschat':current.excursion?'Apart GPS-traject':'Opgenomen')}</span>
+    <span className="route-label">{stopIndex!==undefined?waypoints![stopIndex].title:inGap?'GPS ontbreekt · volgend meetpunt':nl.modes[current.mode]+' · '+(current.source==='estimated'?'Geschat, weg onbekend':current.excursion?'Apart GPS-traject':'Opgenomen')}</span>
   </div>;
 }
 

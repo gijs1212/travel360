@@ -1,5 +1,6 @@
 import type {Asset,Route,Trip} from './domain.ts';
 import {defaults,duration,paginate,type Slide} from './story.ts';
+import {routeDuration} from './route.ts';
 
 export type FilmOptions={
   mode?:'full'|'no-gps'|'no-descriptions'|'photos';days?:Set<string>;photoSeconds?:number;portrait?:boolean;
@@ -29,7 +30,7 @@ export function filmScenes(trip:Trip,options:FilmOptions={}):FilmScene[]{
     cover(covers?photo(all,trip.coverAsset?.id??trip.coverId):undefined,options.tripTitle===false?'':trip.title,-1,trip.title);
     if(descriptions)text(trip.description,'',-1,trip.title);
     const journey=trip.days.flatMap(day=>day.routes);
-    if(gps&&journey.length)result.push({routes:journey,chapter:-1,chapterTitle:trip.title,kind:'route',card:'Reisroute',cardSeconds:Math.min(16,8+journey.length)});
+    if(gps&&journey.length)result.push({routes:journey,chapter:-1,chapterTitle:trip.title,kind:'route',card:'Reisroute',cardSeconds:routeDuration(journey)/1000});
   }
   for(const [chapter,day] of trip.days.entries()){
     if(options.days&&!options.days.has(day.id))continue;
@@ -37,7 +38,7 @@ export function filmScenes(trip:Trip,options:FilmOptions={}):FilmScene[]{
     if(!photosOnly){
       cover(covers?photo(assets,day.coverId):undefined,options.dayTitles===false?'':'Dag '+(chapter+1)+'\n\n'+day.title,chapter,day.title);
       if(descriptions)text(day.description,'',chapter,day.title);
-      if(gps&&day.routes.length)result.push({routes:day.routes,chapter,chapterTitle:day.title,kind:'route',card:day.routes.every(route=>route.source==='estimated')?'Geschatte route':'GPS-route',cardSeconds:Math.min(16,8+day.routes.length)});
+      if(gps&&day.routes.length)result.push({routes:day.routes,chapter,chapterTitle:day.title,kind:'route',card:day.routes.every(route=>route.source==='estimated')?'Geschatte route':'GPS-route',cardSeconds:routeDuration(day.routes)/1000});
     }
     for(const activity of day.activities){
       if(!photosOnly&&!activity.dayMedia){

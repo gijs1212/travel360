@@ -1,6 +1,6 @@
 import {dayGPSMode,photoPlaces,type Asset,type Day,type Route,type Trip} from './domain.ts';
 
-import {manualWaypoints} from './route.ts';
+import {manualWaypoints,routeDuration} from './route.ts';
 
 export type Slide = {id:string,tripId:string,dayId?:string,activityId?:string,title:string} & (
   {kind:'cover',image?:string,position?:Asset['coverPosition'],subtitle:string} |
@@ -101,7 +101,7 @@ export function duration(slide:Slide,settings:Settings,reducedMotion=false):numb
   }
   if(slide.kind==='cover') return 4500;
   if(slide.kind==='places') return 5000;
-  if(slide.kind==='route') return slide.waypoints?.length?Math.max(5000,slide.waypoints.length*2500):Math.min(16000,7500+(slide.routes.length-1)*2500);
+  if(slide.kind==='route') return routeDuration(slide.routes,slide.waypoints?.length);
   if(settings.reading==='manual') return;
   const visible=slide.title+' '+slide.text;
   const {Segmenter}=Intl as typeof Intl&{Segmenter?:new(locale:string,options:{granularity:'word'})=>{segment:(text:string)=>Iterable<{isWordLike?:boolean}>}};

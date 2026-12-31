@@ -15,7 +15,7 @@ export const gpsSettings=z.object({
 export type GPSSettings=z.infer<typeof gpsSettings>;
 export type GPSRouteEdit=z.infer<typeof routeEdit>;
 export type GPSRoutePart={segment:string;mode:Route['mode'];count:number;excursion:boolean};
-export type GPSPoint={coordinates:Coordinate;time:string;accuracy?:number;speed?:number;altitude?:number};
+export type GPSPoint={coordinates:Coordinate;time:string;accuracy?:number;speed?:number;altitude?:number;provider?:'gps'|'network'|'passive'|'fused'};
 export type GPSTrack={id:string;uid:string;mode:Route['mode'];points:GPSPoint[]};
 export const isGPSRoute=(route:Route)=>route.id.startsWith('gps-');
 
@@ -106,4 +106,37 @@ export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zone
     finish();
   }
   return segments.sort((a,b)=>a.time.localeCompare(b.time)).slice(0,90);
+}
+
+// Fill long gaps only between reliable fixes. Coarse fixes remain visibly estimated;
+// they must never be presented as a measured road or replace the original points.
+export function estimatedSegments(tracks:GPSTrack[],zones:GPSSettings['zones']){
+  const result:{mode:Route['mode'];points:Coordinate[];excursion:boolean;time:string}[]=[];
+  for(const track of tracks){
+    const points=track.points.filter(point=>(point.accuracy??Infinity)<=200);
+    const anchors=points.map((point,index)=>(point.accuracy??Infinity)<=80?index:-1).filter(index=>index>=0);
+    for(let index=1;index<anchors.length;index++){
+      const start=points[anchors[index-1]],end=points[anchors[index]];
+      const elapsed=(Date.parse(end.time)-Date.parse(start.time))/1000;
+      if(elapsed<=300||elapsed>3*3600||distance(start.coordinates,end.coordinates)<500&&elapsed<900)continue;
+      const section=[start];
+      for(const point of points.slice(anchors[index-1]+1,anchors[index])){
+        if((point.accuracy??0)<=80)continue;
+        const previous=section.at(-1)!;
+        const seconds=(Date.parse(point.time)-Date.parse(previous.time))/1000;
+        const leg=distance(previous.coordinates,point.coordinates);
+        if(seconds<=0||leg<Math.max(100,point.accuracy??100)||leg/seconds>65)continue;
+        if(privateLeg(previous.coordinates,point.coordinates,zones,Math.max(previous.accuracy??0,point.accuracy??0)))continue;
+        section.push(point);
+      }
+      const previous=section.at(-1)!;
+      const seconds=(Date.parse(end.time)-Date.parse(previous.time))/1000;
+      if(section.length<2||seconds<=0||distance(previous.coordinates,end.coordinates)/seconds>65)continue;
+      if(privateLeg(previous.coordinates,end.coordinates,zones,Math.max(previous.accuracy??0,end.accuracy??0)))continue;
+      section.push(end);
+      if(section.length<3||section.reduce((sum,point,i)=>i?sum+distance(section[i-1].coordinates,point.coordinates):0,0)<1000)continue;
+      result.push({mode:track.mode==='other'?detectTransport(section):track.mode,points:section.map(point=>point.coordinates),excursion:false,time:start.time});
+    }
+  }
+  return result.sort((a,b)=>a.time.localeCompare(b.time)).slice(0,90);
 }

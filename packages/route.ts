@@ -57,11 +57,14 @@ export function routePosition(route:ReturnType<typeof prepareRoute>,fraction:num
 }
 
 export function routePlayback(routes:ReturnType<typeof prepareRoute>[],progress:number){
-  const scaled=Math.max(0,Math.min(1,progress))*routes.length;
-  const segment=Math.min(routes.length-1,Math.floor(scaled));
+  const weights=routes.map(route=>Math.max(500,route.total));
+  const total=weights.reduce((sum,value)=>sum+value,0);
+  const position=Math.max(0,Math.min(1,progress))*total;
+  let segment=0,passed=0;
+  while(segment<routes.length-1&&position>=passed+weights[segment])passed+=weights[segment++];
   const route=routes[segment];
   const previous=routes[segment-1];
-  const local=scaled-segment;
+  const local=Math.min(1,(position-passed)/weights[segment]);
   const end=previous?.points.at(-1);
   const start=route.points[0];
   const gap=end?distance(end,start):0;
@@ -73,10 +76,16 @@ export function routePlayback(routes:ReturnType<typeof prepareRoute>[],progress:
   const eased=t*t*(3-2*t);
   return {
     segment,points:active.points,
-    center:movingBetween&&end?interpolate(end,start,eased):active.center,
+    center:movingBetween&&end?gap<1000?interpolate(end,start,eased):end:active.center,
     zoom:movingBetween?previous.zoom+(route.zoom-previous.zoom)*eased:route.zoom,
     inGap:movingBetween&&gap>=1,
   };
+}
+
+export function routeDuration(routes:Route[],waypoints=0){
+  if(waypoints)return Math.max(5000,waypoints*2500);
+  const base=7500+Math.max(0,routes.length-1)*2500;
+  return Math.min(60000,Math.max(base,routes.some(route=>route.mode==='plane')?36000:routes.some(route=>route.mode==='car'||route.mode==='train')?26000:0));
 }
 
 

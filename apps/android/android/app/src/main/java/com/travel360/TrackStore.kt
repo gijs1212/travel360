@@ -72,6 +72,7 @@ class TrackStore(context: Context) : SQLiteOpenHelper(context, "travel360-track.
         if (location.hasAccuracy()) point.put("accuracy", location.accuracy.toDouble())
         if (location.hasAltitude()) point.put("altitude", location.altitude)
         if (location.hasSpeed()) point.put("speed", location.speed.toDouble())
+        if (location.provider in listOf("gps", "network", "passive", "fused")) point.put("provider", location.provider)
         val values = ContentValues().apply {
             put("id", id)
             put("uid", uid)

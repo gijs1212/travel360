@@ -1,12 +1,13 @@
 import {z} from 'zod';
 import {id,point,route,type Day,type Trip} from '../packages/domain.ts';
-import {dueGPS,isGPSRoute,privateLeg,sharedSegments,transport,type GPSRoutePart,type GPSSettings,type GPSTrack} from '../packages/gps.ts';
+import {dueGPS,estimatedSegments,isGPSRoute,privateLeg,sharedSegments,transport,type GPSRoutePart,type GPSSettings,type GPSTrack} from '../packages/gps.ts';
 import {HttpError,keyFor,listAll,put,row} from './appwrite.ts';
 import {mutate} from './trips.ts';
 
 const gpsPoint=z.object({
   id,coordinates:point,time:z.iso.datetime(),zone:z.string().max(80),
   accuracy:z.number().min(0).optional(),altitude:z.number().optional(),speed:z.number().min(0).optional(),
+  provider:z.enum(['gps','network','passive','fused']).optional(),
 });
 export const batchInput=z.object({
   batchId:id,trackId:id.optional(),mode:transport.optional(),share:z.boolean(),intervalMinutes:z.union([z.literal(5),z.literal(15)]).optional(),points:z.array(gpsPoint).min(1).max(100),
@@ -78,7 +79,7 @@ async function composeRoutes(day:Day,tracks:GPSTrack[],settings:GPSSettings){
   const segments=sharedSegments(tracks,settings.primary,settings.zones).slice(0,90-manual.length);
   const edits=new Map(settings.routeEdits?.map(edit=>[edit.segment,edit]));
   const parts:GPSRoutePart[]=[];
-  const generated:Day['routes']=[];
+  const generated:{time:string;value:Day['routes'][number]}[]=[];
   for(const [index,{mode,points,excursion,time}] of segments.entries()){
     const segment=keyFor(day.id,mode,time,String(excursion),JSON.stringify(points));
     parts.push({segment,mode,count:points.length,excursion});
@@ -88,10 +89,14 @@ async function composeRoutes(day:Day,tracks:GPSTrack[],settings:GPSSettings){
     for(const [part,split] of splits.entries()){
       const section=points.slice(split.at,(splits[part+1]?.at??points.length-1)+1);
       const key=part?keyFor(day.id,String(index),String(part)):keyFor(day.id,String(index));
-      generated.push(route.parse({id:'gps-'+key.slice(0,30),mode:split.mode,points:section,excursion,source:'recorded'}));
+      generated.push({time,value:route.parse({id:'gps-'+key.slice(0,30),mode:split.mode,points:section,excursion,source:'recorded'})});
     }
   }
-  return {routes:[...manual,...generated.slice(0,90-manual.length)],parts,tooMany:manual.length+generated.length>90};
+  for(const segment of estimatedSegments(tracks,settings.zones)){
+    generated.push({time:segment.time,value:route.parse({id:'gps-est-'+keyFor(day.id,segment.time).slice(0,28),mode:segment.mode,points:segment.points,excursion:segment.excursion,source:'estimated'})});
+  }
+  generated.sort((a,b)=>a.time.localeCompare(b.time));
+  return {routes:[...manual,...generated.slice(0,90-manual.length).map(item=>item.value)],parts,tooMany:manual.length+generated.length>90};
 }
 
 export async function planGPS(day:Day,tracks:GPSTrack[],settings:GPSSettings,tripDelay=0){
@@ -160,11 +165,12 @@ export async function journeyRoutes(trip:Trip,visible:Trip,allowed?:Set<string>,
     const delay=Math.max(trip.gpsDelayMinutes??0,...settings.map(value=>value?.delayMinutes??0));
     const tracks=await dayTracks(trip,{date},batches);
     const due=dueGPS(tracks,delay,now);
-    const segments=sharedSegments(due.tracks,undefined,zones);
+    const segments=[...sharedSegments(due.tracks,undefined,zones).map(segment=>({...segment,source:'recorded' as const})),
+      ...estimatedSegments(due.tracks,zones).map(segment=>({...segment,source:'estimated' as const}))].sort((a,b)=>a.time.localeCompare(b.time)).slice(0,90);
     const existing=visible.days.filter(day=>day.date===date).flatMap(day=>day.routes);
     if(!tracks.length){result.push(...existing.filter(value=>!isGPSRoute(value)||!allBatches.some(batch=>batchDates(trip,batch.value.points).has(date))));continue;}
     result.push(...existing.filter(value=>!isGPSRoute(value)));
-    for(const [index,segment] of segments.entries())result.push(route.parse({id:'gps-'+keyFor(trip.id,date,String(index)).slice(0,30),mode:segment.mode,points:segment.points,excursion:segment.excursion,source:'recorded'}));
+    for(const [index,segment] of segments.entries())result.push(route.parse({id:'gps-'+keyFor(trip.id,date,String(index)).slice(0,30),mode:segment.mode,points:segment.points,excursion:segment.excursion,source:segment.source}));
   }
   return result;
 }

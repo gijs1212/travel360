@@ -41,6 +41,7 @@ class TrackingService : Service(), LocationListener {
     private val networkListener = LocationListener { location -> onLocationChanged(location) }
     private var networkFallbackActive = false
     private var lastGpsAt = 0L
+    private var moving = false
     private val requestFallback = object : Runnable {
         override fun run() {
             if (paused || trip == null) return
@@ -160,6 +161,7 @@ class TrackingService : Service(), LocationListener {
                 last = null
                 lastWrite = 0
                 lastGpsAt = 0
+                moving = false
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
@@ -184,11 +186,11 @@ class TrackingService : Service(), LocationListener {
             balanced = getSystemService(PowerManager::class.java).isPowerSaveMode ||
                 getSharedPreferences(PREFS, MODE_PRIVATE).getString("accuracy", "balanced") == "balanced"
             if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER))
-                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, if (balanced) 60000L else 30000L, 10f, this)
+                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, if (moving) 15000L else if (balanced) 60000L else 30000L, 10f, this)
             main.post(requestFallback)
             val recent = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
                 .filter { manager.isProviderEnabled(it) }.mapNotNull { manager.getLastKnownLocation(it) }
-                .filter { System.currentTimeMillis() - it.time in 0..60000L && it.hasAccuracy() && it.accuracy <= 80f }
+                .filter { System.currentTimeMillis() - it.time in 0..60000L && it.hasAccuracy() && it.accuracy <= if (it.provider == LocationManager.GPS_PROVIDER) 80f else 200f }
                 .minByOrNull { it.accuracy }
             if (last == null && recent != null) onLocationChanged(recent)
             saveState()
@@ -239,7 +241,8 @@ class TrackingService : Service(), LocationListener {
     override fun onLocationChanged(location: Location) {
         val activeUid = uid ?: return
         val activeTrip = trip ?: return
-        if (paused || !location.hasAccuracy() || location.accuracy > 80f ||
+        val accuracyLimit = if (location.provider == LocationManager.GPS_PROVIDER) 80f else 200f
+        if (paused || !location.hasAccuracy() || location.accuracy > accuracyLimit ||
             System.currentTimeMillis() - location.time !in -30000L..120000L) return
         if (location.provider == LocationManager.GPS_PROVIDER) lastGpsAt = SystemClock.elapsedRealtime()
         else if (lastGpsAt != 0L && manager.isProviderEnabled(LocationManager.GPS_PROVIDER) && SystemClock.elapsedRealtime() - lastGpsAt < 120000L) return
@@ -248,13 +251,17 @@ class TrackingService : Service(), LocationListener {
         if (previous != null) {
             if (seconds <= 0) return
             val meters = previous.distanceTo(location).toDouble()
-            val noise = maxOf(8.0, minOf(50.0, (previous.accuracy + location.accuracy) / 2.0))
+            val noise = maxOf(8.0, minOf(250.0, (previous.accuracy + location.accuracy) / 2.0))
             if (seconds < 30 && meters < noise) return
             if (meters / seconds > 100 || location.hasSpeed() && location.speed < 2f && meters / seconds > 15 && seconds < 300) return
         }
         store.insert(activeUid, activeTrip, share, location)
         lastWrite = location.time
         last = Location(location)
+        if (location.provider == LocationManager.GPS_PROVIDER && location.hasSpeed()) {
+            val nowMoving = if (moving) location.speed >= 2f else location.speed >= 5f
+            if (nowMoving != moving) { moving = nowMoving; beginSampling() }
+        }
         val network = GpsUploadSync.network(this)
         if (network == null) waitingForInternet = true
         if (!deferred && network != null && (firstPending || waitingForInternet || GpsUploadSync.remaining(this, activeUid, network) == 0L))
