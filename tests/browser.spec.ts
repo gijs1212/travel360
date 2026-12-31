@@ -1766,6 +1766,31 @@ test('360°-foto wordt als kijkrichting geprojecteerd voor het exportvoorbeeld',
   expect(result.size).toBeGreaterThan(1000);
 });
 
+test('offline MP4 neemt een lokale video mee zonder serververzoek',async({page})=>{
+  const module=(await readdir(resolve('dist/web/assets'))).find(name=>name.startsWith('export-mp4-')&&name.endsWith('.js'));
+  expect(module).toBeTruthy();
+  await page.route('**/video-fixture.mp4',route=>route.fulfill({path:resolve('tests/fixtures/story.mp4'),contentType:'video/mp4'}));
+  await page.goto('/');
+  await page.route('**/api/**',route=>route.abort());
+  const result=await page.evaluate(async path=>{
+    const blob=await (await fetch('/video-fixture.mp4')).blob();
+    const database=await new Promise<IDBDatabase>((resolve,reject)=>{
+      const request=indexedDB.open('travel360-library',1);
+      request.onupgradeneeded=()=>{request.result.createObjectStore('trips',{keyPath:'key'});request.result.createObjectStore('assets');};
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    });
+    await new Promise<void>((resolve,reject)=>{const tx=database.transaction('assets','readwrite');tx.objectStore('assets').put(blob,'offline-video/clip');tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);});
+    database.close();
+    const {exportOfflineMp4}=await import(path) as typeof import('../apps/web/src/export-mp4.ts');
+    const scene={kind:'media' as const,chapter:0,chapterTitle:'Dag',card:'',asset:{id:'clip',type:'video' as const,mime:'video/mp4' as const,caption:'',status:'ready' as const,durationSeconds:2}};
+    const film=await exportOfflineMp4({id:'offline-video',title:'Korte film'} as Trip,[scene],'offline-video',2,()=>{},new AbortController().signal);
+    return {size:film.size,type:film.type,header:new TextDecoder().decode(await film.slice(4,8).arrayBuffer())};
+  },'/assets/'+module);
+  expect(result.header).toBe('ftyp');
+  expect(result.type).toBe('video/mp4');
+  expect(result.size).toBeGreaterThan(2000);
+});
+
 test('Android instellingen tonen de voortgang van een offline reis',async({page})=>{
   const account={id:'offline-owner',name:'Eigenaar',email:'offline@example.test',verified:true};
   const trip:Trip={id:'offline-progress',ownerId:account.id,title:'Offline voortgang',description:'',location:'Texel',timeZone:'Europe/Amsterdam',status:'complete',privacy:'private',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[{id:'day-one',date:'2026-01-01',title:'Dag',description:'',published:true,revision:1,routes:[],activities:[{id:'place-one',title:'Plek',description:'',authorId:account.id,media:[{id:'photo-one',type:'photo',caption:'',mime:'image/png',status:'ready'}]}]}]};

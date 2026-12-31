@@ -5,18 +5,19 @@ import {filmPreview} from './film-preview.ts';
 import {panoramaFrame} from './panorama-frame.ts';
 
 const wait=(milliseconds:number)=>new Promise(resolve=>setTimeout(resolve,milliseconds));
+const compatibleMp4='video/mp4;codecs="avc1.42E01E,mp4a.40.2"';
 
 export async function exportOfflineMp4(trip:Trip,scenes:FilmScene[],localKey:string,photoSeconds:number,progress:(done:number,total:number)=>void,signal:AbortSignal){
   if(!scenes.length||scenes.length>160||scenes.filter(scene=>scene.asset).length>80||scenes.reduce((sum,scene)=>sum+filmSceneSeconds(scene,photoSeconds),0)>720)
     throw new Error('Kies maximaal 160 dia’s, 80 media-items en 12 minuten.');
-  if(!window.MediaRecorder?.isTypeSupported('video/mp4')||!HTMLCanvasElement.prototype.captureStream)
-    throw new Error('Dit apparaat kan geen MP4 in de browser maken. Gebruik een ondersteunde browser of download het reisarchief.');
+  if(!window.MediaRecorder?.isTypeSupported(compatibleMp4)||!HTMLCanvasElement.prototype.captureStream)
+    throw new Error('Dit apparaat kan geen compatibele MP4 in de browser maken. Gebruik een apparaat met H.264- en AAC-opname.');
   const canvas=document.createElement('canvas');canvas.width=720;canvas.height=1280;
   const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Film maken wordt niet ondersteund op dit apparaat.');
   const audio=new AudioContext(),destination=audio.createMediaStreamDestination();
   const stream=canvas.captureStream(25);
   stream.addTrack(destination.stream.getAudioTracks()[0]);
-  const recorder=new MediaRecorder(stream,{mimeType:'video/mp4',videoBitsPerSecond:2_500_000,audioBitsPerSecond:128_000});
+  const recorder=new MediaRecorder(stream,{mimeType:compatibleMp4,videoBitsPerSecond:2_500_000,audioBitsPerSecond:128_000});
   const chunks:Blob[]=[];
   let failure:Error|undefined;
   const stopped=new Promise<void>((resolve,reject)=>{
