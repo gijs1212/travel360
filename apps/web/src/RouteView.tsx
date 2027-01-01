@@ -1,4 +1,4 @@
-import {defaultMapStyle} from '../../../packages/maps.ts';
+import {cinematicMapStyle,defaultMapStyle} from '../../../packages/maps.ts';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Map,Marker,type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import {MapPin,MoveUpRight} from 'lucide-react';
@@ -30,7 +30,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
   const [failed,setFailed]=useState(false);
   const [routeProgress,setRouteProgress]=useState(0);
   const [backup,setBackup]=useState(false);
-  const mapStyle=backup?developmentMap:styleURL||(online?defaultMapStyle:undefined);
+  const mapStyle=backup?developmentMap:styleURL&&styleURL!==defaultMapStyle?styleURL:online?cinematicMapStyle:undefined;
   const showMap=!!mapStyle&&!failed;
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
   useEffect(()=>{
@@ -68,6 +68,7 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
       return {...current,points};
     });
   },[routes]);
+  const totalDistance=prepared.reduce((sum,route)=>sum+route.total,0);
   const manualPoints=useMemo(()=>waypoints?.map(({point})=>[nearLongitude(point[0],prepared[0]?.points[0][0]??waypoints[0].point[0]),point[1]] as [number,number]),[waypoints,prepared]);
   const project=useMemo(()=>{
     let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
@@ -87,23 +88,27 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
   useEffect(()=>{
     if(!showMap||!mapStyle||!element.current) return;
     let instance:Map;
-    try{instance=new Map({container:element.current,style:mapStyle,center:manualPoints?.[0]??prepared[0].points[0],zoom:manualPoints?.length?12:prepared[0].zoom,
+    try{instance=new Map({container:element.current,style:mapStyle,center:manualPoints?.[0]??prepared[0].points[0],zoom:manualPoints?.length?12:Math.min(14,prepared[0].zoom),pitch:manualPoints?.length||reducedMotion?0:48,
       interactive:false,attributionControl:{compact:false},cancelPendingTileRequestsWhileZooming:false});}
     catch{if(online&&!backup)setBackup(true);else setFailed(true);return;}
     map.current=instance;
     const timeout=setTimeout(()=>{if(online&&!backup)setBackup(true);else setFailed(true);},15000);
     instance.once('load',()=>{
       clearTimeout(timeout);
+      if(totalDistance>750000||routes.some(route=>route.mode==='plane'))instance.setProjection({type:'globe'});
+      instance.addSource('travel-route-full',{type:'geojson',data:{type:'FeatureCollection',features:prepared.map((route,index)=>({type:'Feature',properties:{source:routes[index].source},geometry:{type:'LineString',coordinates:route.points}}))}});
+      instance.addLayer({id:'travel-route-future',type:'line',source:'travel-route-full',filter:['!=',['get','source'],'estimated'],paint:{'line-color':'#fff','line-width':4,'line-opacity':.25},layout:{'line-join':'round','line-cap':'round'}});
       instance.addSource('travel-route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
       instance.addLayer({id:'travel-route-estimated',type:'line',source:'travel-route',filter:['==',['get','source'],'estimated'],paint:{'line-color':'#777','line-width':4,'line-dasharray':[2,2]},layout:{'line-join':'round','line-cap':'round'}});
-      instance.addLayer({id:'travel-route',type:'line',source:'travel-route',filter:['!=',['get','source'],'estimated'],paint:{'line-color':'#265f52','line-width':5},layout:{'line-join':'round','line-cap':'round'}});
+      instance.addLayer({id:'travel-route-glow',type:'line',source:'travel-route',filter:['!=',['get','source'],'estimated'],paint:{'line-color':'#49c9ff','line-width':13,'line-blur':8,'line-opacity':.8},layout:{'line-join':'round','line-cap':'round'}});
+      instance.addLayer({id:'travel-route',type:'line',source:'travel-route',filter:['!=',['get','source'],'estimated'],paint:{'line-color':'#b2eeff','line-width':5},layout:{'line-join':'round','line-cap':'round'}});
       setReady(true);
     });
     return ()=>{clearTimeout(timeout);setReady(false);instance.remove();map.current=null;};
-  },[prepared,manualPoints,mapStyle,showMap,online,backup]);
+  },[prepared,manualPoints,mapStyle,showMap,online,backup,reducedMotion,routes,totalDistance]);
   const progress=fraction??(reducedMotion?1:routeProgress);
   const stopIndex=manualPoints?.length?waypointIndex(manualPoints.length,progress):undefined;
-  const frame=useMemo(()=>stopIndex!==undefined?{segment:0,center:manualPoints![stopIndex],zoom:12,inGap:false,points:prepared[0]?.points??[]}:routePlayback(prepared,progress),[prepared,progress,manualPoints,stopIndex]);
+  const frame=useMemo(()=>stopIndex!==undefined?{segment:0,center:manualPoints![stopIndex],zoom:12,inGap:false,points:prepared[0]?.points??[],travelled:0,heading:0}:routePlayback(prepared,progress),[prepared,progress,manualPoints,stopIndex]);
   const {segment,center,zoom,inGap}=frame;
   const displayed=useMemo(()=>manualPoints?.length?prepared.map(route=>route.points):[...prepared.slice(0,segment).map(route=>route.points),frame.points],[prepared,segment,frame.points,manualPoints]);
   useEffect(()=>{
@@ -111,14 +116,18 @@ export function RouteView({routes,styleURL,online=false,fraction,stops,openStop,
     const instance=map.current;
     const source=instance.getSource<GeoJSONSource>('travel-route');
     source?.setData({type:'FeatureCollection',features:displayed.map((points,index)=>({type:'Feature',properties:{source:routes[index]?.source},geometry:{type:'LineString',coordinates:points}}))});
-    instance.jumpTo({center,zoom});
-  },[ready,displayed,center,zoom,routes]);
+    const targetBearing=manualPoints||reducedMotion?0:frame.heading;
+    const previousBearing=instance.getBearing();
+    const delta=((targetBearing-previousBearing+540)%360)-180;
+    instance.jumpTo({center,zoom:manualPoints?zoom:Math.min(14,Math.max(3,zoom+(routes[segment]?.mode==='plane'?-1:.5))),bearing:manualPoints||reducedMotion?0:previousBearing+delta*.22,pitch:manualPoints||reducedMotion?0:routes[segment]?.mode==='plane'?30:48});
+  },[ready,displayed,center,zoom,routes,manualPoints,reducedMotion,frame.heading,segment]);
   const current=routes[segment];
   const a=current?.points[0]??center;
   const b=current?.points.at(-1)??a;
   const [x,y]=project(center);
   return <div className="route-frame">
     {showMap&&<div ref={element} className="route-map" />}
+    <div className="route-hud"><strong>{stopIndex!==undefined?'Locaties':'Reisroute'}</strong><span>{stopIndex!==undefined?`${stopIndex+1} / ${manualPoints?.length}`:`${new Intl.NumberFormat('nl-NL',{maximumFractionDigits:1}).format(frame.travelled/1000)} / ${new Intl.NumberFormat('nl-NL',{maximumFractionDigits:1}).format(totalDistance/1000)} km`}</span><div className="route-hud-progress"><i style={{width:`${Math.round(progress*100)}%`}}/></div></div>
     {showMap&&ready&&stopIndex!==undefined&&<span className="vehicle-marker" role="img" aria-label={waypoints![stopIndex].title}><MapPin size={21}/></span>}
     {showMap&&ready&&stopIndex===undefined&&current&&
       <span className="vehicle-marker" role="img" aria-label={nl.modes[current.mode]}>

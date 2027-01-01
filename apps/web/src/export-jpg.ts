@@ -1,7 +1,7 @@
 import {BlobReader,BlobWriter,ZipWriter} from '@zip.js/zip.js';
 import {story,type Slide} from '../../../packages/story.ts';
 import type {Route,Trip} from '../../../packages/domain.ts';
-import {nearLongitude,unwrap} from '../../../packages/route.ts';
+import {nearLongitude,prepareRoute,routePlayback,unwrap} from '../../../packages/route.ts';
 import {assetURL} from './api.ts';
 import {getBlob} from './library.ts';
 import {panoramaFrame} from './panorama-frame.ts';
@@ -53,27 +53,30 @@ export function drawRoute(ctx:CanvasRenderingContext2D,values:Route[],progress=1
   const routes=values.map(route=>unwrap(route.points).map(([lon,lat])=>[nearLongitude(lon,first),lat] as [number,number]));
   const points=routes.flat();
   if(!points.length)return;
+  const prepared=values.map(prepareRoute),frame=routePlayback(prepared,progress);
   let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
   for(const [lon,lat] of points){minX=Math.min(minX,lon);maxX=Math.max(maxX,lon);minY=Math.min(minY,lat);maxY=Math.max(maxY,lat);}
   const dx=Math.max(maxX-minX,.001),dy=Math.max(maxY-minY,.001);
-  ctx.fillStyle='#24282b';ctx.beginPath();ctx.roundRect(44,150,632,940,22);ctx.fill();
+  ctx.fillStyle='#0b111c';ctx.beginPath();ctx.roundRect(44,150,632,940,22);ctx.fill();
   const project=([lon,lat]:[number,number])=>[90+(lon-minX)/dx*540,1020-(lat-minY)/dy*790] as [number,number];
-  ctx.strokeStyle='#65696b';ctx.lineWidth=7;ctx.lineCap='round';ctx.lineJoin='round';
-  for(const route of routes){ctx.beginPath();route.forEach((point,index)=>{
-    const [x,y]=project(point);
-    if(index)ctx.lineTo(x,y);else ctx.moveTo(x,y);
-  });ctx.stroke();}
-  let remaining=Math.max(0,Math.min(1,progress))*routes.reduce((sum,route)=>sum+Math.max(0,route.length-1),0);
-  let marker=project(routes[0][0]);ctx.strokeStyle='#e7e5df';
-  for(const route of routes){ctx.beginPath();route.forEach((point,index)=>{
-    const [x,y]=project(point);
-    if(!index){ctx.moveTo(x,y);return;}
-    if(remaining<=0)return;
-    const previous=project(route[index-1]);const fraction=Math.min(1,remaining);
-    marker=[previous[0]+(x-previous[0])*fraction,previous[1]+(y-previous[1])*fraction];
-    ctx.lineTo(marker[0],marker[1]);remaining-=fraction;
-  });ctx.stroke();}
-  ctx.fillStyle='#f4d576';ctx.beginPath();ctx.arc(marker[0],marker[1],11,0,Math.PI*2);ctx.fill();
+  const center=project([nearLongitude(frame.center[0],first),frame.center[1]]);
+  const moving=progress<1,marker=moving?[360,620] as [number,number]:center;
+  ctx.save();ctx.beginPath();ctx.roundRect(44,150,632,940,22);ctx.clip();
+  if(moving)ctx.translate(marker[0]-center[0],marker[1]-center[1]);
+  ctx.lineCap='round';ctx.lineJoin='round';
+  function draw(track:[number,number][],color:string,lineWidth:number,dashed=false){
+    ctx.strokeStyle=color;ctx.lineWidth=lineWidth;ctx.setLineDash(dashed?[10,10]:[]);ctx.beginPath();
+    track.forEach((point,index)=>{const [x,y]=project(point);if(index)ctx.lineTo(x,y);else ctx.moveTo(x,y);});ctx.stroke();
+  }
+  routes.forEach((route,index)=>draw(route,'#405267',5,values[index].source==='estimated'));
+  const visible=[...routes.slice(0,frame.segment),frame.points.map(([lon,lat])=>[nearLongitude(lon,first),lat] as [number,number])];
+  visible.forEach((route,index)=>{if(values[index].source==='estimated'){draw(route,'#9aa7ad',5,true);return;}
+    ctx.shadowColor='#69d9ff';ctx.shadowBlur=19;draw(route,'#63d5ff',13);ctx.shadowBlur=0;draw(route,'#b8efff',5);
+  });
+  ctx.restore();
+  ctx.fillStyle='#63d5ff';ctx.beginPath();ctx.arc(marker[0],marker[1],20,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(marker[0],marker[1],10,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 22px sans-serif';ctx.fillText(`${new Intl.NumberFormat('nl-NL',{maximumFractionDigits:1}).format(frame.travelled/1000)} / ${new Intl.NumberFormat('nl-NL',{maximumFractionDigits:1}).format(prepared.reduce((sum,route)=>sum+route.total,0)/1000)} km`,72,190);
 }
 
 async function render(trip:Trip,slide:Slide,localKey?:string){

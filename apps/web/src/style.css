@@ -280,14 +280,20 @@ textarea{resize:vertical}
 .video-captions{position:absolute;inset:auto 0 3.5rem;margin-inline:auto;width:max-content;max-width:90%;padding:.28rem .6rem;border-radius:.35rem;background:#111e;color:#fff;text-align:center;white-space:pre-line;pointer-events:none}
 .route-frame{padding:0}
 .route-frame>.route-map,.route-fallback{position:absolute;inset:0}
+.route-map{background:#0d1523;filter:saturate(.95) contrast(1.05)}
+.route-hud{position:absolute;z-index:2;top:18px;left:18px;display:grid;gap:5px;min-width:170px;padding:10px 13px;border:1px solid #ffffff50;border-radius:12px;background:#101b22d9;color:#fff;text-align:left;box-shadow:0 6px 24px #0004}
+.route-hud strong{font-size:12px;letter-spacing:.12em;text-transform:uppercase}
+.route-hud span{font-size:18px;font-variant-numeric:tabular-nums}
+.route-hud-progress{height:3px;border-radius:3px;background:#ffffff42;overflow:hidden}
+.route-hud-progress i{display:block;height:100%;background:#a9eaff;transition:width .15s linear}
 .route-fallback{display:grid;align-content:center;justify-items:center;gap:6px}
 .route-fallback svg[role="img"]{position:absolute;inset:0;width:100%;height:100%;color:#dceab7;padding:24px}
 .route-fallback>strong,.route-fallback>span,.route-fallback>svg:not([role="img"]){position:relative;z-index:1;background:#23382ddd;border-radius:6px;padding:3px 7px}
 .route-fallback span{display:flex;align-items:center;gap:6px;color:#e0e8df}
-.route-label{position:absolute;bottom:14px;left:14px;background:#23382ddd;border-radius:8px;padding:5px 9px;color:white;font-size:13px}
+.route-label{position:absolute;z-index:2;bottom:14px;left:14px;background:#101b22e8;border:1px solid #ffffff50;border-radius:8px;padding:7px 10px;color:white;font-size:13px}
 .route-match{position:absolute;top:10px;left:10px;background:#23382ddd;border-radius:8px;padding:5px 9px;color:white;font-size:12px}
 .route-match a{color:inherit;margin-inline-start:4px}
-.vehicle-marker{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);pointer-events:none;background:#fff;color:#161616;border:2px solid #161616;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;box-shadow:0 2px 8px #0005}
+.vehicle-marker{position:absolute;z-index:2;inset:50% auto auto 50%;transform:translate(-50%,-50%);pointer-events:none;background:#fff;color:#143442;border:2px solid #143442;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;box-shadow:0 0 0 7px #60d9ff44,0 6px 18px #0008}
 .vehicle-marker svg{animation:fade-in 250ms ease-out both}
 .gps-settings fieldset{margin:12px 0 0;padding:0;border:0;min-width:0;display:grid;gap:8px}
 .gps-zone{display:flex;flex-wrap:wrap;align-items:end;gap:8px}

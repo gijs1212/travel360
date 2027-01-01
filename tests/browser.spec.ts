@@ -1514,6 +1514,38 @@ test('keuzemenu werkt in de reiseditor met toetsenbord en op telefoon en tablet'
   await expect(page.getByRole('button',{name:'Mijn profiel'})).toBeHidden();
 });
 
+test('reisanimatie volgt GPS met een voertuig en afstandsteller',async({page})=>{
+  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
+  const account={id:'route-owner',name:'Reiziger',email:'route@example.test',verified:true};
+  const trip:Trip={id:'route-trip',ownerId:account.id,title:'Van haven naar stad',description:'',location:'Nederland',timeZone:'Europe/Amsterdam',status:'complete',privacy:'public',published:true,revision:1,updatedAt:new Date().toISOString(),members:[{uid:account.id,name:account.name,role:'owner'}],days:[{id:'route-day',date:'2026-07-01',title:'Op pad',description:'',published:true,revision:1,routes:[{id:'route-track',mode:'car',source:'recorded',points:[[4.16,51.75],[4.18,51.73],[4.28,51.70],[4.44,51.69]]}],activities:[]}]};
+  await page.route('**/api/v1/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/account'))return route.fulfill({json:account});
+    if(path.endsWith('/feed'))return route.fulfill({json:{trips:[trip],progress:{}}});
+    if(path.endsWith('/trips/route-trip'))return route.fulfill({json:trip});
+    if(path.endsWith('/notifications')||path.endsWith('/followers')||path.endsWith('/following'))return route.fulfill({json:[]});
+    return route.fulfill({json:{favorites:[],recent:[]}});
+  });
+  await page.goto('/reis/route-trip');
+  await page.getByRole('button',{name:'Verhaal afspelen'}).click();
+  const player=page.getByRole('dialog',{name:'Verhaalspeler'});
+  await player.getByRole('button',{name:'Volgende dia',exact:true}).click();
+  await expect(player.locator('.route-hud')).toContainText('Reisroute');
+  await expect(player.locator('.route-hud')).toContainText('km');
+  await expect(player.locator('.vehicle-marker')).toBeVisible({timeout:20000});
+  await expect(player.locator('.route-map canvas')).toBeVisible();
+  await expect.poll(async()=>Number((await player.locator('.route-hud span').innerText()).split(' / ')[0].replace(',','.')),{timeout:10000}).toBeGreaterThan(3);
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  trip.days[0].routes=[{id:'route-flight',mode:'plane',source:'recorded',points:[[4.76,52.3],[-21.94,64.14]]}];
+  await page.reload();
+  await page.getByRole('button',{name:'Verhaal afspelen'}).click();
+  await page.getByRole('dialog',{name:'Verhaalspeler'}).getByRole('button',{name:'Volgende dia',exact:true}).click();
+  await expect(page.locator('.route-map canvas')).toBeVisible({timeout:20000});
+  await expect(page.locator('.route-hud')).toContainText('km');
+  expect(errors).toEqual([]);
+});
+
 test('reiskaart en actiemenu tonen alleen beschikbare reisgegevens en beheeracties',async({page})=>{
   const account={id:'design-owner',name:'Reiziger',email:'design@example.test',verified:true};
   const trip:Trip={

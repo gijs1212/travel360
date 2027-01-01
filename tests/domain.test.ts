@@ -102,6 +102,8 @@ test('GPS-filmbeelden tekenen de route vooruit zonder lege frames',async()=>{
     const first=await readFile(result.path(0)),last=await readFile(result.path(3));
     ok(first.subarray(0,14).toString().startsWith('P6\n360 640'));
     ok(!first.equals(last));
+    const header=last.indexOf('\n255\n')+5,marker=(Math.round(640*.57)*360+180)*3+header;
+    deepEqual([...last.subarray(marker,marker+3)],[250,253,255]);
   }finally{await rm(directory,{force:true,recursive:true});}
 });
 test('handmatig gekozen locaties springen in volgorde, ook als de geschatte route extra bochten bevat',()=>{
@@ -197,6 +199,9 @@ test('geodesische route volgt de korte kant bij de datumgrens',()=>{
   const route=prepareRoute({id:'route',mode:'plane',source:'recorded',points:[start,end]});
   equal(route.points[1][0],181);
   ok(Math.abs(routePosition(route,.5).center[0]-180)<.01);
+  const frame=routePlayback([route],.5);
+  ok(frame.travelled>0&&frame.travelled<route.total);
+  ok(frame.heading>0&&frame.heading<180);
 });
 test('gedeelde GPS-sporen houden omwegen apart en verbinden geen lijn door een privacyzone',()=>{
   const coordinates=(points:[number,number][])=>points.map((coordinates,index)=>({

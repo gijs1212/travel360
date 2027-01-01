@@ -11,7 +11,7 @@ import {pipeline} from 'node:stream/promises';
 import {promisify} from 'node:util';
 import {canManage,forViewer,permitted,type Route,type Trip} from '../packages/domain.ts';
 import {filmScenes,type FilmOptions} from '../packages/film.ts';
-import {nearLongitude,unwrap} from '../packages/route.ts';
+import {nearLongitude,prepareRoute,routePlayback,unwrap} from '../packages/route.ts';
 import {decorate,loadTrip,type Account,type Upload} from './access.ts';
 import {HttpError,listAll,need} from './appwrite.ts';
 import {fileExt,playbackBucket,rangeForParts,serveLogical} from './media.ts';
@@ -62,42 +62,37 @@ export async function routeFrames(directory:string,index:number,routes:Route[],s
   const spanX=Math.max(.001,(east-west)*cosine),spanY=Math.max(.001,north-south);
   const scale=Math.min((width-56)/spanX,(height-90)/spanY);
   const centerX=(west+east)/2,centerY=(south+north)/2;
-  const pixels=tracks.map(track=>track.map(([lon,lat])=>[
+  const pixel=([lon,lat]:[number,number])=>[
     Math.round(width/2+(lon-centerX)*cosine*scale),Math.round(height/2-(lat-centerY)*scale),
-  ] as [number,number]));
-  const total=pixels.reduce((sum,track)=>sum+Math.max(0,track.length-1),0);
+  ] as [number,number];
+  const pixels=tracks.map(track=>track.map(pixel));
+  const prepared=routes.map((route,index)=>prepareRoute({...route,points:tracks[index]}));
   const path=(frame:number)=>join(directory,`route-${index}-${String(frame).padStart(3,'0')}.ppm`);
   for(let frame=0;frame<frames;frame++){
     signal.throwIfAborted();
-    const buffer=Buffer.alloc(width*height*3,17);
+    const playback=routePlayback(prepared,frame/(frames-1));
+    const marker=pixel([nearLongitude(playback.center[0],anchor),playback.center[1]]);
+    const active:{from:[number,number];to:[number,number];estimated:boolean}[]=[];
+    const visible=[...pixels.slice(0,playback.segment),playback.points.map(point=>pixel([nearLongitude(point[0],anchor),point[1]]))];
+    for(const [index,track] of visible.entries())for(let point=1;point<track.length;point++)active.push({from:track[point-1],to:track[point],estimated:routes[index].source==='estimated'});
+    const shiftX=Math.round(width/2-marker[0]),shiftY=Math.round(height*.57-marker[1]);
+    const buffer=Buffer.alloc(width*height*3,9);
     const dot=(x:number,y:number,color:[number,number,number])=>{
       if(x<0||x>=width||y<0||y>=height)return;
       const offset=(y*width+x)*3;buffer[offset]=color[0];buffer[offset+1]=color[1];buffer[offset+2]=color[2];
     };
-    const line=(from:[number,number],to:[number,number],color:[number,number,number])=>{
-      let [x,y]=from;const [tx,ty]=to,dx=Math.abs(tx-x),dy=Math.abs(ty-y),sx=x<tx?1:-1,sy=y<ty?1:-1;
+    const line=(from:[number,number],to:[number,number],color:[number,number,number],dashed=false)=>{
+      let x=from[0]+shiftX,y=from[1]+shiftY;const tx=to[0]+shiftX,ty=to[1]+shiftY,dx=Math.abs(tx-x),dy=Math.abs(ty-y),sx=x<tx?1:-1,sy=y<ty?1:-1;
       let error=dx-dy;
-      while(true){for(let ox=-2;ox<=2;ox++)for(let oy=-2;oy<=2;oy++)if(ox*ox+oy*oy<=4)dot(x+ox,y+oy,color);
+      let step=0;
+      while(true){if(!dashed||step%14<8)for(let ox=-2;ox<=2;ox++)for(let oy=-2;oy<=2;oy++)if(ox*ox+oy*oy<=4)dot(x+ox,y+oy,color);
         if(x===tx&&y===ty)break;
-        const twice=2*error;if(twice>-dy){error-=dy;x+=sx;}if(twice<dx){error+=dx;y+=sy;}
+        const twice=2*error;if(twice>-dy){error-=dy;x+=sx;}if(twice<dx){error+=dx;y+=sy;}step++;
       }
     };
-    for(const track of pixels)for(let point=1;point<track.length;point++)line(track[point-1],track[point],[62,66,67]);
-    let remaining=total*frame/(frames-1),marker=pixels[0]?.[0]??[width/2,height/2];
-    for(const track of pixels){
-      if(remaining<=0)break;
-      marker=track[0];
-      for(let point=1;point<track.length;point++){
-        const fraction=Math.min(1,remaining);
-        const to:[number,number]=[
-          Math.round(track[point-1][0]+(track[point][0]-track[point-1][0])*fraction),
-          Math.round(track[point-1][1]+(track[point][1]-track[point-1][1])*fraction),
-        ];
-        line(track[point-1],to,[226,231,218]);marker=to;remaining-=fraction;
-        if(remaining<=0)break;
-      }
-    }
-    for(let x=-7;x<=7;x++)for(let y=-7;y<=7;y++)if(x*x+y*y<=49)dot(marker[0]+x,marker[1]+y,[244,213,118]);
+    for(const [index,track] of pixels.entries())for(let point=1;point<track.length;point++)line(track[point-1],track[point],[47,61,79],routes[index].source==='estimated');
+    for(const segment of active)line(segment.from,segment.to,segment.estimated?[151,162,171]:[173,236,255],segment.estimated);
+    for(let x=-10;x<=10;x++)for(let y=-10;y<=10;y++)if(x*x+y*y<=100)dot(width/2+x,Math.round(height*.57)+y,x*x+y*y<=36?[250,253,255]:[48,171,214]);
     await writeFile(path(frame),Buffer.concat([Buffer.from(`P6\n${width} ${height}\n255\n`),buffer]));
   }
   return {pattern:join(directory,`route-${index}-%03d.ppm`),frames,path};

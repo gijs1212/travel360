@@ -18,6 +18,12 @@ export function distance(a:Coordinate,b:Coordinate){
   const hav=Math.sin(dLat/2)**2+Math.cos(a[1]*rad)*Math.cos(b[1]*rad)*Math.sin(dLon/2)**2;
   return 2*radius*Math.asin(Math.min(1,Math.sqrt(Math.max(0,hav))));
 }
+export function bearing(a:Coordinate,b:Coordinate){
+  const longitude=(nearLongitude(b[0],a[0])-a[0])*rad;
+  const y=Math.sin(longitude)*Math.cos(b[1]*rad);
+  const x=Math.cos(a[1]*rad)*Math.sin(b[1]*rad)-Math.sin(a[1]*rad)*Math.cos(b[1]*rad)*Math.cos(longitude);
+  return (Math.atan2(y,x)*deg+360)%360;
+}
 export function interpolate(a:Coordinate,b:Coordinate,fraction:number):Coordinate{
   const f=Math.min(1,Math.max(0,fraction));
   const longitude=nearLongitude(b[0],a[0]);
@@ -71,6 +77,9 @@ export function routePlayback(routes:ReturnType<typeof prepareRoute>[],progress:
   const transition=end&&(gap>=1||Math.abs(previous.zoom-route.zoom)>.02)?0.24:0;
   const fraction=Math.max(0,(local-transition)/(1-transition));
   const active=routePosition(route,fraction);
+  const travelled=routes.slice(0,segment).reduce((sum,item)=>sum+item.total,0)+route.total*fraction;
+  const targetIndex=Math.min(route.points.length-1,active.points.length-1);
+  const heading=bearing(route.points[Math.max(0,targetIndex-1)],route.points[targetIndex]);
   const movingBetween=!!transition&&local<transition;
   const t=movingBetween?local/transition:1;
   const eased=t*t*(3-2*t);
@@ -79,6 +88,7 @@ export function routePlayback(routes:ReturnType<typeof prepareRoute>[],progress:
     center:movingBetween&&end?gap<1000?interpolate(end,start,eased):end:active.center,
     zoom:movingBetween?previous.zoom+(route.zoom-previous.zoom)*eased:route.zoom,
     inGap:movingBetween&&gap>=1,
+    travelled,heading,
   };
 }
 
