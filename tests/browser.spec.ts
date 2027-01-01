@@ -1931,7 +1931,7 @@ test('Android instellingen tonen de voortgang van een offline reis',async({page}
 test('Android APK is voor bezoekers vindbaar in instellingen',async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Instellingen',exact:true}).filter({visible:true}).click();
-  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.12\/Travel360-1\.4\.12\.apk$/u);
+  await expect(page.getByRole('link',{name:'Download Android-app (APK)'})).toHaveAttribute('href',/\/releases\/download\/v1\.4\.13\/Travel360-1\.4\.13\.apk$/u);
 });
 
 
