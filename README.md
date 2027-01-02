@@ -46,6 +46,8 @@ Beoogde Travel360-backend is `https://appwrite.gijsoverweel.nl/v1`, project `6b1
 
 ## Tests
 
+De openbare [GPS-proefrit met meetfouten](https://travel360.gijsoverweel.nl/reis/gps-proefrit-met-meetfouten_travel360-gps-testteam) laat de GPS-simulatie zien: 60 metingen, kleine afwijkingen, één grove meting en een ontvangstgat. De drie zichtbare routestukken komen uit gesimuleerde punten; dit is geen werkelijk afgelegde rit. De herhaalbare gegevens staan in `infra/gps-replay-fixture.ts` en de controle in `tests/gps-replay.test.ts`. Alleen wanneer de testreis opnieuw moet worden aangemaakt, gebruik je `TRAVEL360_SEED_ORIGIN=https://travel360.gijsoverweel.nl node --experimental-strip-types infra/seed-gps-replay-trip.ts`. Het script gebruikt een afzonderlijk testaccount in het genegeerde `work/gps-replay-account.json` en verwijdert geen reizen.
+
 Maak met draaiende webserver, API en mediaworker de fictieve testreis aan:
 
 ```sh
