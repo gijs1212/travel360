@@ -461,8 +461,7 @@ function App(){
       content?.getAnimations().forEach(animation=>animation.cancel());
       content?.animate([
         {opacity:1,transform:"translateY(0)"},
-        {opacity:0,transform:"translateY(-12px)",offset:.45},
-        {opacity:0,transform:"translateY(12px)",offset:.55},
+        {opacity:0,transform:"translateY(-20px)",offset:.25},
         {opacity:1,transform:"translateY(0)"},
       ],{duration:360,easing:"ease-in-out"});
     }
