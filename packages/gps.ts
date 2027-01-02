@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {id,point,route,type Route} from './domain.ts';
-import {distance,type Coordinate} from './route.ts';
+import {bearing,distance,interpolate,type Coordinate} from './route.ts';
 
 export const privacyZone=z.object({center:point,radius:z.number().int().min(25).max(5000)});
 export const transport=route.shape.mode;
@@ -59,6 +59,22 @@ export function detectTransport(points:GPSPoint[]):Route['mode']{
   return median>=.25?'walk':'other';
 }
 
+function smoothSection(points:GPSPoint[],zones:GPSSettings['zones']):Coordinate[]{
+  return points.map((point,index)=>{
+    const previous=points[index-1],next=points[index+1];
+    if(!previous||!next)return point.coordinates;
+    const before=(Date.parse(point.time)-Date.parse(previous.time))/1000;
+    const after=(Date.parse(next.time)-Date.parse(point.time))/1000;
+    if(before<=0||after<=0||before>90||after>90||
+      privateLeg(previous.coordinates,next.coordinates,zones,Math.max(previous.accuracy??0,next.accuracy??0)))return point.coordinates;
+    const error=point.accuracy??8;
+    const turn=Math.abs((bearing(point.coordinates,next.coordinates)-bearing(previous.coordinates,point.coordinates)+540)%360-180);
+    if(turn>90)return point.coordinates;
+    const expected=interpolate(previous.coordinates,next.coordinates,before/(before+after));
+    return distance(point.coordinates,expected)<=Math.min(80,Math.max(40,error*3))?interpolate(point.coordinates,expected,.4):point.coordinates;
+  });
+}
+
 export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zones:GPSSettings['zones']){
   const primary=tracks.find(track=>track.id===primaryId)??tracks[0];
   if(!primary)return [];
@@ -74,10 +90,10 @@ export function sharedSegments(tracks:GPSTrack[],primaryId:string|undefined,zone
         for(let index=5;track.mode==='other'&&index<section.length;index+=5){
           const next=detectTransport(section.slice(index-1,index+5));
           if(next===mode||next==='other')continue;
-          segments.push({mode,points:section.slice(first,index).map(point=>point.coordinates),excursion,time:section[first].time});
+          segments.push({mode,points:smoothSection(section.slice(first,index),zones),excursion,time:section[first].time});
           first=index-1;mode=next;
         }
-        if(section.length-first>=2)segments.push({mode,points:section.slice(first).map(point=>point.coordinates),excursion,time:section[first].time});
+        if(section.length-first>=2)segments.push({mode,points:smoothSection(section.slice(first),zones),excursion,time:section[first].time});
       }
       section=[];
     }
