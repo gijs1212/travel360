@@ -53,7 +53,7 @@ function secret(req:IncomingMessage){
 }
 function setCookie(res:ServerResponse,value:string){
   const attributes='; Path=/api; HttpOnly; SameSite=Lax'+(origin.startsWith('https:')?'; Secure':'');
-  res.setHeader('Set-Cookie',cookie+'='+value+attributes+(value?'; Max-Age=604800':'; Max-Age=0'));
+  res.setHeader('Set-Cookie',cookie+'='+value+attributes+(value?'; Max-Age=31536000':'; Max-Age=0'));
 }
 const localRequests=new Map<string,{count:number;until:number}>();
 function rate(req:IncomingMessage){
@@ -398,7 +398,11 @@ async function handle(req:IncomingMessage,res:ServerResponse){
       }
     }
     if(second==='password'&&method==='PATCH'){actor(account);const input=await body(req,z.object({oldPassword:z.string().min(1).max(256),password}));await call('/account/password','PATCH',input,{session});return json(res,{ok:true});}
-    if(!second&&method==='GET')return json(res,actor(account));
+    if(!second&&method==='GET'){
+      const signedIn=actor(account);
+      if(req.headers[mobileHeader]!=='1')setCookie(res,session!);
+      return json(res,signedIn);
+    }
     if(!second&&method==='PATCH'){
       const signedIn=actor(account);
       const input=await body(req,z.object({name:title}));

@@ -37,7 +37,11 @@ async function register(who:string):Promise<StandIn>{
   equal(response.status,200,'Account aanmaken '+(data.error??''));
   const cookie=response.headers.getSetCookie().find(value=>value.startsWith('travel360_session='));
   ok(cookie);
+  ok(cookie.includes('Max-Age=31536000'),'De browsersessie blijft een jaar bewaard.');
   const account={id:data.id,cookie:cookie.split(';')[0],email,password};
+  const resumed=await send('/account','GET',undefined,account);
+  equal(resumed.status,200);
+  ok(resumed.headers.getSetCookie().some(value=>value.includes('Max-Age=31536000')),'Een bestaande sessie krijgt bij herladen een nieuwe cookie.');
   fixtures.set(account.id,account);
   return account;
 }
