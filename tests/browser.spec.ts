@@ -52,6 +52,20 @@ test('Herhaald klikken op navigatie vernieuwt de reisgegevens',async({page})=>{
   }
 });
 
+test('Opnieuw op de huidige pagina drukken toont een korte herlaadanimatie',async({page})=>{
+  await page.route('**/api/v1/feed',route=>route.fulfill({json:{trips:[],progress:{},configured:true}}));
+  await page.route('**/api/v1/account',route=>route.fulfill({status:401,json:{message:'Niet aangemeld'}}));
+  await page.goto('/');
+  const overview=page.getByRole('navigation',{name:'Hoofdnavigatie'}).getByRole('button',{name:'Overzicht',exact:true});
+  const content=page.locator('.app');
+  await overview.click();
+  await expect.poll(()=>content.evaluate(element=>element.getAnimations().length)).toBeGreaterThan(0);
+  await expect.poll(()=>content.evaluate(element=>element.getAnimations().length)).toBe(0);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await overview.click();
+  expect(await content.evaluate(element=>element.getAnimations().length)).toBe(0);
+});
+
 test('Tweede klik tijdens laden haalt opnieuw reisgegevens op',async({page})=>{
   let requests=0;
   let release:()=>void=()=>{};

@@ -456,6 +456,16 @@ function App(){
   const navigate=useCallback((next:Page,replace=false)=>{
     navigation.current++;
     const path=pagePaths[next];
+    if(location.pathname+location.search===path&&!window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+      const content=document.querySelector<HTMLElement>(".app");
+      content?.getAnimations().forEach(animation=>animation.cancel());
+      content?.animate([
+        {opacity:1,transform:"translateY(0)"},
+        {opacity:0,transform:"translateY(-12px)",offset:.45},
+        {opacity:0,transform:"translateY(12px)",offset:.55},
+        {opacity:1,transform:"translateY(0)"},
+      ],{duration:360,easing:"ease-in-out"});
+    }
     if(location.pathname+location.search!==path){
       history[replace?'replaceState':'pushState'](null,'',path);
       window.scrollTo(0,0);
