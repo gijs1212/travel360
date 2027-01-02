@@ -52,6 +52,24 @@ test('Herhaald klikken op navigatie vernieuwt de reisgegevens',async({page})=>{
   }
 });
 
+test('Tweede klik tijdens laden haalt opnieuw reisgegevens op',async({page})=>{
+  let requests=0;
+  let release:()=>void=()=>{};
+  await page.route('**/api/v1/feed',async route=>{
+    requests++;
+    if(requests===2)await new Promise<void>(resolve=>{release=resolve;});
+    await route.fulfill({json:{trips:[],progress:{},configured:true}});
+  });
+  await page.route('**/api/v1/account',route=>route.fulfill({status:401,json:{message:'Niet aangemeld'}}));
+  await page.goto('/',{waitUntil:'networkidle'});
+  const overview=page.getByRole('navigation',{name:'Hoofdnavigatie'}).getByRole('button',{name:'Overzicht',exact:true});
+  await overview.click();
+  await expect.poll(()=>requests).toBe(2);
+  await overview.click();
+  await expect.poll(()=>requests).toBe(3);
+  release();
+});
+
 test('PWA manifest, iconen en offline shell zijn installeerbaar',async()=>{
   const directory=await mkdtemp(resolve('work/pwa-profile-'));
   const context=await chromium.launchPersistentContext(directory,{channel:process.env.PW_BROWSER_CHANNEL||undefined,headless:true});

@@ -285,12 +285,14 @@ function App(){
       setCloudIssue(error instanceof Error?error.message:'');
     }finally{if(request===feedRequest.current)setFeedLoading(false);}
   },[]);
-  const reconnect=useCallback(()=>{
+  const reconnect=useCallback((force=false)=>{
     if(!navigator.onLine)return Promise.resolve();
     const version=sessionVersion.current;
-    return connecting.current??=Promise.allSettled([
+    const request=()=>Promise.allSettled([
       refreshCloud(),api<AccountData>('/account').then(user=>{if(version===sessionVersion.current&&!currentUID.current)setAccount(user);}).catch(error=>{if(error instanceof ApiError&&error.status===401&&version===sessionVersion.current&&!currentUID.current){setDraftOwner(null);persist('draft-owner',null);}}),
-    ]).then(()=>{}).finally(()=>{connecting.current=undefined;});
+    ]).then(()=>{});
+    if(force)return request();
+    return connecting.current??=request().finally(()=>{connecting.current=undefined;});
   },[refreshCloud]);
   useEffect(()=>{
     void refreshLocal().catch(()=>setProblem('Lokale opslag is niet beschikbaar.'));
@@ -461,7 +463,7 @@ function App(){
     resetDetail();setPage(next);
     setPageRefresh(value=>value+1);
     void refreshLocal().catch(()=>setProblem('Lokale opslag is niet beschikbaar.'));
-    if(navigator.onLine)void reconnect();
+    if(navigator.onLine)void reconnect(true);
   },[resetDetail,refreshLocal,reconnect]);
   useEffect(()=>{const openLibrary=()=>navigate('local');window.addEventListener('travel360-library',openLibrary);return ()=>window.removeEventListener('travel360-library',openLibrary);},[navigate]);
   function open(item:Item){
